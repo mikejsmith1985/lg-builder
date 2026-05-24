@@ -1,0 +1,22 @@
+# Environment variables
+.env
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+venv/
+env/
+ENV/
+
+# Output files
+output_result.txt
+*.log
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo

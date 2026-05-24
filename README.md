@@ -18,9 +18,29 @@ The end goal is faster delivery, higher code consistency, fewer production issue
 ## Repository Structure
 
 - `/diagrams` - Architecture diagrams (Mermaid)
+- `/workflow-poc` - Proof of concept implementation (CrewAI)
 - `VISION.md` - Full vision document
 - `GOVERNANCE.md` - Governance and security policies
 - `IMPLEMENTATION.md` - Phased rollout plan
 - `ROI.md` - Cost, benefits, and metrics
+- `AI-WORKFLOW.md` - Framework research and comparison
+- `POC-SETUP.md` - Setup guide for proof of concept
+
+## Getting Started
+
+### Research Phase
+See `AI-WORKFLOW.md` for detailed comparison of AI agent frameworks (CrewAI, LangChain, LlamaIndex, AutoGen).
+
+### Proof of Concept
+Try the working POC in `/workflow-poc` directory:
+```bash
+cd workflow-poc
+pip install -r requirements.txt
+cp .env.example .env
+# Add your API key to .env
+python main.py
+```
+
+See `POC-SETUP.md` for detailed setup instructions.
 
 This is a living document. All diagrams are built with Mermaid for easy collaboration and version control.
