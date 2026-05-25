@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - Forge Workflow initialized with Forge Terminal Workflow Architect
+- Added AI/Agentic Coding Pitfalls and Forge Terminal Mitigations document
 
 ### Changed
 
