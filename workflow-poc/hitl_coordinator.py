@@ -1,0 +1,290 @@
+"""
+HITL (Human-In-The-Loop) coordinator for pausing workflows and collecting human feedback.
+
+This module enables long-running AI workflows to pause at checkpoints, request human
+validation/input, and resume with human-approved modifications. Essential for high-stakes
+decisions where AI judgment alone is insufficient.
+"""
+import json
+import os
+from datetime import datetime
+from typing import Dict, Any, Optional, List
+from dataclasses import dataclass, field
+
+
+@dataclass
+class WorkflowCheckpoint:
+    """Represents a saved state of the workflow for pause/resume capability"""
+    checkpoint_id: str
+    task_name: str
+    agent_role: str
+    task_output: str
+    timestamp: str
+    requires_human_approval: bool = True
+    human_feedback: str = ""
+    approval_status: str = "pending"  # pending, approved, rejected, modified
+
+
+@dataclass
+class HITLRequest:
+    """Request for human intervention in the workflow"""
+    request_id: str
+    request_type: str  # "approval", "feedback", "modification", "clarification"
+    task_context: str
+    required_decision: str
+    suggested_options: List[str] = field(default_factory=list)
+    deadline_description: str = ""  # e.g., "2 hours" for long-running tasks
+
+
+class HITLCoordinator:
+    """
+    Manages human-in-the-loop workflow pausing, checkpointing, and resumption.
+    
+    For long-duration workflows, this coordinator:
+    1. Creates checkpoints after each task
+    2. Pauses for human review at strategic points
+    3. Collects structured feedback
+    4. Resumes with human-approved modifications
+    """
+
+    def __init__(self, checkpoint_directory: str = ".hitl_checkpoints"):
+        """
+        Initialize HITL coordinator with checkpoint storage.
+        
+        Args:
+            checkpoint_directory: Directory to store workflow checkpoints for recovery
+        """
+        self.checkpoint_directory = checkpoint_directory
+        self.current_checkpoint: Optional[WorkflowCheckpoint] = None
+        self.pending_human_input: Dict[str, HITLRequest] = {}
+        
+        # Create checkpoint directory if it doesn't exist
+        os.makedirs(checkpoint_directory, exist_ok=True)
+
+    def create_checkpoint(
+        self,
+        task_name: str,
+        agent_role: str,
+        task_output: str,
+        requires_approval: bool = True
+    ) -> WorkflowCheckpoint:
+        """
+        Create a checkpoint after task completion. Saves state for potential pause/resume.
+        
+        Args:
+            task_name: Name of the task that just completed
+            agent_role: Role of the agent that executed the task
+            task_output: The output/result from the task
+            requires_approval: Whether human approval is needed before proceeding
+            
+        Returns:
+            WorkflowCheckpoint containing the saved state
+        """
+        # Include microseconds to prevent ID collisions on rapid-fire checkpoints
+        timestamp_str = datetime.now().strftime('%Y%m%d_%H%M%S_%f')
+        checkpoint_id = f"{task_name}_{timestamp_str}"
+        
+        checkpoint = WorkflowCheckpoint(
+            checkpoint_id=checkpoint_id,
+            task_name=task_name,
+            agent_role=agent_role,
+            task_output=task_output,
+            timestamp=datetime.now().isoformat(),
+            requires_human_approval=requires_approval
+        )
+        
+        self.current_checkpoint = checkpoint
+        self._save_checkpoint_to_disk(checkpoint)
+        
+        print(f"\n✓ Checkpoint created: {checkpoint_id}")
+        return checkpoint
+
+    def request_human_approval(
+        self,
+        task_context: str,
+        required_decision: str,
+        options: Optional[List[str]] = None,
+        deadline: str = ""
+    ) -> str:
+        """
+        Pause the workflow and request human approval for a decision.
+        
+        For long-running tasks (>1 hour), this allows humans to review intermediate
+        results and provide guidance before the workflow continues.
+        
+        Args:
+            task_context: Context about what the task did
+            required_decision: What decision is needed from the human
+            options: List of suggested options for the human to choose from
+            deadline: Estimated time before AI will proceed anyway
+            
+        Returns:
+            Human's chosen approval/feedback/modification
+        """
+        request_id = f"hitl_request_{len(self.pending_human_input)}"
+        
+        # Create the request and save it for potential later retrieval
+        hitl_request = HITLRequest(
+            request_id=request_id,
+            request_type="approval",
+            task_context=task_context,
+            required_decision=required_decision,
+            suggested_options=options or [],
+            deadline_description=deadline
+        )
+        
+        self.pending_human_input[request_id] = hitl_request
+        self._save_hitl_request_to_disk(hitl_request)
+        
+        # Pause and wait for human input
+        print(f"\n{'='*60}")
+        print(f"🔴 WORKFLOW PAUSED - HUMAN APPROVAL REQUIRED")
+        print(f"{'='*60}")
+        print(f"\n📋 Task Context:\n{task_context}")
+        print(f"\n❓ Decision Needed:\n{required_decision}")
+        
+        if options:
+            print(f"\n📌 Suggested Options:")
+            for i, option in enumerate(options, 1):
+                print(f"  {i}. {option}")
+        
+        if deadline:
+            print(f"\n⏱️  Timeline: {deadline}")
+        
+        # Collect human input
+        human_response = self._get_human_input(options)
+        
+        print(f"\n✓ Approval received: {human_response[:50]}...")
+        return human_response
+
+    def _get_human_input(self, options: Optional[List[str]] = None) -> str:
+        """
+        Get structured human input. In production, this could be:
+        - Interactive CLI prompt
+        - Web form/API endpoint
+        - Slack/email interaction
+        - Human review dashboard
+        """
+        print(f"\n👤 Enter your decision/feedback (or select from options):")
+        
+        if options:
+            try:
+                choice = int(input("Select option number (or type custom feedback): "))
+                if 1 <= choice <= len(options):
+                    return options[choice - 1]
+            except ValueError:
+                pass
+        
+        # Allow freeform input
+        human_input = input("Your feedback: ").strip()
+        return human_input if human_input else "approved"
+
+    def request_modifications(
+        self,
+        current_output: str,
+        what_to_modify: str
+    ) -> str:
+        """
+        Request human to suggest modifications to AI output before proceeding.
+        
+        Common for long workflows where intermediate outputs need adjustments
+        that an AI cannot make without explicit human direction.
+        """
+        request_id = f"hitl_modify_{len(self.pending_human_input)}"
+        
+        hitl_request = HITLRequest(
+            request_id=request_id,
+            request_type="modification",
+            task_context=f"Current output:\n{current_output[:200]}...",
+            required_decision=what_to_modify
+        )
+        
+        self.pending_human_input[request_id] = hitl_request
+        self._save_hitl_request_to_disk(hitl_request)
+        
+        print(f"\n{'='*60}")
+        print(f"🔴 MODIFICATION REQUEST")
+        print(f"{'='*60}")
+        print(f"\n📝 Current Output:\n{current_output}\n")
+        print(f"\n🔧 Please specify modifications:\n{what_to_modify}")
+        
+        modifications = input("\nYour modifications: ").strip()
+        return modifications
+
+    def _save_checkpoint_to_disk(self, checkpoint: WorkflowCheckpoint) -> None:
+        """Save checkpoint to disk for workflow recovery"""
+        filepath = os.path.join(
+            self.checkpoint_directory,
+            f"{checkpoint.checkpoint_id}.json"
+        )
+        
+        checkpoint_data = {
+            "checkpoint_id": checkpoint.checkpoint_id,
+            "task_name": checkpoint.task_name,
+            "agent_role": checkpoint.agent_role,
+            "task_output": checkpoint.task_output,
+            "timestamp": checkpoint.timestamp,
+            "requires_human_approval": checkpoint.requires_human_approval,
+            "approval_status": checkpoint.approval_status
+        }
+        
+        with open(filepath, 'w') as f:
+            json.dump(checkpoint_data, f, indent=2)
+
+    def _save_hitl_request_to_disk(self, hitl_request: HITLRequest) -> None:
+        """Save human request to disk for audit trail"""
+        filepath = os.path.join(
+            self.checkpoint_directory,
+            f"{hitl_request.request_id}.json"
+        )
+        
+        request_data = {
+            "request_id": hitl_request.request_id,
+            "request_type": hitl_request.request_type,
+            "task_context": hitl_request.task_context,
+            "required_decision": hitl_request.required_decision,
+            "suggested_options": hitl_request.suggested_options,
+            "deadline_description": hitl_request.deadline_description,
+            "created_at": datetime.now().isoformat()
+        }
+        
+        with open(filepath, 'w') as f:
+            json.dump(request_data, f, indent=2)
+
+    def load_checkpoint(self, checkpoint_id: str) -> Optional[WorkflowCheckpoint]:
+        """Load a checkpoint from disk to resume a paused workflow"""
+        filepath = os.path.join(
+            self.checkpoint_directory,
+            f"{checkpoint_id}.json"
+        )
+        
+        if not os.path.exists(filepath):
+            print(f"❌ Checkpoint not found: {checkpoint_id}")
+            return None
+        
+        with open(filepath, 'r') as f:
+            data = json.load(f)
+        
+        checkpoint = WorkflowCheckpoint(
+            checkpoint_id=data['checkpoint_id'],
+            task_name=data['task_name'],
+            agent_role=data['agent_role'],
+            task_output=data['task_output'],
+            timestamp=data['timestamp'],
+            requires_human_approval=data['requires_human_approval'],
+            approval_status=data['approval_status']
+        )
+        
+        print(f"✓ Checkpoint loaded: {checkpoint_id}")
+        return checkpoint
+
+    def list_checkpoints(self) -> List[str]:
+        """List all available checkpoints for recovery"""
+        if not os.path.exists(self.checkpoint_directory):
+            return []
+        
+        checkpoints = [
+            f[:-5] for f in os.listdir(self.checkpoint_directory)
+            if f.endswith('.json') and f.startswith('hitl_') is False
+        ]
+        return sorted(checkpoints)
