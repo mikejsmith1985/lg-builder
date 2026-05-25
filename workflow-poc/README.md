@@ -61,16 +61,21 @@ Edit `main.py` and modify the `feature_description` variable.
 Set the appropriate API key in `.env`:
 - `ANTHROPIC_API_KEY` for Claude
 - `OPENAI_API_KEY` for GPT
+- `GEMINI_API_KEY` for Gemini
 
 ### Use Custom API Endpoints
 Override API URLs for proxies or custom endpoints:
 - `ANTHROPIC_API_URL` - Custom Anthropic API endpoint
 - `OPENAI_API_BASE` - Custom OpenAI API base URL
+- `GEMINI_API_URL` - Custom Gemini OpenAI-compatible endpoint
 
 Example use cases:
 - Using a proxy server
 - Local LLM servers compatible with Anthropic/OpenAI APIs
 - Custom enterprise endpoints
+
+### Tool Decorator Compatibility
+This POC uses `from crewai.tools import tool` in `tools.py` for compatibility with current CrewAI package APIs.
 
 ## Next Steps
 
