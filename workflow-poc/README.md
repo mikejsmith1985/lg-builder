@@ -88,13 +88,47 @@ After validating this POC:
 
 ## Leadership Walkthrough Demo (POC-9.10)
 
-Run the deterministic leadership walkthrough that covers both ready and not-ready end-to-end paths:
+Run the leadership walkthrough in auto mode (tries live integrations first, then falls back to deterministic demo):
 
 ```bash
-python demo_leadership_walkthrough.py
+python demo_leadership_walkthrough.py --mode auto
 ```
 
 This script generates `leadership_demo_results.json` and is documented in `LEADERSHIP_DEMO.md`.
+
+## Continuous Live Runner
+
+Run the continuous live integration runner (ServiceNow polling + Jira creation):
+
+```bash
+python continuous_live_runner.py
+```
+
+Runtime bootstrap uses local vault metadata (`/api/vault/entries`) to auto-resolve Jira and ServiceNow base URLs. Credentials are still expected through vault auto-injected environment variables.
+
+## Running with HITL Interactive UI
+
+For long-running workflows with human oversight, use the dual-terminal approach:
+
+**Terminal 1 (HITL Approvals):**
+```bash
+python hitl_tui_main.py --poll-interval-seconds 2
+```
+
+**Terminal 2 (Continuous Runner):**
+```bash
+python continuous_live_runner.py --auto-resume-not-ready false
+```
+
+The operator monitors the interactive TUI in Terminal 1 and approves agent decisions in real-time. All approvals are automatically logged to `.hitl_audit_trail.jsonl` for compliance tracking.
+
+**Key Features:**
+- Real-time checkpoint monitoring with Rich terminal UI
+- Keyboard shortcuts for rapid approval workflow (v/a/r/m/q)
+- Automatic audit trail logging (JSONL format)
+- Graceful shutdown with session statistics
+
+See `HITL_TUI_USER_GUIDE.md` for detailed usage instructions and keyboard shortcuts.
 
 ## Cost Estimate
 

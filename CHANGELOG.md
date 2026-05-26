@@ -94,6 +94,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Added `demo_leadership_walkthrough.py` and `test_demo_leadership_walkthrough.py` for deterministic leadership walkthrough execution and persisted demo results
   - Added `LEADERSHIP_DEMO.md` documenting demo steps, outcomes, and error handling/retry path guidance
   - Updated `workflow-poc/README.md` with leadership walkthrough entry point
+- **[POC-9.11]** Live integration bootstrap and continuous runner defaults
+  - Added `runtime_env_bootstrap.py` to infer Jira and ServiceNow base URLs from local vault metadata without reading secret values
+  - Added ServiceNow dev-admin env alias support (`SNOW_DEV_ADMIN_URL`, `SNOW_DEV_ADMIN_USERNAME`, `SNOW_DEV_ADMIN_PASSWORD`) for live runner compatibility
+  - Updated `demo_leadership_walkthrough.py` with `--mode {auto,real,demo}` and auto-mode fallback logic based on live integration readiness
+  - Added `continuous_live_runner.py` for continuous ServiceNow polling, workflow execution, and optional auto-resume of not-ready tickets
+  - Added tests for runtime bootstrap behavior, walkthrough mode selection, and bounded continuous runner iteration logic
+  - Updated `workflow-poc/README.md` and `workflow-poc/LEADERSHIP_DEMO.md` with auto mode and continuous runner commands
+- **[POC-9.12]** HITL Terminal UI for interactive approval workflow
+  - Added `hitl_ui_server.py` with checkpoint file I/O, atomic approval persistence, and real-time polling
+  - Added `hitl_tui.py` with Rich-based terminal UI components (HITLUIState, HITLTerminalUI)
+  - Implemented dashboard table, detail view panel, approval dialog, and history panel using Rich library
+  - Added keyboard-driven input handling: v(view), a(approve), r(reject), m(modify), b(back), q(quit)
+  - Added state management for pending approvals, history, and view selection (dashboard ↔ detail)
+  - Added `test_hitl_tui.py` with 16 unit tests covering state initialization, rendering, input handling, and run loop
+  - All functions refactored to <40 lines following code quality standards
+  - Added `hitl_tui_main.py` launcher with CLI argument parsing, audit trail logging (JSONL format), and graceful shutdown handling
+  - Added Rich-based terminal UI for real-time checkpoint monitoring and keyboard-driven approval workflow
+  - Added `test_hitl_tui_integration.py` with 8 end-to-end integration tests covering checkpoint persistence, multi-iteration polling, concurrent approvals, audit trail logging, special character handling, graceful shutdown, CLI argument parsing, and directory auto-creation
+  - Added `HITL_TUI_USER_GUIDE.md` with installation instructions, quick start guide, keyboard shortcuts, CLI options, troubleshooting, and best practices
+  - Updated `requirements.txt` with `rich>=13.0.0` for terminal UI framework
+  - Updated `workflow-poc/README.md` with HITL TUI dual-terminal workflow documentation
+  - All approvals logged to `.hitl_audit_trail.jsonl` for compliance tracking with immutable audit trail
 
 ### Changed
 
