@@ -31,6 +31,7 @@ from agent_services import (
     JiraAgentService,
     create_agent_service,
 )
+from intake_logic import ServiceNowApiError, ServiceNowTicketNotFoundError
 
 
 # ============================================================================
@@ -330,7 +331,16 @@ class TestIntakeAgentService:
 
         request_data = {
             "ticket_id": "SNOW-12345",
-            "fetch_raw_data": True
+            "fetch_raw_data": False,
+            "raw_ticket_payload": {
+                "number": "INC0012456",
+                "short_description": "Shipment notification delays",
+                "description": "Business value: reduce escalations.",
+                "priority": "2",
+                "category": "integration",
+                "caller_id": {"display_value": "Maya Patel"},
+                "u_requester_role": "Support Specialist",
+            }
         }
 
         response = await service.process_request(request_data)
@@ -339,6 +349,7 @@ class TestIntakeAgentService:
         assert response["ticket_id"] == "SNOW-12345"
         assert "normalized_data" in response
         assert response["normalized_data"]["title"] is not None
+        assert response["normalized_data"]["category"] == "integration"
 
     async def test_intake_missing_ticket_id(self):
         """GIVEN missing ticket_id WHEN processed THEN catches error gracefully."""
@@ -356,6 +367,46 @@ class TestIntakeAgentService:
         # The validation error is raised during request validation
         with pytest.raises(ValueError, match="Missing required fields"):
             await service.process_request(request_data)
+
+    async def test_intake_handles_missing_ticket_from_servicenow(self):
+        """GIVEN ServiceNow ticket missing WHEN fetched THEN returns error payload."""
+        config = AgentServiceConfig(
+            service_name="Intake Agent",
+            agent_type=AgentType.INTAKE,
+            version="1.0.0",
+            environment="development"
+        )
+        service = IntakeAgentService(config)
+
+        class MissingTicketApiClient:
+            def fetch_ticket(self, ticket_identifier):
+                raise ServiceNowTicketNotFoundError(f"Ticket {ticket_identifier} missing")
+
+        service.intake_orchestrator.api_client = MissingTicketApiClient()
+        response = await service.process_request({"ticket_id": "INC404", "fetch_raw_data": True})
+
+        assert response["success"] is False
+        assert "missing" in response["error_message"].lower()
+
+    async def test_intake_handles_servicenow_api_failure(self):
+        """GIVEN ServiceNow outage WHEN fetched THEN returns failure payload."""
+        config = AgentServiceConfig(
+            service_name="Intake Agent",
+            agent_type=AgentType.INTAKE,
+            version="1.0.0",
+            environment="development"
+        )
+        service = IntakeAgentService(config)
+
+        class FailingApiClient:
+            def fetch_ticket(self, ticket_identifier):
+                raise ServiceNowApiError(f"Service unavailable for {ticket_identifier}")
+
+        service.intake_orchestrator.api_client = FailingApiClient()
+        response = await service.process_request({"ticket_id": "INC500", "fetch_raw_data": True})
+
+        assert response["success"] is False
+        assert "service unavailable" in response["error_message"].lower()
 
 
 @pytest.mark.asyncio

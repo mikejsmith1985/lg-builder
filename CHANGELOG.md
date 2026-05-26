@@ -56,6 +56,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Added realistic validated ticket fixtures in `jira_sample_validated_tickets.json`
   - Added `test_jira_logic.py` and expanded `test_agent_service.py` Jira coverage
   - Full `workflow-poc` suite passes with 117 tests
+- **[POC-9.6]** ServiceNow Intake Agent with API fetch and normalization
+  - Added `intake_logic.py` with ServiceNow API client, ticket not-found handling, and payload normalizer
+  - Implemented authenticated ServiceNow fetch flow for ticket number or sys_id lookups
+  - Added normalization that removes UI boilerplate/presentation noise and maps fields into internal schema
+  - Updated `IntakeAgentService` to fetch from ServiceNow API, normalize payloads, and surface API/missing-ticket errors
+  - Added realistic ServiceNow raw ticket fixture in `servicenow_sample_raw_ticket.json`
+  - Added `test_intake_logic.py` plus expanded intake service tests for success and failure paths
+  - Full `workflow-poc` suite now passes with 123 tests
 
 ### Changed
 

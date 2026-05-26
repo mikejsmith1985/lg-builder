@@ -19,6 +19,7 @@ from agent_service import (
     AgentType,
 )
 from gap_logic import RequirementsGapQuestionGenerator
+from intake_logic import ServiceNowApiError, ServiceNowIntakeOrchestrator, ServiceNowTicketNotFoundError
 from jira_logic import JiraStoryComposer
 from validator_logic import RequirementsValidatorOrchestrator
 
@@ -35,6 +36,11 @@ class IntakeAgentService(BaseAgentService):
     - Removing UI boilerplate
     - Returning structured NormalizedTicketData
     """
+
+    def __init__(self, config: AgentServiceConfig):
+        """Initialize ServiceNow intake orchestrator for API fetch and normalization."""
+        super().__init__(config)
+        self.intake_orchestrator = ServiceNowIntakeOrchestrator()
 
     async def process_request(self, request_data: Dict[str, Any]) -> Dict[str, Any]:
         """
@@ -70,25 +76,18 @@ class IntakeAgentService(BaseAgentService):
         self.validate_request(request_data, ["ticket_id"])
 
         ticket_id = request_data.get("ticket_id")
-        fetch_raw_data = request_data.get("fetch_raw_data", True)
+        shouldFetchRawData = request_data.get("fetch_raw_data", True)
+        raw_ticket_payload = request_data.get("raw_ticket_payload")
 
         try:
             logger.info(f"Processing intake for ticket {ticket_id}")
 
-            # TODO: Integrate with ServiceNow API when available
-            # For now, return scaffold structure
-            normalized_data = {
-                "title": f"Placeholder title for {ticket_id}",
-                "description": f"Placeholder description for {ticket_id}",
-                "priority": "Medium",
-                "category": "Feature Request",
-                "requester_name": "Product Owner",
-                "requester_role": "PM",
-                "additional_metadata": {
-                    "source_ticket_id": ticket_id,
-                    "fetch_raw_data": fetch_raw_data,
-                }
-            }
+            if shouldFetchRawData:
+                normalized_data = self.intake_orchestrator.fetch_and_normalize(ticket_id)
+            else:
+                if not raw_ticket_payload:
+                    raise ValueError("raw_ticket_payload is required when fetch_raw_data is False")
+                normalized_data = self.intake_orchestrator.normalizer.normalize_ticket(raw_ticket_payload)
 
             logger.info(f"Successfully normalized ticket {ticket_id}")
 
@@ -98,7 +97,7 @@ class IntakeAgentService(BaseAgentService):
                 "ticket_id": ticket_id,
             }
 
-        except Exception as error:
+        except (ServiceNowTicketNotFoundError, ServiceNowApiError, ValueError) as error:
             logger.error(f"Intake processing failed for {ticket_id}: {error}")
             return {
                 "success": False,
