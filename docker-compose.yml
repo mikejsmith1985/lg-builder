@@ -1,0 +1,44 @@
+version: '3.9'
+
+services:
+  hitl-poc:
+    # Image from GitHub Container Registry (pushed by CI)
+    image: ghcr.io/smithbros/ai-transformation-vision:poc-9-team-docker
+    
+    # Forge Vault credentials (team provides token in local environment)
+    environment:
+      FORGE_VAULT_URL: ${FORGE_VAULT_URL:-http://host.docker.internal:3005}
+      FORGE_VAULT_TOKEN: ${FORGE_VAULT_TOKEN}
+      # Optional: customize poll interval for checkpoint monitoring
+      POLL_INTERVAL: ${POLL_INTERVAL:-2}
+    
+    # Persistent storage for checkpoints and audit trail
+    volumes:
+      # Named volume for checkpoints (survives container restart)
+      - hitl_checkpoints:/app/.hitl_checkpoints
+      # Named volume for audit trail logs
+      - hitl_audit_trail:/app/.hitl_audit_trail
+      # Optional: local directory for easy inspection (uncomment to enable)
+      # - ./local_checkpoints:/app/.hitl_checkpoints
+    
+    # Container settings
+    restart: unless-stopped
+    stdin_open: true  # Required for interactive TUI
+    tty: true         # Required for interactive TUI
+    
+    # Resource limits (adjust as needed for your environment)
+    deploy:
+      resources:
+        limits:
+          cpus: '2'
+          memory: 1G
+        reservations:
+          cpus: '1'
+          memory: 512M
+
+# Named volumes for persistent data
+volumes:
+  hitl_checkpoints:
+    driver: local
+  hitl_audit_trail:
+    driver: local

@@ -147,6 +147,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Container fetches credentials at runtime (never baked into image layers)
   - Volume mounts configured for `.hitl_checkpoints` and `.hitl_audit_trail` persistence
   - Ready for GitHub Actions build/push to GHCR and docker-compose multi-container orchestration
+- **[POC-9.14]** Vault bootstrap script and team Docker Compose configuration
+  - Added `fetch_from_vault.py` with VaultCredentialFetcher class for secure credential retrieval
+  - Implemented Vault API communication with timeout handling, 404 detection, and error messages
+  - Added shell-safe value escaping to prevent injection attacks in environment files
+  - Environment file written to `/tmp/.env.vault` with 0o600 permissions (owner read/write only)
+  - Added comprehensive unit tests (18 tests) covering API success/failure, escaping, file permissions
+  - Added `docker-compose.yml` for team-friendly zero-configuration setup
+  - Configured environment variable passthrough for `FORGE_VAULT_URL` and `FORGE_VAULT_TOKEN`
+  - Added named volumes for persistent checkpoint and audit trail storage across container restarts
+  - Configured interactive TUI support with `stdin_open` and `tty` for keyboard input
+  - Added resource limits (CPU: 2 cores, Memory: 1GB) with reservations for production safety
+  - Added `.env.example` template with clear instructions for team onboarding
+  - Added `TEAM_DOCKER_SETUP.md` comprehensive guide: token retrieval, setup steps, troubleshooting
+  - Team workflow: `cp .env.example .env` → fill token → `docker-compose up` (zero manual credential setup)
+  - All credentials fetched from Forge Vault at runtime (never committed to git or stored in image)
 
 ### Changed
 
