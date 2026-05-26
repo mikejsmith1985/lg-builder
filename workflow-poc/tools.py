@@ -2,7 +2,7 @@
 Custom tools for AI agents
 In a real implementation, these would connect to actual systems
 """
-from crewai_tools import tool
+from crewai.tools import tool
 
 
 @tool("Code Analysis Tool")
