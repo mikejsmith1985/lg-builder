@@ -1,0 +1,40 @@
+{
+  "webhook_ticket": {
+    "sys_id": "5d1f4d95db001010f5d49bf5f39619aa",
+    "number": "INC0099001",
+    "short_description": "Order status webhook latency spike",
+    "description": "Business value: prevent customer churn from delayed order status updates.\nAs a support lead, I need webhook delivery reliability.\nAcceptance criteria: retries within 2 minutes and dashboard alerting.",
+    "priority": "2",
+    "category": "integration",
+    "caller_id": {
+      "display_value": "Kara Singh"
+    },
+    "u_requester_role": "Support Lead"
+  },
+  "polling_tickets": [
+    {
+      "sys_id": "6a2f4d95db001010f5d49bf5f39619ab",
+      "number": "INC0099002",
+      "short_description": "Partner billing export timeout",
+      "description": "<div>Submitted by: finance.ops</div>\nState: New\nBusiness value: reduce billing delays for partners.",
+      "priority": "3",
+      "category": "finance",
+      "caller_id": {
+        "display_value": "Noah Tran"
+      },
+      "u_requester_role": "Finance Operations"
+    },
+    {
+      "sys_id": "7b3f4d95db001010f5d49bf5f39619ac",
+      "number": "INC0099003",
+      "short_description": "Identity sync exception handling",
+      "description": "Business value: reduce access incidents by improving sync stability.\nAs an IAM analyst, I need reliable identity sync error handling.",
+      "priority": "2",
+      "category": "security",
+      "caller_id": {
+        "display_value": "Evan Brooks"
+      },
+      "u_requester_role": "IAM Analyst"
+    }
+  ]
+}

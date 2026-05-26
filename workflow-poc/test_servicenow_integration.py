@@ -1,0 +1,139 @@
+"""
+Tests for ServiceNow webhook/polling integration and TicketState transformation.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import hmac
+import json
+from pathlib import Path
+
+import pytest
+
+from intake_logic import TicketContentNormalizer
+from servicenow_integration import ServiceNowInboundIntegration
+
+
+class PollingApiClientStub:
+    """Stub API client for deterministic polling tests."""
+
+    def __init__(self, ticket_payloads: list[dict]):
+        self.ticket_payloads = ticket_payloads
+
+    def fetch_recent_tickets(self, limit: int = 10, query: str = "active=true") -> list[dict]:
+        del limit, query
+        return self.ticket_payloads
+
+
+def _load_servicenow_samples() -> dict:
+    sample_file_path = Path(__file__).with_name("servicenow_integration_sample_tickets.json")
+    return json.loads(sample_file_path.read_text(encoding="utf-8"))
+
+
+def _create_signature(payload: dict, secret: str) -> str:
+    payload_bytes = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return hmac.new(secret.encode("utf-8"), payload_bytes, hashlib.sha256).hexdigest()
+
+
+def test_webhook_receives_and_transforms_ticket_to_ticket_state():
+    """GIVEN webhook payload WHEN processed THEN TicketState is returned with normalized data."""
+    sample_payload = _load_servicenow_samples()
+    webhook_ticket_payload = sample_payload["webhook_ticket"]
+    webhook_secret = "integration-secret"
+    webhook_signature = _create_signature(webhook_ticket_payload, webhook_secret)
+
+    integration_handler = ServiceNowInboundIntegration(
+        api_client=PollingApiClientStub([]),
+        normalizer=TicketContentNormalizer(),
+        webhook_secret=webhook_secret,
+    )
+
+    ticket_state = integration_handler.receive_webhook_ticket(
+        webhook_payload=webhook_ticket_payload,
+        request_headers={"X-ServiceNow-Signature": webhook_signature},
+    )
+
+    assert ticket_state.ticket_id == "INC0099001"
+    assert ticket_state.source_system == "ServiceNow"
+    assert ticket_state.normalized_data is not None
+    assert ticket_state.normalized_data.requester_name == "Kara Singh"
+    assert ticket_state.audit_log[-1]["event"] == "SERVICENOW_TICKET_RECEIVED"
+
+
+def test_webhook_rejects_invalid_signature():
+    """GIVEN webhook secret configured WHEN signature invalid THEN request is rejected."""
+    sample_payload = _load_servicenow_samples()
+    webhook_ticket_payload = sample_payload["webhook_ticket"]
+
+    integration_handler = ServiceNowInboundIntegration(
+        api_client=PollingApiClientStub([]),
+        webhook_secret="integration-secret",
+    )
+
+    with pytest.raises(ValueError, match="Invalid ServiceNow webhook signature"):
+        integration_handler.receive_webhook_ticket(
+            webhook_payload=webhook_ticket_payload,
+            request_headers={"X-ServiceNow-Signature": "bad-signature"},
+        )
+
+
+def test_polling_receives_tickets_and_transforms_to_ticket_state():
+    """GIVEN polling payloads WHEN processed THEN each ticket becomes a TicketState object."""
+    sample_payload = _load_servicenow_samples()
+    polling_ticket_payloads = sample_payload["polling_tickets"]
+    integration_handler = ServiceNowInboundIntegration(
+        api_client=PollingApiClientStub(polling_ticket_payloads),
+        normalizer=TicketContentNormalizer(),
+        webhook_secret=None,
+    )
+
+    ticket_states = integration_handler.poll_recent_tickets(limit=5, query="active=true")
+
+    assert len(ticket_states) == 2
+    assert ticket_states[0].ticket_id == "INC0099002"
+    assert ticket_states[1].ticket_id == "INC0099003"
+    assert all(ticket_state.normalized_data is not None for ticket_state in ticket_states)
+
+
+def test_integration_logs_ticket_arrival_for_observability(caplog):
+    """GIVEN inbound webhook WHEN processed THEN arrival log entry is emitted."""
+    sample_payload = _load_servicenow_samples()
+    webhook_ticket_payload = sample_payload["webhook_ticket"]
+    webhook_secret = "integration-secret"
+    webhook_signature = _create_signature(webhook_ticket_payload, webhook_secret)
+    integration_handler = ServiceNowInboundIntegration(
+        api_client=PollingApiClientStub([]),
+        webhook_secret=webhook_secret,
+    )
+
+    with caplog.at_level("INFO"):
+        integration_handler.receive_webhook_ticket(
+            webhook_payload=webhook_ticket_payload,
+            request_headers={"X-ServiceNow-Signature": webhook_signature},
+        )
+
+    assert "ServiceNow ticket received via webhook" in caplog.text
+
+
+def test_end_to_end_with_sample_servicenow_tickets():
+    """GIVEN sample webhook and polling tickets WHEN processed THEN both channels succeed."""
+    sample_payload = _load_servicenow_samples()
+    integration_handler = ServiceNowInboundIntegration(
+        api_client=PollingApiClientStub(sample_payload["polling_tickets"]),
+        webhook_secret="integration-secret",
+    )
+    webhook_signature = _create_signature(
+        sample_payload["webhook_ticket"],
+        "integration-secret",
+    )
+
+    webhook_ticket_state = integration_handler.receive_webhook_ticket(
+        webhook_payload=sample_payload["webhook_ticket"],
+        request_headers={"X-ServiceNow-Signature": webhook_signature},
+    )
+    polled_ticket_states = integration_handler.poll_recent_tickets(limit=10)
+
+    assert webhook_ticket_state.ticket_id.startswith("INC")
+    assert len(polled_ticket_states) == 2
+    assert all(ticket_state.workflow_status == "INTAKE" for ticket_state in polled_ticket_states)

@@ -118,6 +118,30 @@ class ServiceNowApiClient:
             raise ServiceNowTicketNotFoundError(f"Ticket '{ticket_identifier}' was not found.")
         return result_items[0]
 
+    def fetch_recent_tickets(self, limit: int = 10, query: str = "active=true") -> list[dict[str, Any]]:
+        encoded_query = parse.quote_plus(query)
+        endpoint_url = (
+            f"{self.instance_base_url}/api/now/table/{self.table_name}"
+            f"?sysparm_query={encoded_query}&sysparm_limit={limit}"
+        )
+        request_headers = self._build_headers()
+        http_request = request.Request(endpoint_url, headers=request_headers, method="GET")
+
+        try:
+            with request.urlopen(http_request, timeout=20) as response:
+                response_payload = response.read().decode("utf-8")
+        except error.HTTPError as http_error:
+            raise ServiceNowApiError(
+                f"ServiceNow recent-ticket request failed with status {http_error.code}."
+            ) from http_error
+        except error.URLError as url_error:
+            raise ServiceNowApiError(
+                f"ServiceNow recent-ticket connection failed: {url_error.reason}"
+            ) from url_error
+
+        parsed_response = json.loads(response_payload)
+        return parsed_response.get("result", [])
+
     def _build_headers(self) -> dict[str, str]:
         credentials_bytes = f"{self.username}:{self.password}".encode("utf-8")
         encoded_credentials = base64.b64encode(credentials_bytes).decode("ascii")

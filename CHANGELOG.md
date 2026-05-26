@@ -72,6 +72,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Added explicit workflow error transitions and persisted error state handling
   - Added `test_langgraph_orchestrator.py` to validate state persistence, routing, interrupt/resume, and error transitions
   - Full `workflow-poc` suite now passes with 127 tests
+- **[POC-9.8]** ServiceNow integration via webhook and polling
+  - Added `servicenow_integration.py` with webhook intake authentication, polling intake, and TicketState transformation
+  - Extended `ServiceNowApiClient` with `fetch_recent_tickets(limit, query)` for polling-based ingestion
+  - Added payload boundary checks for webhook input and optional HMAC signature verification (`X-ServiceNow-Signature`)
+  - Added observability logging for inbound webhook and polling ticket ingestion paths
+  - Added `servicenow_integration_sample_tickets.json` realistic fixtures for webhook + polling scenarios
+  - Added `test_servicenow_integration.py` covering webhook success/failure, polling flow, transformation, logging, and end-to-end samples
+  - Full `workflow-poc` suite now passes with 132 tests
 
 ### Changed
 
