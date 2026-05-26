@@ -15,6 +15,7 @@ from typing import Any, Optional, Protocol
 from uuid import uuid4
 
 from hitl_coordinator import HITLCoordinator
+from observability import WorkflowObservabilityTracer
 from schemas import (
     GapAnalysisResult,
     JiraContent,
@@ -77,6 +78,7 @@ class LangGraphWorkflowOrchestrator:
         jira_service: Any,
         state_checkpointer: ExternalStateCheckpointer,
         hitl_coordinator: Optional[HITLCoordinator] = None,
+        observability_tracer: Optional[WorkflowObservabilityTracer] = None,
     ):
         self.intake_service = intake_service
         self.validator_service = validator_service
@@ -84,22 +86,37 @@ class LangGraphWorkflowOrchestrator:
         self.jira_service = jira_service
         self.state_checkpointer = state_checkpointer
         self.hitl_coordinator = hitl_coordinator
+        self.observability_tracer = observability_tracer or WorkflowObservabilityTracer.from_environment()
 
     async def run_workflow(self, ticket_identifier: str) -> WorkflowExecutionResult:
         run_id = self._create_run_id()
         ticket_state = self._create_initial_state(ticket_identifier=ticket_identifier)
+        self._emit_trace_event(run_id, "WORKFLOW_STARTED", "ORCHESTRATION", {"ticket_id": ticket_identifier})
         try:
             await self._run_intake_phase(ticket_state)
             await self._run_validation_phase(ticket_state)
             if ticket_state.is_ready:
                 await self._run_jira_phase(ticket_state)
                 await self._persist_state(run_id, ticket_state)
+                self._emit_trace_event(run_id, "WORKFLOW_COMPLETED", "ORCHESTRATION", {"route": "ready_path"})
                 return WorkflowExecutionResult(run_id, "ready_path", False, None, ticket_state)
             checkpoint_id = await self._run_not_ready_phase(run_id, ticket_state)
+            self._emit_trace_event(
+                run_id,
+                "WORKFLOW_INTERRUPTED",
+                "ORCHESTRATION",
+                {"route": "not_ready_path", "checkpoint_id": checkpoint_id},
+            )
             return WorkflowExecutionResult(run_id, "not_ready_path", True, checkpoint_id, ticket_state)
         except Exception as workflow_error:
             self._set_error_state(ticket_state, error_phase="ORCHESTRATION", error_message=str(workflow_error))
             await self._persist_state(run_id, ticket_state)
+            self._emit_trace_event(
+                run_id,
+                "WORKFLOW_FAILED",
+                "ORCHESTRATION",
+                {"error_message": str(workflow_error)},
+            )
             return WorkflowExecutionResult(run_id, "error_path", False, None, ticket_state)
 
     async def resume_workflow(
@@ -116,13 +133,21 @@ class LangGraphWorkflowOrchestrator:
             raise ValueError("Workflow is not in WAITING_PO_INPUT state and cannot be resumed.")
 
         ticket_state.po_responses = product_owner_response_text
+        self._emit_trace_event(run_id, "WORKFLOW_RESUMED", "HITL", {"has_po_response": bool(product_owner_response_text)})
         await self._run_validation_phase(ticket_state)
         if ticket_state.is_ready:
             await self._run_jira_phase(ticket_state)
             await self._persist_state(run_id, ticket_state)
+            self._emit_trace_event(run_id, "WORKFLOW_COMPLETED", "ORCHESTRATION", {"route": "ready_path"})
             return WorkflowExecutionResult(run_id, "ready_path", False, None, ticket_state)
 
         checkpoint_id = await self._run_not_ready_phase(run_id, ticket_state)
+        self._emit_trace_event(
+            run_id,
+            "WORKFLOW_INTERRUPTED",
+            "ORCHESTRATION",
+            {"route": "not_ready_path", "checkpoint_id": checkpoint_id},
+        )
         return WorkflowExecutionResult(run_id, "not_ready_path", True, checkpoint_id, ticket_state)
 
     async def _run_intake_phase(self, ticket_state: TicketState) -> None:
@@ -141,6 +166,12 @@ class LangGraphWorkflowOrchestrator:
         ticket_state.raw_description = normalized_data.description
         ticket_state.workflow_status = WorkflowStatus.INTAKE
         self._append_audit_entry(ticket_state, "INTAKE_COMPLETE", "Ticket normalized successfully.")
+        self._emit_trace_event(
+            ticket_state.ticket_id,
+            "INTAKE_COMPLETE",
+            "INTAKE",
+            {"title": normalized_data.title},
+        )
 
     async def _run_validation_phase(self, ticket_state: TicketState) -> None:
         ticket_state.workflow_status = WorkflowStatus.VALIDATING
@@ -162,6 +193,15 @@ class LangGraphWorkflowOrchestrator:
         ticket_state.missing_requirements = list(validation_result.missing_criteria)
         ticket_state.workflow_status = WorkflowStatus.READY if validation_result.is_ready else WorkflowStatus.NOT_READY
         self._append_audit_entry(ticket_state, "VALIDATION_COMPLETE", validation_result.justification)
+        self._emit_trace_event(
+            ticket_state.ticket_id,
+            "VALIDATION_COMPLETE",
+            "VALIDATION",
+            {
+                "is_ready": validation_result.is_ready,
+                "missing_requirements": list(validation_result.missing_criteria),
+            },
+        )
 
     async def _run_not_ready_phase(self, run_id: str, ticket_state: TicketState) -> str:
         gap_response = await self.gap_service.process_request(
@@ -181,6 +221,12 @@ class LangGraphWorkflowOrchestrator:
         ticket_state.workflow_status = WorkflowStatus.WAITING_PO_INPUT
         checkpoint_id = self._create_interrupt_checkpoint(ticket_state)
         self._append_audit_entry(ticket_state, "INTERRUPT_FOR_PO_INPUT", f"Checkpoint: {checkpoint_id}")
+        self._emit_trace_event(
+            run_id,
+            "GAP_QUESTIONS_GENERATED",
+            "GAP_ANALYSIS",
+            {"question_count": len(ticket_state.po_questions), "checkpoint_id": checkpoint_id},
+        )
         await self._persist_state(run_id, ticket_state)
         return checkpoint_id
 
@@ -216,6 +262,12 @@ class LangGraphWorkflowOrchestrator:
                 else "Developer-ready Jira content generated."
             ),
         )
+        self._emit_trace_event(
+            ticket_state.ticket_id,
+            "JIRA_COMPLETE",
+            "JIRA_CREATION",
+            {"jira_issue_id": ticket_state.jira_issue_id, "has_issue_url": bool(ticket_state.jira_issue_url)},
+        )
 
     async def _persist_state(self, run_id: str, ticket_state: TicketState) -> None:
         ticket_state.updated_timestamp = self._create_timestamp()
@@ -247,6 +299,12 @@ class LangGraphWorkflowOrchestrator:
         ticket_state.error_phase = error_phase
         ticket_state.error_message = error_message
         self._append_audit_entry(ticket_state, "ERROR", f"{error_phase}: {error_message}")
+        self._emit_trace_event(
+            ticket_state.ticket_id,
+            "WORKFLOW_ERROR",
+            error_phase,
+            {"error_message": error_message},
+        )
 
     def _append_audit_entry(self, ticket_state: TicketState, event_name: str, details: str) -> None:
         ticket_state.audit_log.append(
@@ -282,3 +340,17 @@ class LangGraphWorkflowOrchestrator:
 
     def _create_timestamp(self) -> str:
         return datetime.now(timezone.utc).isoformat()
+
+    def _emit_trace_event(
+        self,
+        trace_id: str,
+        event_name: str,
+        workflow_phase: str,
+        event_details: Optional[dict[str, Any]] = None,
+    ) -> None:
+        self.observability_tracer.emit_event(
+            trace_id=trace_id,
+            event_name=event_name,
+            workflow_phase=workflow_phase,
+            event_details=event_details or {},
+        )

@@ -87,6 +87,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Updated `LangGraphWorkflowOrchestrator` to persist `jira_issue_id`, `jira_issue_url`, and Jira creation timestamp in workflow state
   - Added `test_jira_integration.py` plus Jira service/orchestrator test updates for API creation and state propagation
   - Full `workflow-poc` suite now passes with 137 tests
+- **[POC-9.10]** End-to-end hardening, observability, and leadership demo support
+  - Added `test_end_to_end_workflow.py` to validate happy path (ServiceNow → ready → Jira) and not-ready resume path (ServiceNow → gap → resume → Jira)
+  - Added `observability.py` with provider-aware trace sinks for logging, LangSmith-style, and Application Insights-style envelopes
+  - Updated `langgraph_orchestrator.py` to emit workflow trace events across start, validation, gap interruption/resume, Jira completion, and error transitions
+  - Added `demo_leadership_walkthrough.py` and `test_demo_leadership_walkthrough.py` for deterministic leadership walkthrough execution and persisted demo results
+  - Added `LEADERSHIP_DEMO.md` documenting demo steps, outcomes, and error handling/retry path guidance
+  - Updated `workflow-poc/README.md` with leadership walkthrough entry point
 
 ### Changed
 

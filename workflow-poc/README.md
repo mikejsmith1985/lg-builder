@@ -86,6 +86,16 @@ After validating this POC:
 4. Integrate with CI/CD pipeline
 5. Add monitoring and metrics
 
+## Leadership Walkthrough Demo (POC-9.10)
+
+Run the deterministic leadership walkthrough that covers both ready and not-ready end-to-end paths:
+
+```bash
+python demo_leadership_walkthrough.py
+```
+
+This script generates `leadership_demo_results.json` and is documented in `LEADERSHIP_DEMO.md`.
+
 ## Cost Estimate
 
 For this POC (per run):

@@ -1,0 +1,22 @@
+{
+  "generated_timestamp": "2026-05-26T14:14:53.576386+00:00",
+  "scenarios": [
+    {
+      "scenario_name": "ready_path",
+      "route_name": "ready_path",
+      "is_interrupted": false,
+      "workflow_status": "COMPLETED",
+      "jira_issue_id": "INT-DEMO-1",
+      "question_count": 0
+    },
+    {
+      "scenario_name": "not_ready_then_resume_path",
+      "route_name": "ready_path",
+      "is_interrupted": true,
+      "workflow_status": "COMPLETED",
+      "jira_issue_id": "INT-DEMO-2",
+      "question_count": 2
+    }
+  ],
+  "observability_provider": "logging (supports langsmith/application_insights via env)"
+}
