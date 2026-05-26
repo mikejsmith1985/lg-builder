@@ -17,6 +17,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - WorkflowStatus enum with 9 workflow phases (INTAKE → COMPLETED)
   - 36 comprehensive unit tests covering all schema models and workflows
   - Support for complete workflow: intake → normalize → validate → gap analysis → HITL → Jira creation
+- **[POC-9.2]** API-hosted agent service scaffolding for Azure Functions / App Service
+  - BaseAgentService abstract base class with health checks, authentication, security boundaries
+  - Concrete implementations: IntakeAgentService, ValidatorAgentService, GapAgentService, JiraAgentService
+  - FastAPI application wrapper (AgentServiceApplication) with standard HTTP endpoints
+  - AuthenticationHandler for Bearer token validation and Azure AD integration
+  - SecurityBoundary for request size validation and sensitive data sanitization
+  - Four standard endpoints: POST /process, GET /health, GET /ready, GET /info
+  - Comprehensive hosting and security documentation (AGENT_HOSTING_SECURITY.md)
+  - Deployment guide for Azure Functions with managed identities
+  - 29 comprehensive unit tests covering all agent services, authentication, security
+  - Support for dev/staging/production environments with different auth policies
+  - Factory function for creating agent services with correct configuration
 
 ### Changed
 
