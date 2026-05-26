@@ -18,6 +18,7 @@ from agent_service import (
     AgentServiceConfig,
     AgentType,
 )
+from gap_logic import RequirementsGapQuestionGenerator
 from validator_logic import RequirementsValidatorOrchestrator
 
 logger = logging.getLogger(__name__)
@@ -194,6 +195,11 @@ class GapAgentService(BaseAgentService):
     - Keeping questions concise and focused (max 4)
     """
 
+    def __init__(self, config: AgentServiceConfig):
+        """Initialize gap-question generator for deterministic clarification output."""
+        super().__init__(config)
+        self.gap_question_generator = RequirementsGapQuestionGenerator()
+
     async def process_request(self, request_data: Dict[str, Any]) -> Dict[str, Any]:
         """
         Process gap analysis to generate clarification questions.
@@ -234,39 +240,43 @@ class GapAgentService(BaseAgentService):
         self.validate_request(request_data, ["ticket_title", "missing_criteria"])
 
         ticket_title = request_data.get("ticket_title")
+        ticket_description = request_data.get("ticket_description", "")
         missing_criteria = request_data.get("missing_criteria", [])
 
         try:
             logger.info(f"Analyzing gaps for: {ticket_title}")
 
-            # TODO: Integrate with LLM for intelligent question generation
-            # For now, generate scaffold questions based on missing criteria
-            questions = []
-            criterion_questions = {
-                "Business Value": "What is the primary business value or ROI for this request?",
-                "User Persona": "Who is the primary user or stakeholder for this feature?",
-                "Acceptance Criteria": "What are the specific, testable acceptance criteria?",
-                "System Constraints": "Are there any system dependencies or constraints?"
-            }
-
-            for criterion in missing_criteria[:4]:  # Max 4 questions
-                if criterion in criterion_questions:
-                    questions.append({
-                        "question_text": criterion_questions[criterion],
-                        "related_criterion": criterion,
-                        "priority": len(questions) + 1,
-                    })
+            clarification_questions = self.gap_question_generator.generate_questions(
+                ticket_title=ticket_title,
+                ticket_description=ticket_description,
+                missing_criteria=missing_criteria,
+            )
+            structured_questions = []
+            for question_index, question_text in enumerate(clarification_questions, start=1):
+                related_criterion = (
+                    missing_criteria[question_index - 1]
+                    if question_index - 1 < len(missing_criteria)
+                    else "General Clarification"
+                )
+                structured_questions.append(
+                    {
+                        "question_text": question_text,
+                        "related_criterion": related_criterion,
+                        "priority": question_index,
+                    }
+                )
 
             gap_analysis = {
-                "has_gaps": len(questions) > 0,
-                "questions": questions,
+                "has_gaps": len(clarification_questions) > 0,
+                "questions": structured_questions,
+                "questions_json_array": clarification_questions,
                 "summary": (
                     f"Identified {len(missing_criteria)} gap(s) requiring clarification"
                     if missing_criteria else "No gaps identified"
                 )
             }
 
-            logger.info(f"Gap analysis complete. Questions: {len(questions)}")
+            logger.info(f"Gap analysis complete. Questions: {len(clarification_questions)}")
 
             return {
                 "success": True,

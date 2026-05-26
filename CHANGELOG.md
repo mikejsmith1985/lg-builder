@@ -38,6 +38,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Added realistic sample ServiceNow-like ticket fixtures (ready and not-ready cases)
   - Added `test_validator_logic.py` to verify DoR coverage, determinism, extensibility, and schema usage
   - Expanded test coverage; full `workflow-poc` suite now passes with validator enhancements
+- **[POC-9.4]** Requirements Gap Agent with targeted clarification generation
+  - Added `gap_logic.py` with deterministic gap-question generation from missing DoR criteria
+  - Enforced max 4 questions and non-duplication when ticket text already contains criterion details
+  - Added focus coverage for business impact, edge cases, permissions, and workflow paths
+  - Added explicit JSON-array-of-strings output (`questions_json_array`) for PO-ready prompts
+  - Updated `GapAgentService` to use shared gap logic and return both structured + JSON-array question outputs
+  - Added realistic incomplete ticket fixtures in `gap_sample_incomplete_tickets.json`
+  - Added `test_gap_logic.py` and expanded `test_agent_service.py` coverage for gap behavior
+  - Full `workflow-poc` suite passes with 112 tests
 
 ### Changed
 

@@ -431,6 +431,11 @@ class TestGapAgentService:
         assert response["success"] is True
         assert response["gap_analysis"]["has_gaps"] is True
         assert len(response["gap_analysis"]["questions"]) == 2
+        assert len(response["gap_analysis"]["questions_json_array"]) == 2
+        assert all(
+            isinstance(question_text, str)
+            for question_text in response["gap_analysis"]["questions_json_array"]
+        )
 
     async def test_gap_agent_max_four_questions(self):
         """GIVEN many gaps WHEN analyzed THEN limits to 4 questions."""
@@ -458,6 +463,32 @@ class TestGapAgentService:
 
         # Should limit to 4 questions (5th criterion ignored)
         assert len(response["gap_analysis"]["questions"]) == 4
+
+    async def test_gap_agent_avoids_repeating_existing_ticket_information(self):
+        """GIVEN business value already present WHEN questioned THEN skips duplicate prompt."""
+        config = AgentServiceConfig(
+            service_name="Gap Agent",
+            agent_type=AgentType.GAP,
+            version="1.0.0",
+            environment="development"
+        )
+
+        service = GapAgentService(config)
+
+        request_data = {
+            "ticket_title": "Partner onboarding",
+            "ticket_description": (
+                "Business value: reduce onboarding cycle time by 25%."
+            ),
+            "missing_criteria": ["Business Value", "User Persona", "Acceptance Criteria"]
+        }
+
+        response = await service.process_request(request_data)
+        generated_questions = response["gap_analysis"]["questions_json_array"]
+
+        assert response["success"] is True
+        assert len(generated_questions) == 2
+        assert all("business value" not in question.lower() for question in generated_questions)
 
 
 @pytest.mark.asyncio

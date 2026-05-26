@@ -1,0 +1,30 @@
+{
+  "incomplete_tickets": [
+    {
+      "ticket_title": "Claims adjustment workflow enhancement",
+      "ticket_description": "Please improve the claims adjustment flow because processing takes too long and users are frustrated.",
+      "missing_criteria": [
+        "Business Value",
+        "User Persona",
+        "Acceptance Criteria",
+        "System Constraints"
+      ]
+    },
+    {
+      "ticket_title": "Privileged account access updates",
+      "ticket_description": "Need to update access request handling for privileged accounts in the approval workflow.",
+      "missing_criteria": [
+        "Acceptance Criteria",
+        "System Constraints"
+      ]
+    },
+    {
+      "ticket_title": "Partner portal renewal reminder changes",
+      "ticket_description": "As a partner operations specialist, I need reminder timing updated for renewals.",
+      "missing_criteria": [
+        "Business Value",
+        "Acceptance Criteria"
+      ]
+    }
+  ]
+}
