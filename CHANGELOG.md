@@ -137,6 +137,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Updated `requirements.txt` with `rich>=13.0.0` for terminal UI framework
   - Updated `workflow-poc/README.md` with HITL TUI dual-terminal workflow documentation
   - All approvals logged to `.hitl_audit_trail.jsonl` for compliance tracking with immutable audit trail
+- **[POC-9.13]** Docker image definition and bootstrap entrypoint for containerized deployment
+  - Added `Dockerfile` with Python 3.14-slim base, multi-stage build optimization, and non-root user (appuser)
+  - Implemented `entrypoint.sh` bash script for Forge Vault credential bootstrap at container startup
+  - Added validation steps: Vault config check → credential fetch → env sourcing → verification → cleanup → TUI launch
+  - Security hardening: Vault tokens removed after use, credential file permissions restricted to 600
+  - Added `.dockerignore` to exclude secrets, dev artifacts, and documentation from image layers
+  - Added `DOCKER_USAGE.md` with build instructions, run examples, volume mount guidance, and troubleshooting
+  - Container fetches credentials at runtime (never baked into image layers)
+  - Volume mounts configured for `.hitl_checkpoints` and `.hitl_audit_trail` persistence
+  - Ready for GitHub Actions build/push to GHCR and docker-compose multi-container orchestration
 
 ### Changed
 

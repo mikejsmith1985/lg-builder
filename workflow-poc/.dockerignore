@@ -1,0 +1,106 @@
+# Docker Ignore File for HITL POC
+#
+# Purpose: Exclude files from Docker build context to:
+#   - Reduce image size
+#   - Prevent accidental secret leakage
+#   - Speed up build times
+#   - Avoid shipping development artifacts to production
+
+# ────────────────────────────────────────────────────────────
+# Git and Version Control
+# ────────────────────────────────────────────────────────────
+
+.git
+.gitignore
+.gitattributes
+
+# ────────────────────────────────────────────────────────────
+# Python Development
+# ────────────────────────────────────────────────────────────
+
+__pycache__
+*.pyc
+*.pyo
+*.pyd
+.pytest_cache
+.coverage
+htmlcov/
+.venv
+venv/
+env/
+*.egg-info
+dist/
+build/
+
+# ────────────────────────────────────────────────────────────
+# IDE and Editor Files
+# ────────────────────────────────────────────────────────────
+
+.vscode
+.idea
+*.swp
+*.swo
+*.swn
+.DS_Store
+Thumbs.db
+
+# ────────────────────────────────────────────────────────────
+# Credentials and Secrets (CRITICAL)
+# ────────────────────────────────────────────────────────────
+
+.env
+.env.*
+!.env.example
+.vault-token
+secrets/
+credentials/
+*.key
+*.pem
+*.crt
+
+# ────────────────────────────────────────────────────────────
+# Development Tools
+# ────────────────────────────────────────────────────────────
+
+.copilot
+session-state
+node_modules
+package-lock.json
+yarn.lock
+
+# ────────────────────────────────────────────────────────────
+# Test Fixtures and Demo Data
+# ────────────────────────────────────────────────────────────
+
+.demo_checkpoints
+.hitl_checkpoints
+.hitl_audit_trail
+*.tmp
+*.temp
+test_fixtures/
+
+# ────────────────────────────────────────────────────────────
+# Documentation (Reduces Image Size)
+# ────────────────────────────────────────────────────────────
+
+*.md
+!README.md
+docs/
+examples/
+
+# ────────────────────────────────────────────────────────────
+# CI/CD and Workflows
+# ────────────────────────────────────────────────────────────
+
+.github
+.gitlab-ci.yml
+.travis.yml
+Jenkinsfile
+
+# ────────────────────────────────────────────────────────────
+# Docker Development
+# ────────────────────────────────────────────────────────────
+
+Dockerfile.dev
+docker-compose.override.yml
+.dockerignore
