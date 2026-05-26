@@ -1,0 +1,118 @@
+"""
+Tests for Jira API integration, field mapping, and issue creation behavior.
+"""
+
+from __future__ import annotations
+
+import json
+from urllib import error
+
+import pytest
+
+from jira_integration import JiraApiClient, JiraApiError, JiraFieldMapper, JiraIssueCreator
+
+
+class _FakeHttpResponse:
+    """Small HTTP response stub for deterministic Jira API tests."""
+
+    def __init__(self, payload: dict):
+        self._payload_bytes = json.dumps(payload).encode("utf-8")
+
+    def read(self) -> bytes:
+        return self._payload_bytes
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc_value, traceback):
+        del exc_type, exc_value, traceback
+        return False
+
+
+class StubJiraApiClient:
+    """Stub Jira client that captures fields and returns a synthetic issue key."""
+
+    def __init__(self):
+        self.base_url = "https://example.atlassian.net"
+        self.created_issue_fields: dict | None = None
+
+    def create_issue(self, issue_fields: dict) -> dict:
+        self.created_issue_fields = issue_fields
+        return {"id": "10010", "key": "SDLC-77", "self": "https://example.atlassian.net/rest/api/2/issue/10010"}
+
+
+def test_field_mapper_assigns_project_and_markdown_description():
+    """GIVEN jira content WHEN fields are mapped THEN payload includes project key and markdown body."""
+    field_mapper = JiraFieldMapper()
+    mapped_fields = field_mapper.map_fields(
+        jira_content={
+            "summary": "Partner reconciliation reliability",
+            "markdown_body": "# Partner reconciliation reliability\n\n## Acceptance Criteria\n1. Retry failures.",
+        },
+        normalized_ticket={"category": "finance", "priority": "High"},
+        project_key="INT",
+        issue_type_name="Story",
+    )
+
+    assert mapped_fields["project"]["key"] == "INT"
+    assert mapped_fields["issuetype"]["name"] == "Story"
+    assert mapped_fields["description"].startswith("# Partner reconciliation reliability")
+    assert "finance" in mapped_fields["labels"]
+
+
+def test_jira_issue_creator_returns_issue_identifier_and_url():
+    """GIVEN mapped Jira request WHEN issue is created THEN issue key/url are returned for workflow state."""
+    stub_jira_api_client = StubJiraApiClient()
+    jira_issue_creator = JiraIssueCreator(api_client=stub_jira_api_client, default_project_key="INT")
+
+    creation_result = jira_issue_creator.create_issue_from_workflow(
+        jira_content={
+            "summary": "Access sync stability",
+            "markdown_body": "## User Story\nAs an IAM analyst I want reliable sync retries.",
+        },
+        normalized_ticket={"category": "security", "priority": "Medium"},
+    )
+
+    assert creation_result["jira_issue_id"] == "SDLC-77"
+    assert creation_result["jira_issue_url"] == "https://example.atlassian.net/browse/SDLC-77"
+    assert stub_jira_api_client.created_issue_fields is not None
+    assert stub_jira_api_client.created_issue_fields["project"]["key"] == "INT"
+
+
+def test_jira_api_client_raises_error_when_jira_request_fails(monkeypatch):
+    """GIVEN Jira network failure WHEN create_issue is called THEN JiraApiError is raised."""
+    jira_api_client = JiraApiClient(
+        base_url="https://example.atlassian.net",
+        username="integration-user",
+        api_token="integration-token",
+    )
+
+    def _raise_url_error(*args, **kwargs):
+        del args, kwargs
+        raise error.URLError("connection reset")
+
+    monkeypatch.setattr("jira_integration.request.urlopen", _raise_url_error)
+
+    with pytest.raises(JiraApiError, match="Jira API connection failed"):
+        jira_api_client.create_issue({"summary": "x"})
+
+
+def test_jira_api_client_returns_issue_key_from_authenticated_api_call(monkeypatch):
+    """GIVEN valid Jira API response WHEN create_issue is called THEN key/id are parsed correctly."""
+    jira_api_client = JiraApiClient(
+        base_url="https://example.atlassian.net",
+        username="integration-user",
+        api_token="integration-token",
+    )
+
+    def _fake_urlopen(http_request, timeout):
+        del timeout
+        assert http_request.get_method() == "POST"
+        assert http_request.headers.get("Authorization", "").startswith("Basic ")
+        return _FakeHttpResponse({"id": "10012", "key": "INT-12", "self": "https://example.atlassian.net/rest/api/2/issue/10012"})
+
+    monkeypatch.setattr("jira_integration.request.urlopen", _fake_urlopen)
+    created_issue = jira_api_client.create_issue({"summary": "Integration test story"})
+
+    assert created_issue["id"] == "10012"
+    assert created_issue["key"] == "INT-12"

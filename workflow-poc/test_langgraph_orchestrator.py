@@ -88,6 +88,8 @@ async def test_orchestrator_persists_state_in_external_checkpointer():
                 {
                     "success": True,
                     "jira_content": _build_minimal_jira_content("Audit logging enhancement"),
+                    "jira_issue_id": "INT-100",
+                    "jira_issue_url": "https://example.atlassian.net/browse/INT-100",
                 }
             ]
         )
@@ -105,6 +107,8 @@ async def test_orchestrator_persists_state_in_external_checkpointer():
 
         assert persisted_state is not None
         assert persisted_state["workflow_status"] == "COMPLETED"
+        assert persisted_state["jira_issue_id"] == "INT-100"
+        assert persisted_state["jira_issue_url"].endswith("/INT-100")
 
 
 @pytest.mark.asyncio

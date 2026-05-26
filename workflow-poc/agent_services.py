@@ -20,6 +20,7 @@ from agent_service import (
 )
 from gap_logic import RequirementsGapQuestionGenerator
 from intake_logic import ServiceNowApiError, ServiceNowIntakeOrchestrator, ServiceNowTicketNotFoundError
+from jira_integration import JiraApiError, JiraIssueCreator
 from jira_logic import JiraStoryComposer
 from validator_logic import RequirementsValidatorOrchestrator
 
@@ -306,6 +307,7 @@ class JiraAgentService(BaseAgentService):
         """Initialize Jira story composer for structured, developer-ready output."""
         super().__init__(config)
         self.jira_story_composer = JiraStoryComposer()
+        self.jira_issue_creator = JiraIssueCreator()
 
     async def process_request(self, request_data: Dict[str, Any]) -> Dict[str, Any]:
         """
@@ -346,6 +348,8 @@ class JiraAgentService(BaseAgentService):
         normalized_data = request_data.get("normalized_data", {})
         validation_result = request_data.get("validation_result", {})
         po_responses = request_data.get("po_responses")
+        should_create_issue = request_data.get("create_issue", True)
+        project_key = request_data.get("project_key")
 
         try:
             jira_content = self.jira_story_composer.compose_story(
@@ -356,13 +360,45 @@ class JiraAgentService(BaseAgentService):
             story_title = jira_content.get("summary", "Untitled")
             logger.info(f"Jira content generated for: {story_title}")
 
+            jira_issue_creation_result = None
+            if should_create_issue:
+                jira_issue_creation_result = self.jira_issue_creator.create_issue_from_workflow(
+                    jira_content=jira_content,
+                    normalized_ticket=normalized_data,
+                    project_key=project_key,
+                )
+                logger.info(
+                    "Jira issue created for workflow ticket.",
+                    extra={
+                        "jira_issue_id": jira_issue_creation_result["jira_issue_id"],
+                        "project_key": jira_issue_creation_result["mapped_fields"]["project"]["key"],
+                    },
+                )
+
             return {
                 "success": True,
                 "jira_content": jira_content,
                 "title": story_title,
-                # jira_issue_id would be populated after actual Jira creation
+                "jira_issue_id": (
+                    jira_issue_creation_result["jira_issue_id"]
+                    if jira_issue_creation_result else None
+                ),
+                "jira_issue_url": (
+                    jira_issue_creation_result["jira_issue_url"]
+                    if jira_issue_creation_result else None
+                ),
+                "jira_project_key": (
+                    jira_issue_creation_result["mapped_fields"]["project"]["key"]
+                    if jira_issue_creation_result else None
+                ),
             }
 
+        except (JiraApiError, ValueError) as error:
+            logger.error(f"Jira API integration failed: {error}")
+            return {
+                "success": False,
+                "error_message": str(error),
+            }
         except Exception as error:
             logger.error(f"Jira creation failed: {error}")
             return {

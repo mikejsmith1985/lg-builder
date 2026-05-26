@@ -1,0 +1,183 @@
+"""
+Jira API integration logic for creating issues from validated workflow output.
+"""
+
+from __future__ import annotations
+
+import base64
+import json
+import os
+from typing import Any, Optional
+from urllib import error, parse, request
+
+
+JIRA_BASE_URL_CANDIDATES = (
+    "JIRA_BASE_URL",
+    "JIRA_URL",
+)
+JIRA_USERNAME_CANDIDATES = (
+    "JIRA_USERNAME",
+    "ATLASSIAN_USERNAME",
+)
+JIRA_API_TOKEN_CANDIDATES = (
+    "JIRA_API_TOKEN",
+    "JIRA_PASSWORD",
+    "ATLASSIAN_API_TOKEN",
+)
+JIRA_PROJECT_KEY_CANDIDATES = (
+    "JIRA_PROJECT_KEY",
+    "JIRA_DEFAULT_PROJECT_KEY",
+)
+DEFAULT_JIRA_PROJECT_KEY = "SDLC"
+DEFAULT_JIRA_ISSUE_TYPE_NAME = "Story"
+MAX_JIRA_SUMMARY_LENGTH = 255
+
+
+class JiraApiError(RuntimeError):
+    """Raised when Jira API communication or payload handling fails."""
+
+
+def _get_first_non_empty_environment_value(variable_names: tuple[str, ...]) -> Optional[str]:
+    for variable_name in variable_names:
+        variable_value = os.getenv(variable_name)
+        if variable_value:
+            return variable_value
+    return None
+
+
+def _extract_jira_base_url(base_url_value: str) -> str:
+    parsed_url = parse.urlparse(base_url_value)
+    if parsed_url.scheme and parsed_url.netloc:
+        return f"{parsed_url.scheme}://{parsed_url.netloc}"
+    return base_url_value.rstrip("/")
+
+
+class JiraApiClient:
+    """HTTP client for creating Jira issues through authenticated REST calls."""
+
+    def __init__(
+        self,
+        base_url: Optional[str] = None,
+        username: Optional[str] = None,
+        api_token: Optional[str] = None,
+    ):
+        configured_base_url = base_url or _get_first_non_empty_environment_value(JIRA_BASE_URL_CANDIDATES)
+        configured_username = username or _get_first_non_empty_environment_value(JIRA_USERNAME_CANDIDATES)
+        configured_api_token = api_token or _get_first_non_empty_environment_value(JIRA_API_TOKEN_CANDIDATES)
+
+        if not configured_base_url:
+            raise JiraApiError("Jira base URL is not configured in environment.")
+        if not configured_username or not configured_api_token:
+            raise JiraApiError("Jira credentials are not configured in environment.")
+
+        self.base_url = _extract_jira_base_url(configured_base_url)
+        self.username = configured_username
+        self.api_token = configured_api_token
+
+    def create_issue(self, issue_fields: dict[str, Any]) -> dict[str, Any]:
+        jira_endpoint_url = f"{self.base_url}/rest/api/2/issue"
+        request_payload = json.dumps({"fields": issue_fields}).encode("utf-8")
+        request_headers = self._build_headers()
+        http_request = request.Request(
+            jira_endpoint_url,
+            data=request_payload,
+            headers=request_headers,
+            method="POST",
+        )
+
+        try:
+            with request.urlopen(http_request, timeout=20) as response:
+                response_payload = response.read().decode("utf-8")
+        except error.HTTPError as http_error:
+            raise JiraApiError(f"Jira API request failed with status {http_error.code}.") from http_error
+        except error.URLError as url_error:
+            raise JiraApiError(f"Jira API connection failed: {url_error.reason}") from url_error
+
+        parsed_response = json.loads(response_payload)
+        jira_issue_key = parsed_response.get("key")
+        jira_issue_id = parsed_response.get("id")
+        if not jira_issue_key or not jira_issue_id:
+            raise JiraApiError("Jira API response did not include issue key/id.")
+
+        return parsed_response
+
+    def _build_headers(self) -> dict[str, str]:
+        credentials_bytes = f"{self.username}:{self.api_token}".encode("utf-8")
+        encoded_credentials = base64.b64encode(credentials_bytes).decode("ascii")
+        return {
+            "Accept": "application/json",
+            "Content-Type": "application/json",
+            "Authorization": f"Basic {encoded_credentials}",
+        }
+
+
+class JiraFieldMapper:
+    """Map workflow outputs into Jira API field payloads with project assignment."""
+
+    def map_fields(
+        self,
+        jira_content: dict[str, Any],
+        normalized_ticket: dict[str, Any],
+        project_key: str,
+        issue_type_name: str = DEFAULT_JIRA_ISSUE_TYPE_NAME,
+    ) -> dict[str, Any]:
+        story_summary = str(jira_content.get("summary") or "Validated Requirement Story").strip()
+        story_description_markdown = str(
+            jira_content.get("markdown_body") or jira_content.get("business_context") or ""
+        ).strip()
+        normalized_category = str(normalized_ticket.get("category") or "workflow").strip().lower().replace(" ", "-")
+        normalized_priority = str(normalized_ticket.get("priority") or "Medium").strip()
+
+        mapped_fields = {
+            "project": {"key": project_key},
+            "issuetype": {"name": issue_type_name},
+            "summary": story_summary[:MAX_JIRA_SUMMARY_LENGTH],
+            "description": story_description_markdown,
+            "labels": ["dbai-poc", normalized_category],
+            "priority": {"name": normalized_priority},
+        }
+        return mapped_fields
+
+
+class JiraIssueCreator:
+    """Create Jira issues from composed Jira markdown content and mapped fields."""
+
+    def __init__(
+        self,
+        api_client: Optional[JiraApiClient] = None,
+        field_mapper: Optional[JiraFieldMapper] = None,
+        default_project_key: Optional[str] = None,
+        default_issue_type_name: str = DEFAULT_JIRA_ISSUE_TYPE_NAME,
+    ):
+        self.api_client = api_client
+        self.field_mapper = field_mapper or JiraFieldMapper()
+        self.default_project_key = (
+            default_project_key
+            or _get_first_non_empty_environment_value(JIRA_PROJECT_KEY_CANDIDATES)
+            or DEFAULT_JIRA_PROJECT_KEY
+        )
+        self.default_issue_type_name = default_issue_type_name
+
+    def create_issue_from_workflow(
+        self,
+        jira_content: dict[str, Any],
+        normalized_ticket: dict[str, Any],
+        project_key: Optional[str] = None,
+    ) -> dict[str, Any]:
+        selected_project_key = project_key or self.default_project_key
+        mapped_issue_fields = self.field_mapper.map_fields(
+            jira_content=jira_content,
+            normalized_ticket=normalized_ticket,
+            project_key=selected_project_key,
+            issue_type_name=self.default_issue_type_name,
+        )
+        active_api_client = self.api_client or JiraApiClient()
+        created_issue_response = active_api_client.create_issue(mapped_issue_fields)
+        jira_issue_key = str(created_issue_response["key"])
+
+        return {
+            "jira_issue_id": jira_issue_key,
+            "jira_issue_url": f"{active_api_client.base_url}/browse/{jira_issue_key}",
+            "mapped_fields": mapped_issue_fields,
+            "raw_response": created_issue_response,
+        }

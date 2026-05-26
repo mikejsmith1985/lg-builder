@@ -186,11 +186,16 @@ class LangGraphWorkflowOrchestrator:
 
     async def _run_jira_phase(self, ticket_state: TicketState) -> None:
         ticket_state.workflow_status = WorkflowStatus.CREATING_JIRA
+        normalized_data_payload = self._normalized_data_to_dict(ticket_state) or {}
+        additional_metadata = normalized_data_payload.get("additional_metadata", {})
+        jira_project_key = additional_metadata.get("jira_project_key")
         jira_response = await self.jira_service.process_request(
             {
-                "normalized_data": self._normalized_data_to_dict(ticket_state) or {},
+                "normalized_data": normalized_data_payload,
                 "validation_result": ticket_state.validation_result.model_dump() if ticket_state.validation_result else {},
                 "po_responses": ticket_state.po_responses,
+                "project_key": jira_project_key,
+                "create_issue": True,
             }
         )
         if not jira_response.get("success"):
@@ -198,8 +203,19 @@ class LangGraphWorkflowOrchestrator:
             raise RuntimeError(ticket_state.error_message or "Jira creation failed")
 
         ticket_state.jira_content = JiraContent.model_validate(jira_response["jira_content"])
+        ticket_state.jira_issue_id = jira_response.get("jira_issue_id")
+        ticket_state.jira_issue_url = jira_response.get("jira_issue_url")
+        ticket_state.jira_creation_timestamp = self._create_timestamp()
         ticket_state.workflow_status = WorkflowStatus.COMPLETED
-        self._append_audit_entry(ticket_state, "JIRA_COMPLETE", "Developer-ready Jira content generated.")
+        self._append_audit_entry(
+            ticket_state,
+            "JIRA_COMPLETE",
+            (
+                f"Developer-ready Jira content generated and issue created: {ticket_state.jira_issue_id}."
+                if ticket_state.jira_issue_id
+                else "Developer-ready Jira content generated."
+            ),
+        )
 
     async def _persist_state(self, run_id: str, ticket_state: TicketState) -> None:
         ticket_state.updated_timestamp = self._create_timestamp()

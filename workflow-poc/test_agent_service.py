@@ -565,7 +565,8 @@ class TestJiraAgentService:
             "validation_result": {
                 "justification": "Feature enables secure access",
                 "is_ready": True
-            }
+            },
+            "create_issue": False,
         }
 
         response = await service.process_request(request_data)
@@ -600,7 +601,8 @@ class TestJiraAgentService:
                 "justification": "Compliance reporting and governance visibility.",
                 "is_ready": True
             },
-            "po_responses": "Regional compliance requires tenant IDs in export files."
+            "po_responses": "Regional compliance requires tenant IDs in export files.",
+            "create_issue": False,
         }
 
         response = await service.process_request(request_data)
@@ -609,6 +611,50 @@ class TestJiraAgentService:
         assert response["success"] is True
         assert "regional compliance" in serialized_output
         assert len(response["jira_content"]["acceptance_criteria"]) >= 3
+
+    async def test_create_jira_issue_via_authenticated_api_path(self):
+        """GIVEN API creation enabled WHEN Jira processing runs THEN issue key is returned in response."""
+        config = AgentServiceConfig(
+            service_name="Jira Agent",
+            agent_type=AgentType.JIRA,
+            version="1.0.0",
+            environment="development"
+        )
+        service = JiraAgentService(config)
+
+        class StubJiraIssueCreator:
+            def create_issue_from_workflow(self, jira_content, normalized_ticket, project_key):
+                del jira_content, normalized_ticket
+                return {
+                    "jira_issue_id": "INT-342",
+                    "jira_issue_url": "https://example.atlassian.net/browse/INT-342",
+                    "mapped_fields": {"project": {"key": project_key or "INT"}},
+                    "raw_response": {"id": "10342"},
+                }
+
+        service.jira_issue_creator = StubJiraIssueCreator()
+
+        request_data = {
+            "normalized_data": {
+                "title": "Automated deployment rollback",
+                "description": "As a release engineer, I need rollback safeguards for failed deploys.",
+                "category": "platform",
+                "priority": "High",
+            },
+            "validation_result": {
+                "justification": "Prevents prolonged incidents and reduces rollback lead time.",
+                "is_ready": True,
+            },
+            "project_key": "INT",
+            "create_issue": True,
+        }
+
+        response = await service.process_request(request_data)
+
+        assert response["success"] is True
+        assert response["jira_issue_id"] == "INT-342"
+        assert response["jira_issue_url"].endswith("/INT-342")
+        assert response["jira_project_key"] == "INT"
 
 
 # ============================================================================

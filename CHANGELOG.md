@@ -80,6 +80,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Added `servicenow_integration_sample_tickets.json` realistic fixtures for webhook + polling scenarios
   - Added `test_servicenow_integration.py` covering webhook success/failure, polling flow, transformation, logging, and end-to-end samples
   - Full `workflow-poc` suite now passes with 132 tests
+- **[POC-9.9]** Jira API integration and issue creation wiring
+  - Added `jira_integration.py` with authenticated Jira REST client, field mapping, and project assignment support
+  - Added `JiraIssueCreator` to create Jira issues from composed markdown content and return issue ID/URL
+  - Updated `JiraAgentService` to support API-backed issue creation and include `jira_issue_id` in service responses
+  - Updated `LangGraphWorkflowOrchestrator` to persist `jira_issue_id`, `jira_issue_url`, and Jira creation timestamp in workflow state
+  - Added `test_jira_integration.py` plus Jira service/orchestrator test updates for API creation and state propagation
+  - Full `workflow-poc` suite now passes with 137 tests
 
 ### Changed
 
