@@ -1,0 +1,354 @@
+"""
+Core requirements validation logic for the Validator Agent service.
+
+This module combines deterministic rule-based checks with optional LLM structured output
+to enforce Definition of Ready decisions with consistent, typed responses.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+import json
+from typing import Any, Optional, Protocol, Sequence
+
+from pydantic import ValidationError
+
+from schemas import DefinitionOfReadyCriteria, ValidationResult
+
+
+MIN_WORD_COUNT_FOR_LLM_VALIDATION = 20
+BUSINESS_VALUE_KEYWORDS = (
+    "business value",
+    "roi",
+    "impact",
+    "revenue",
+    "cost",
+    "savings",
+    "customer trust",
+    "efficiency",
+    "productivity",
+)
+USER_PERSONA_KEYWORDS = (
+    "as a ",
+    "as an ",
+    "persona",
+    "stakeholder",
+    "support specialist",
+    "product owner",
+)
+ACCEPTANCE_CRITERIA_KEYWORDS = (
+    "acceptance criteria",
+    "shall",
+    "must",
+    "should",
+    "given",
+    "when",
+    "then",
+)
+ACCEPTANCE_STRUCTURE_TOKENS = ("1)", "2)", "3)", "1.", "- ")
+
+
+class StructuredValidationLlmClient(Protocol):
+    """Protocol for LLM clients that return JSON-compatible validation payloads."""
+
+    def generate_validation(self, prompt_text: str, schema_payload: dict[str, Any]) -> Any:
+        """Generate validation output for a ticket using a JSON schema contract."""
+
+
+@dataclass(frozen=True)
+class ValidatorConstraintRule:
+    """
+    Represents one system-constraint rule that can be added, removed, or customized.
+
+    Each rule declares when it is relevant and what evidence satisfies it.
+    """
+
+    rule_name: str
+    relevance_keywords: tuple[str, ...]
+    satisfaction_keywords: tuple[str, ...]
+    missing_reason: str
+
+
+DEFAULT_CONSTRAINT_RULES: tuple[ValidatorConstraintRule, ...] = (
+    ValidatorConstraintRule(
+        rule_name="API Dependency Constraint",
+        relevance_keywords=("api", "integration", "endpoint", "webhook", "service"),
+        satisfaction_keywords=("depends on", "dependency", "rate limit", "throttle", "sla"),
+        missing_reason="API integration is mentioned without dependency or limit constraints.",
+    ),
+    ValidatorConstraintRule(
+        rule_name="Data Volume Constraint",
+        relevance_keywords=("sync", "batch", "import", "export", "records", "volume", "migration"),
+        satisfaction_keywords=(
+            "per minute",
+            "batch size",
+            "throughput",
+            "pagination",
+            "latency",
+            "timeout",
+        ),
+        missing_reason="Data movement is mentioned without volume or performance limits.",
+    ),
+    ValidatorConstraintRule(
+        rule_name="Compliance Constraint",
+        relevance_keywords=("customer", "pii", "payment", "sensitive", "security", "audit"),
+        satisfaction_keywords=("encryption", "retention", "mask", "rbac", "compliance", "gdpr", "hipaa"),
+        missing_reason="Sensitive data context is present without compliance or security controls.",
+    ),
+)
+
+
+def _normalize_ticket_text(
+    raw_title: str,
+    raw_description: str,
+    normalized_data: Optional[dict[str, Any]],
+) -> str:
+    normalized_data_text = json.dumps(normalized_data or {}, ensure_ascii=True)
+    merged_text = "\n".join((raw_title, raw_description, normalized_data_text))
+    return merged_text.lower()
+
+
+def _contains_any_keyword(text_to_search: str, keywords: Sequence[str]) -> bool:
+    return any(keyword in text_to_search for keyword in keywords)
+
+
+def _build_criteria_details(
+    criterion_name: str,
+    is_satisfied: bool,
+    details: str,
+) -> DefinitionOfReadyCriteria:
+    return DefinitionOfReadyCriteria(
+        criterion_name=criterion_name,
+        is_satisfied=is_satisfied,
+        details=details,
+    )
+
+
+class RuleBasedRequirementsValidator:
+    """Deterministic Definition of Ready evaluator using explicit keyword and structure checks."""
+
+    def __init__(
+        self,
+        constraint_rules: Optional[Sequence[ValidatorConstraintRule]] = None,
+    ):
+        self.constraint_rules = tuple(constraint_rules or DEFAULT_CONSTRAINT_RULES)
+
+    def evaluate_ticket(
+        self,
+        raw_title: str,
+        raw_description: str,
+        normalized_data: Optional[dict[str, Any]] = None,
+    ) -> ValidationResult:
+        ticket_text = _normalize_ticket_text(raw_title, raw_description, normalized_data)
+
+        has_business_value = _contains_any_keyword(ticket_text, BUSINESS_VALUE_KEYWORDS)
+        has_user_persona = _contains_any_keyword(ticket_text, USER_PERSONA_KEYWORDS)
+
+        has_acceptance_keywords = _contains_any_keyword(ticket_text, ACCEPTANCE_CRITERIA_KEYWORDS)
+        has_acceptance_structure = _contains_any_keyword(ticket_text, ACCEPTANCE_STRUCTURE_TOKENS)
+        has_explicit_acceptance_phrase = "acceptance criteria" in ticket_text
+        has_acceptance_criteria = has_acceptance_keywords and (
+            has_acceptance_structure or has_explicit_acceptance_phrase
+        )
+
+        has_system_constraints, missing_constraint_reasons = self._evaluate_constraint_rules(ticket_text)
+
+        missing_criteria: list[str] = []
+        if not has_business_value:
+            missing_criteria.append("Business Value")
+        if not has_user_persona:
+            missing_criteria.append("User Persona")
+        if not has_acceptance_criteria:
+            missing_criteria.append("Acceptance Criteria")
+        if not has_system_constraints:
+            missing_criteria.append("System Constraints")
+
+        is_ready = not missing_criteria
+        criteria_details = [
+            _build_criteria_details(
+                "Business Value",
+                has_business_value,
+                "Business impact language was found." if has_business_value else "No clear business impact was found.",
+            ),
+            _build_criteria_details(
+                "User Persona",
+                has_user_persona,
+                "A user persona was identified." if has_user_persona else "No clear user persona was identified.",
+            ),
+            _build_criteria_details(
+                "Acceptance Criteria",
+                has_acceptance_criteria,
+                "Acceptance criteria are explicit and testable."
+                if has_acceptance_criteria
+                else "Acceptance criteria are missing or not structured as testable outcomes.",
+            ),
+            _build_criteria_details(
+                "System Constraints",
+                has_system_constraints,
+                "System constraints are adequately specified."
+                if has_system_constraints
+                else "; ".join(missing_constraint_reasons),
+            ),
+        ]
+
+        justification = (
+            "All Definition of Ready criteria are satisfied."
+            if is_ready
+            else "Ticket is not ready. Missing criteria: "
+            + ", ".join(missing_criteria)
+            + "."
+        )
+
+        return ValidationResult(
+            is_ready=is_ready,
+            business_value_found=has_business_value,
+            user_persona_identified=has_user_persona,
+            acceptance_criteria_explicit=has_acceptance_criteria,
+            system_constraints_identified=has_system_constraints,
+            missing_criteria=missing_criteria,
+            justification=justification,
+            criteria_details=criteria_details,
+        )
+
+    def _evaluate_constraint_rules(self, ticket_text: str) -> tuple[bool, list[str]]:
+        has_relevant_constraint_context = False
+        missing_constraint_reasons: list[str] = []
+
+        for constraint_rule in self.constraint_rules:
+            is_rule_relevant = _contains_any_keyword(ticket_text, constraint_rule.relevance_keywords)
+            if not is_rule_relevant:
+                continue
+
+            has_relevant_constraint_context = True
+            has_constraint_details = _contains_any_keyword(
+                ticket_text, constraint_rule.satisfaction_keywords
+            )
+            if not has_constraint_details:
+                missing_constraint_reasons.append(constraint_rule.missing_reason)
+
+        if not has_relevant_constraint_context:
+            return True, []
+
+        return len(missing_constraint_reasons) == 0, missing_constraint_reasons
+
+
+class LlmRequirementsValidator:
+    """Optional LLM validator that enforces ValidationResult schema using model_json_schema()."""
+
+    def __init__(self, llm_client: Optional[StructuredValidationLlmClient] = None):
+        self.llm_client = llm_client
+
+    def evaluate_ticket(
+        self,
+        raw_title: str,
+        raw_description: str,
+        normalized_data: Optional[dict[str, Any]] = None,
+    ) -> Optional[ValidationResult]:
+        if self.llm_client is None:
+            return None
+
+        schema_payload = ValidationResult.model_json_schema()
+        prompt_text = self._build_prompt(raw_title, raw_description, normalized_data, schema_payload)
+
+        try:
+            response_payload = self.llm_client.generate_validation(prompt_text, schema_payload)
+            if isinstance(response_payload, str):
+                response_payload = json.loads(response_payload)
+            return ValidationResult.model_validate(response_payload)
+        except (TypeError, json.JSONDecodeError, ValidationError, ValueError):
+            return None
+
+    def _build_prompt(
+        self,
+        raw_title: str,
+        raw_description: str,
+        normalized_data: Optional[dict[str, Any]],
+        schema_payload: dict[str, Any],
+    ) -> str:
+        normalized_text = json.dumps(normalized_data or {}, ensure_ascii=True)
+        schema_text = json.dumps(schema_payload, ensure_ascii=True)
+        return (
+            "You are validating an SDLC intake ticket against the enterprise Definition of Ready.\n"
+            "Evaluate four criteria: Business Value, User Persona, Acceptance Criteria, and System Constraints.\n"
+            "Return JSON that strictly follows the provided schema.\n\n"
+            f"Ticket Title: {raw_title}\n"
+            f"Ticket Description: {raw_description}\n"
+            f"Normalized Data: {normalized_text}\n\n"
+            f"ValidationResult Schema: {schema_text}"
+        )
+
+
+class RequirementsValidatorOrchestrator:
+    """Runs rule-based validation first, then optionally merges validated LLM output."""
+
+    def __init__(
+        self,
+        llm_client: Optional[StructuredValidationLlmClient] = None,
+        constraint_rules: Optional[Sequence[ValidatorConstraintRule]] = None,
+    ):
+        self.rule_validator = RuleBasedRequirementsValidator(constraint_rules=constraint_rules)
+        self.llm_validator = LlmRequirementsValidator(llm_client=llm_client)
+
+    def validate_ticket(
+        self,
+        raw_title: str,
+        raw_description: str,
+        normalized_data: Optional[dict[str, Any]] = None,
+    ) -> ValidationResult:
+        rule_result = self.rule_validator.evaluate_ticket(raw_title, raw_description, normalized_data)
+
+        if self._should_skip_llm(raw_description):
+            return rule_result
+
+        llm_result = self.llm_validator.evaluate_ticket(raw_title, raw_description, normalized_data)
+        if llm_result is None:
+            return rule_result
+
+        return self._merge_results(rule_result, llm_result)
+
+    def get_validation_schema(self) -> dict[str, Any]:
+        """Return the ValidationResult schema for external enforcement and documentation."""
+        return ValidationResult.model_json_schema()
+
+    def _should_skip_llm(self, raw_description: str) -> bool:
+        word_count = len(raw_description.split())
+        return word_count < MIN_WORD_COUNT_FOR_LLM_VALIDATION
+
+    def _merge_results(
+        self,
+        rule_result: ValidationResult,
+        llm_result: ValidationResult,
+    ) -> ValidationResult:
+        merged_business_value = rule_result.business_value_found and llm_result.business_value_found
+        merged_user_persona = (
+            rule_result.user_persona_identified and llm_result.user_persona_identified
+        )
+        merged_acceptance_criteria = (
+            rule_result.acceptance_criteria_explicit and llm_result.acceptance_criteria_explicit
+        )
+        merged_system_constraints = (
+            rule_result.system_constraints_identified and llm_result.system_constraints_identified
+        )
+
+        merged_missing_criteria = sorted(
+            set(rule_result.missing_criteria).union(llm_result.missing_criteria)
+        )
+        merged_is_ready = not merged_missing_criteria
+        merged_justification = (
+            "Rule-based and LLM validation agree that all criteria are satisfied."
+            if merged_is_ready
+            else "Combined validation failed. Missing criteria: "
+            + ", ".join(merged_missing_criteria)
+            + "."
+        )
+
+        return ValidationResult(
+            is_ready=merged_is_ready,
+            business_value_found=merged_business_value,
+            user_persona_identified=merged_user_persona,
+            acceptance_criteria_explicit=merged_acceptance_criteria,
+            system_constraints_identified=merged_system_constraints,
+            missing_criteria=merged_missing_criteria,
+            justification=merged_justification,
+            criteria_details=rule_result.criteria_details,
+        )

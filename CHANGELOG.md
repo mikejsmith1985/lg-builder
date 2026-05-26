@@ -29,6 +29,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - 29 comprehensive unit tests covering all agent services, authentication, security
   - Support for dev/staging/production environments with different auth policies
   - Factory function for creating agent services with correct configuration
+- **[POC-9.3]** Requirements Validator Agent with deterministic + LLM-ready enforcement
+  - Added `validator_logic.py` with rule-based DoR evaluation for all 4 criteria
+  - Added configurable constraint rules (API dependencies, data volume, compliance/security)
+  - Added optional LLM structured validation path using `ValidationResult.model_json_schema()`
+  - Added conservative merge strategy to combine rule-based and LLM validation decisions
+  - Updated `ValidatorAgentService` to use the new orchestrated validator implementation
+  - Added realistic sample ServiceNow-like ticket fixtures (ready and not-ready cases)
+  - Added `test_validator_logic.py` to verify DoR coverage, determinism, extensibility, and schema usage
+  - Expanded test coverage; full `workflow-poc` suite now passes with validator enhancements
 
 ### Changed
 

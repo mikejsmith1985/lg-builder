@@ -18,6 +18,7 @@ from agent_service import (
     AgentServiceConfig,
     AgentType,
 )
+from validator_logic import RequirementsValidatorOrchestrator
 
 logger = logging.getLogger(__name__)
 
@@ -114,6 +115,11 @@ class ValidatorAgentService(BaseAgentService):
     - Returning validation decision and missing elements
     """
 
+    def __init__(self, config: AgentServiceConfig):
+        """Initialize validator dependencies and deterministic validation orchestrator."""
+        super().__init__(config)
+        self.validator_orchestrator = RequirementsValidatorOrchestrator()
+
     async def process_request(self, request_data: Dict[str, Any]) -> Dict[str, Any]:
         """
         Process validation request against Definition of Ready.
@@ -154,36 +160,15 @@ class ValidatorAgentService(BaseAgentService):
         try:
             logger.info(f"Validating ticket: {raw_title}")
 
-            # TODO: Integrate with LLM for structured validation when available
-            # For now, return scaffold structure
-            has_business_value = "business" in raw_description.lower() or "value" in raw_description.lower()
-            has_user_persona = "user" in raw_description.lower() or "persona" in raw_description.lower()
-            has_acceptance_criteria = "criteria" in raw_description.lower() or "acceptance" in raw_description.lower()
+            normalized_data = request_data.get("normalized_data")
+            validation_result_model = self.validator_orchestrator.validate_ticket(
+                raw_title=raw_title,
+                raw_description=raw_description,
+                normalized_data=normalized_data,
+            )
 
-            is_ready = has_business_value and has_user_persona and has_acceptance_criteria
-
-            missing_criteria = []
-            if not has_business_value:
-                missing_criteria.append("Business Value")
-            if not has_user_persona:
-                missing_criteria.append("User Persona")
-            if not has_acceptance_criteria:
-                missing_criteria.append("Acceptance Criteria")
-
-            validation_result = {
-                "is_ready": is_ready,
-                "business_value_found": has_business_value,
-                "user_persona_identified": has_user_persona,
-                "acceptance_criteria_explicit": has_acceptance_criteria,
-                "system_constraints_identified": True,
-                "missing_criteria": missing_criteria,
-                "justification": (
-                    "All DoR criteria met" if is_ready
-                    else f"Missing: {', '.join(missing_criteria)}"
-                )
-            }
-
-            logger.info(f"Validation complete. Ready: {is_ready}")
+            validation_result = validation_result_model.model_dump()
+            logger.info(f"Validation complete. Ready: {validation_result_model.is_ready}")
 
             return {
                 "success": True,
