@@ -102,7 +102,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Added tests for runtime bootstrap behavior, walkthrough mode selection, and bounded continuous runner iteration logic
   - Updated `workflow-poc/README.md` and `workflow-poc/LEADERSHIP_DEMO.md` with auto mode and continuous runner commands
 - **[POC-9.12]** HITL Terminal UI for interactive approval workflow
-  - Added `hitl_ui_server.py` with checkpoint file I/O, atomic approval persistence, and real-time polling
+  - **REBUILT** `hitl_ui_server.py` using TDD methodology with complete test-first implementation
+    - Added `HITLApprovalRequest` dataclass for structured checkpoint metadata
+    - Added `HITLDecision` enum with APPROVE/REJECT/MODIFY options
+    - Added `HITLUIServer` class with checkpoint monitoring and atomic approval persistence
+    - Implemented `get_pending_approvals()` to scan checkpoint directory for pending status
+    - Implemented `submit_approval()` with atomic file writes (temp → rename pattern)
+    - Implemented `get_approval_history()` with timestamp-based sorting and limit parameter
+    - Added private methods: `_load_checkpoint()`, `_save_checkpoint()`, `_parse_checkpoint_to_approval_request()`
+    - All public methods have comprehensive docstrings readable by non-developers
+    - All functions ≤40 lines following Forge Workflow code quality standards
+    - No single-letter variables except loop indices
+    - Boolean fields use is/has/can/should prefix convention
+    - Magic numbers replaced with named constants (DEFAULT_CHECKPOINT_DIR)
+  - Added `test_hitl_ui_server.py` with 21 comprehensive unit tests covering:
+    - Dataclass creation and enum values
+    - Server initialization and directory creation
+    - Pending approval scanning with status filtering
+    - Approval submission with atomic writes and timestamp recording
+    - Approval history retrieval with sorting and limiting
+    - Checkpoint loading/saving with error handling
+    - Malformed JSON resilience (returns empty dict instead of crashing)
+    - Atomic write verification (no orphaned .tmp files)
   - Added `hitl_tui.py` with Rich-based terminal UI components (HITLUIState, HITLTerminalUI)
   - Implemented dashboard table, detail view panel, approval dialog, and history panel using Rich library
   - Added keyboard-driven input handling: v(view), a(approve), r(reject), m(modify), b(back), q(quit)
