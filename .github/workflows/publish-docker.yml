@@ -1,0 +1,97 @@
+# ────────────────────────────────────────────────────────────────────────────
+# Publish HITL POC Docker Image — GitHub Actions Workflow
+# ────────────────────────────────────────────────────────────────────────────
+# Purpose: Auto-build and push Docker image to GitHub Container Registry (GHCR)
+#          when Dockerfile or related workflow files change on main branch.
+#
+# Workflow:
+#   1. Checkout code
+#   2. Set up Docker Buildx (for efficient multi-arch builds)
+#   3. Authenticate to GHCR using GITHUB_TOKEN
+#   4. Build Docker image from workflow-poc/Dockerfile
+#   5. Push to GHCR with two tags: version-specific + latest
+#   6. Use GitHub Actions Cache to speed up subsequent builds
+#
+# Output:
+#   - ghcr.io/smithbros/ai-transformation-vision:poc-9-team-docker
+#   - ghcr.io/smithbros/ai-transformation-vision:latest
+#
+# Security:
+#   - GITHUB_TOKEN is automatically provided (no manual secret setup)
+#   - Permissions restricted to read code + write packages
+#   - Image credentials never stored in repository
+# ────────────────────────────────────────────────────────────────────────────
+
+name: Publish HITL POC Docker Image
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'workflow-poc/Dockerfile'
+      - 'workflow-poc/entrypoint.sh'
+      - 'workflow-poc/fetch_from_vault.py'
+      - 'workflow-poc/hitl_*.py'
+      - 'workflow-poc/requirements.txt'
+      - 'docker-compose.yml'
+
+jobs:
+  build-and-push:
+    runs-on: ubuntu-latest
+    
+    permissions:
+      contents: read
+      packages: write
+
+    steps:
+      # ────────────────────────────────────────────────
+      # Checkout repository code
+      # ────────────────────────────────────────────────
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      # ────────────────────────────────────────────────
+      # Set up Docker Buildx for efficient multi-arch builds
+      # ────────────────────────────────────────────────
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      # ────────────────────────────────────────────────
+      # Authenticate to GitHub Container Registry
+      # Uses built-in GITHUB_TOKEN (no manual secret setup required)
+      # ────────────────────────────────────────────────
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # ────────────────────────────────────────────────
+      # Build and push Docker image
+      # Pushes two tags: version-specific + latest
+      # Uses GitHub Actions cache to speed up subsequent builds
+      # ────────────────────────────────────────────────
+      - name: Build and push Docker image
+        uses: docker/build-push-action@v5
+        with:
+          context: ./workflow-poc
+          push: true
+          tags: |
+            ghcr.io/${{ github.repository_owner }}/ai-transformation-vision:poc-9-team-docker
+            ghcr.io/${{ github.repository_owner }}/ai-transformation-vision:latest
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      # ────────────────────────────────────────────────
+      # Print success message with image location
+      # ────────────────────────────────────────────────
+      - name: Print image location
+        run: |
+          echo "✅ Docker image published successfully"
+          echo "   Image: ghcr.io/${{ github.repository_owner }}/ai-transformation-vision:poc-9-team-docker"
+          echo "   Latest: ghcr.io/${{ github.repository_owner }}/ai-transformation-vision:latest"
+          echo ""
+          echo "Team members can now pull with:"
+          echo "   docker pull ghcr.io/${{ github.repository_owner }}/ai-transformation-vision:latest"
