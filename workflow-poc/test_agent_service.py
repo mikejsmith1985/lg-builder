@@ -523,6 +523,41 @@ class TestJiraAgentService:
         assert response["jira_content"]["summary"] == "User Authentication"
         assert "markdown_body" in response["jira_content"]
         assert response["jira_content"]["markdown_body"] is not None
+        assert "## Business Context & Value" in response["jira_content"]["markdown_body"]
+        assert "## User Story" in response["jira_content"]["markdown_body"]
+        assert "## Technical Scope & Constraints" in response["jira_content"]["markdown_body"]
+        assert "## Acceptance Criteria" in response["jira_content"]["markdown_body"]
+        assert "## Edge Cases & Exclusions" in response["jira_content"]["markdown_body"]
+
+    async def test_create_jira_content_with_po_responses(self):
+        """GIVEN PO clarifications WHEN formatted THEN includes them in actionable output."""
+        config = AgentServiceConfig(
+            service_name="Jira Agent",
+            agent_type=AgentType.JIRA,
+            version="1.0.0",
+            environment="development"
+        )
+
+        service = JiraAgentService(config)
+
+        request_data = {
+            "normalized_data": {
+                "title": "Audit log export",
+                "description": "As a compliance analyst, I need audit logs exported monthly."
+            },
+            "validation_result": {
+                "justification": "Compliance reporting and governance visibility.",
+                "is_ready": True
+            },
+            "po_responses": "Regional compliance requires tenant IDs in export files."
+        }
+
+        response = await service.process_request(request_data)
+        serialized_output = json.dumps(response["jira_content"]).lower()
+
+        assert response["success"] is True
+        assert "regional compliance" in serialized_output
+        assert len(response["jira_content"]["acceptance_criteria"]) >= 3
 
 
 # ============================================================================

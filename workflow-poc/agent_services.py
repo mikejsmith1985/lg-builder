@@ -19,6 +19,7 @@ from agent_service import (
     AgentType,
 )
 from gap_logic import RequirementsGapQuestionGenerator
+from jira_logic import JiraStoryComposer
 from validator_logic import RequirementsValidatorOrchestrator
 
 logger = logging.getLogger(__name__)
@@ -302,6 +303,11 @@ class JiraAgentService(BaseAgentService):
     - Creating issues with business context, user story, acceptance criteria
     """
 
+    def __init__(self, config: AgentServiceConfig):
+        """Initialize Jira story composer for structured, developer-ready output."""
+        super().__init__(config)
+        self.jira_story_composer = JiraStoryComposer()
+
     async def process_request(self, request_data: Dict[str, Any]) -> Dict[str, Any]:
         """
         Process Jira creation from validated requirements.
@@ -340,57 +346,21 @@ class JiraAgentService(BaseAgentService):
 
         normalized_data = request_data.get("normalized_data", {})
         validation_result = request_data.get("validation_result", {})
+        po_responses = request_data.get("po_responses")
 
         try:
-            title = normalized_data.get("title", "Untitled")
-            description = normalized_data.get("description", "")
-
-            logger.info(f"Creating Jira content for: {title}")
-
-            # Generate Jira markdown
-            markdown_body = f"""# {title}
-
-## Business Context & Value
-{validation_result.get('justification', description)}
-
-## User Story
-As a [user persona] I want to [action] so that [benefit]
-
-## Acceptance Criteria
-1. Criterion 1
-2. Criterion 2
-3. Criterion 3
-
-## Technical Scope & Constraints
-- Component 1
-- Integration point
-
-## Edge Cases & Exclusions
-- Out of scope item
-- Special handling
-"""
-
-            jira_content = {
-                "summary": title,
-                "business_context": validation_result.get("justification", description),
-                "user_story": "As a [user persona] I want to [action] so that [benefit]",
-                "technical_scope": ["Component architecture to be determined"],
-                "constraints": ["Integration with existing systems"],
-                "acceptance_criteria": [
-                    "Feature functions as specified",
-                    "No regression in existing functionality",
-                    "Performance meets requirements"
-                ],
-                "edge_cases": ["Out of scope items to be documented"],
-                "markdown_body": markdown_body,
-            }
-
-            logger.info(f"Jira content generated for: {title}")
+            jira_content = self.jira_story_composer.compose_story(
+                normalized_ticket=normalized_data,
+                validation_result=validation_result,
+                po_responses=po_responses,
+            )
+            story_title = jira_content.get("summary", "Untitled")
+            logger.info(f"Jira content generated for: {story_title}")
 
             return {
                 "success": True,
                 "jira_content": jira_content,
-                "title": title,
+                "title": story_title,
                 # jira_issue_id would be populated after actual Jira creation
             }
 

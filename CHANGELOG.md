@@ -47,6 +47,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Added realistic incomplete ticket fixtures in `gap_sample_incomplete_tickets.json`
   - Added `test_gap_logic.py` and expanded `test_agent_service.py` coverage for gap behavior
   - Full `workflow-poc` suite passes with 112 tests
+- **[POC-9.5]** Jira Creation Agent for developer-ready story output
+  - Added `jira_logic.py` with deterministic Jira story composition from validated requirements
+  - Enforced full Jira markdown structure with required sections for business context, user story, scope, criteria, and edge cases
+  - Added handling for both original ticket content and Product Owner response clarifications
+  - Added structured JiraContent generation with actionable acceptance criteria and constraints
+  - Updated `JiraAgentService` to use shared composer logic instead of placeholder templates
+  - Added realistic validated ticket fixtures in `jira_sample_validated_tickets.json`
+  - Added `test_jira_logic.py` and expanded `test_agent_service.py` Jira coverage
+  - Full `workflow-poc` suite passes with 117 tests
 
 ### Changed
 
