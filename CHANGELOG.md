@@ -64,6 +64,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Added realistic ServiceNow raw ticket fixture in `servicenow_sample_raw_ticket.json`
   - Added `test_intake_logic.py` plus expanded intake service tests for success and failure paths
   - Full `workflow-poc` suite now passes with 123 tests
+- **[POC-9.7]** LangGraph-style orchestration and workflow state management
+  - Added `langgraph_orchestrator.py` with a thin orchestration layer independent from agent business logic
+  - Added external checkpointer contract with file-backed implementation for persistent workflow state
+  - Implemented conditional routing between ready (`Jira`) and not-ready (`Gap + HITL interrupt`) paths
+  - Implemented interrupt/resume flow for Product Owner review and follow-up validation
+  - Added explicit workflow error transitions and persisted error state handling
+  - Added `test_langgraph_orchestrator.py` to validate state persistence, routing, interrupt/resume, and error transitions
+  - Full `workflow-poc` suite now passes with 127 tests
 
 ### Changed
 
