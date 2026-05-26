@@ -5,7 +5,7 @@ import os
 from crewai import Agent
 from crewai import LLM
 from tools import code_analysis_tool, documentation_tool
-from config import get_anthropic_config, get_openai_config
+from config import get_anthropic_config, get_openai_config, get_gemini_config
 
 
 # Configure LLM based on environment
@@ -30,6 +30,16 @@ def get_llm():
         # Add custom base_url if provided
         if 'base_url' in openai_config:
             llm_config['base_url'] = openai_config['base_url']
+        return LLM(**llm_config)
+    elif os.getenv('GEMINI_API_KEY'):
+        gemini_config = get_gemini_config()
+        llm_config = {
+            'model': os.getenv('MODEL_NAME', 'gemini-2.0-flash'),
+            'api_key': gemini_config['api_key']
+        }
+        # Add custom base_url if provided
+        if 'base_url' in gemini_config:
+            llm_config['base_url'] = gemini_config['base_url']
         return LLM(**llm_config)
     return None
 
