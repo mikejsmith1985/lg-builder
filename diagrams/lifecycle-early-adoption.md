@@ -82,7 +82,7 @@ flowchart LR
 
 - **Purple nodes** — Submission channels (where work enters the system)
 - **Blue nodes** — AI agents producing or analyzing artifacts
-- **Amber diamonds** — Human checkpoints (approval, review, verification)
+- **Yellow hexagons** — Human checkpoints (approval, review, verification)
 - **Green cylinders** — Canonical work-item stores (Jira ticket, backlog)
 - **Red rounded** — Terminal rejection state
 - **Solid arrows** — Forward flow of work

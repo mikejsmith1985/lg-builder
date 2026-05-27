@@ -12,7 +12,7 @@ flowchart TB
     %% Refinement loop
     R[AI Refinement Agent<br/>analyzes gaps vs.<br/>Definition of Ready]
     Q[Ask clarifying questions<br/>via Microsoft Teams DM]
-    PO((Requestor /<br/>Product Owner))
+    PO{{Requestor /<br/>Product Owner}}
 
     Wait1{Response<br/>within Teams SLA?}
     Email[Send automated<br/>email escalation]
@@ -54,6 +54,17 @@ flowchart TB
     class Reject terminal;
     class Start ready;
 ```
+
+## Legend
+
+- **Blue rectangles** — AI agents (Refinement Agent, ticket updater)
+- **Yellow hexagon** — Human participant (requestor / product owner)
+- **Orange rectangles** — Communication channels the agent uses (Microsoft Teams DM, email escalation)
+- **Pale yellow diamonds** — Decision points (response received within SLA? DoR criteria met?)
+- **Green rounded** — Entry state and successful exit (start of refinement, self-declared ready)
+- **Red rounded** — Terminal rejection (ticket auto-closed)
+- **Solid arrows** — Agent-initiated actions and flow progression
+- **Dotted arrows** — Human responses coming back to the agent
 
 ## Notes
 
