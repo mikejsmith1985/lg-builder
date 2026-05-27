@@ -18,13 +18,17 @@ COPY workflow-poc/admin_console_api.py .
 COPY workflow-poc/admin_console_api_models.py .
 COPY workflow-poc/admin_console_models.py .
 COPY workflow-poc/admin_console_store.py .
+COPY workflow-poc/admin_console_notifications.py .
 
 # Expose port 8000 for the API
 EXPOSE 8000
 
+# Persist SQLite in /data so image upgrades to /app code files are not masked by volumes
+RUN mkdir -p /data
+
 # Set environment variables for CORS configuration and database
 ENV CORS_ALLOWED_ORIGINS=http://localhost:3000,http://admin-ui:3000
-ENV ADMIN_CONSOLE_DB_PATH=/app/admin.sqlite3
+ENV ADMIN_CONSOLE_DB_PATH=/data/admin.sqlite3
 
 # Start the FastAPI application with uvicorn
 CMD ["uvicorn", "admin_console_api:app", "--host", "0.0.0.0", "--port", "8000"]
