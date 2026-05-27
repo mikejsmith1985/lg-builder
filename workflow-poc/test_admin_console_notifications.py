@@ -4,11 +4,13 @@ Tests for admin-console notification adapters.
 
 from __future__ import annotations
 
+import json
 import logging
 
 import pytest
 
 from admin_console_models import WorkflowNotificationRouteDefinition, WorkflowStopEvent, WorkflowResponseAction
+import admin_console_notifications
 from admin_console_notifications import (
     ADMIN_CONSOLE_BASE_URL,
     ConsoleNotifier,
@@ -158,6 +160,24 @@ def test_discord_webhook_notifier_posts_stop_message(monkeypatch):
     assert external_reference == "discord:204"
     assert posted_payloads[0]["webhook_url"] == "https://discord.invalid/webhook"
     assert "Human response required." in posted_payloads[0]["json"]["content"]
+
+
+def test_discord_checkpoint_message_includes_gap_questions_and_reply_template():
+    """GIVEN checkpoint JSON WHEN a Discord message is built THEN the PO questions appear in the text."""
+    checkpoint_state = {
+        "po_questions": [
+            "What is the target launch date?",
+            "Which acceptance criteria must the PO confirm?",
+        ]
+    }
+    checkpoint = _FakeCheckpoint(task_output=json.dumps(checkpoint_state))
+
+    message_text = admin_console_notifications._build_discord_checkpoint_message(checkpoint)
+
+    assert "What is the target launch date?" in message_text
+    assert "Which acceptance criteria must the PO confirm?" in message_text
+    assert "checkpoint:" in message_text.lower()
+    assert "Reply format" in message_text
 
 
 def test_build_stop_response_preserves_requested_action():

@@ -205,6 +205,17 @@ Ready tickets continue automatically through Jira creation and ServiceNow write-
 
 See `HITL_TUI_USER_GUIDE.md` for detailed usage instructions and keyboard shortcuts.
 
+### Discord reply bridge
+
+If you want the Product Owner to answer in Discord instead of the terminal UI, set these environment variables before starting the runner:
+
+```bash
+DISCORD_BOT_TOKEN=your_discord_bot_token_here
+DISCORD_CHANNEL_ID=123456789012345678
+```
+
+When configured, the runner posts the checkpoint questions to Discord, watches the channel for a human reply that includes the checkpoint id, and writes that reply back into the checkpoint file so the workflow can resume from the same response.
+
 ## Cost Estimate
 
 For this POC (per run):

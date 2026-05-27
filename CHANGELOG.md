@@ -8,6 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **[HITL] Discord reply bridge for checkpoint follow-up** — Workflow checkpoints now post the PO questions and a reply template to Discord, then poll the channel for a human response that updates the checkpoint file so the runner can resume from the Discord answer.
+
 - **[RUNNER] Load runtime parameters from admin store at startup** — `continuous_live_runner.py` now reads `poll_interval_seconds`, `human_wait_timeout_seconds`, and `max_auto_resume_attempts` from `AdminConsoleStore.get_active_config()` at startup. Changes saved via the admin UI take effect on next runner restart without code changes. Falls back to compiled defaults when no active config exists. CLI `--poll-interval-seconds` still overrides the stored value.
 
 - **[ADMIN-UI] Rebuild admin console UI with real structured config forms** — Replaces placeholder free-text forms with typed, field-accurate forms matching the control-plane API:

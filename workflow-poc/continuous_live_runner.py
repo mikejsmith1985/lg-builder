@@ -13,12 +13,13 @@ import json
 import logging
 import os
 import sqlite3
-from typing import Any, Protocol
+from typing import Any, Callable, Protocol
 
 from admin_console_notifications import ConsoleNotifier, MultiChannelNotifier, NotifierFactory
 from admin_console_store import AdminConsoleStore
 from agent_service import AgentServiceConfig, AgentType
 from agent_services import GapAgentService, IntakeAgentService, JiraAgentService, ValidatorAgentService
+from discord_reply_bridge import build_discord_reply_bridge_from_environment
 from hitl_coordinator import HITLCoordinator
 from integration_adapters import create_service_now_record_client
 from langgraph_orchestrator import LangGraphWorkflowOrchestrator, SQLiteStateCheckpointer
@@ -259,12 +260,15 @@ async def wait_for_checkpoint_resolution(
     checkpoint_id: str,
     wait_timeout_seconds: float = DEFAULT_HUMAN_DECISION_WAIT_SECONDS,
     poll_interval_seconds: float = DEFAULT_POLL_INTERVAL_SECONDS,
+    external_resolution_refresh: Callable[[str, str], bool] | None = None,
 ) -> dict[str, Any] | None:
     """Wait for a human approval decision to be written back to the checkpoint file."""
     elapsed_wait_seconds = 0.0
     effective_poll_interval_seconds = max(0.1, poll_interval_seconds)
 
     while elapsed_wait_seconds <= wait_timeout_seconds:
+        if external_resolution_refresh is not None:
+            await asyncio.to_thread(external_resolution_refresh, checkpoint_directory, checkpoint_id)
         checkpoint_payload = _load_checkpoint_payload(checkpoint_directory, checkpoint_id)
         if checkpoint_payload is not None:
             checkpoint_status = checkpoint_payload.get("approval_status", "pending")
@@ -303,6 +307,7 @@ async def _resolve_interrupted_execution(
     checkpoint_directory: str | None,
     human_decision_wait_seconds: float,
     max_auto_resume_attempts: int = MAX_AUTO_RESUME_ATTEMPTS,
+    external_resolution_refresh: Callable[[str, str], bool] | None = None,
 ) -> tuple[Any, bool, bool]:
     """Resolve repeated interruptions so follow-up checkpoints stay attached to the same ticket."""
     selected_execution = initial_execution
@@ -344,6 +349,7 @@ async def _resolve_interrupted_execution(
             checkpoint_id=selected_execution.checkpoint_id,
             wait_timeout_seconds=human_decision_wait_seconds,
             poll_interval_seconds=min(DEFAULT_POLL_INTERVAL_SECONDS, human_decision_wait_seconds),
+            external_resolution_refresh=external_resolution_refresh,
         )
         if resolved_checkpoint_payload is None:
             print(
@@ -387,6 +393,7 @@ async def run_single_poll_iteration(
     poll_ticket_limit: int = DEFAULT_POLL_TICKET_LIMIT,
     human_decision_wait_seconds: float = DEFAULT_HUMAN_DECISION_WAIT_SECONDS,
     max_auto_resume_attempts: int = MAX_AUTO_RESUME_ATTEMPTS,
+    external_resolution_refresh: Callable[[str, str], bool] | None = None,
 ) -> list[ContinuousRunnerTicketOutcome]:
     """Run one polling iteration so tests and runtime loops share the same behavior."""
     recent_ticket_payloads = service_now_api_client.fetch_recent_tickets(limit=poll_ticket_limit, query="active=true")
@@ -418,6 +425,7 @@ async def run_single_poll_iteration(
                     checkpoint_directory=checkpoint_directory,
                     human_decision_wait_seconds=human_decision_wait_seconds,
                     max_auto_resume_attempts=max_auto_resume_attempts,
+                    external_resolution_refresh=external_resolution_refresh,
                 )
 
             if not should_mark_ticket_processed:
@@ -503,6 +511,7 @@ async def run_continuous_live_runner(
     processed_ticket_identifiers: set[str] = set()
     resolved_checkpoint_directory = resolve_checkpoint_directory(checkpoint_directory)
     os.makedirs(resolved_checkpoint_directory, exist_ok=True)
+    discord_reply_bridge = build_discord_reply_bridge_from_environment()
     workflow_state_database_path = os.path.join(resolved_checkpoint_directory, WORKFLOW_STATE_DATABASE_FILE_NAME)
     processed_ticket_registry = SQLiteProcessedTicketRegistry(database_path=workflow_state_database_path)
     workflow_orchestrator = LangGraphWorkflowOrchestrator(
@@ -538,6 +547,9 @@ async def run_continuous_live_runner(
                     checkpoint_directory=resolved_checkpoint_directory,
                     human_decision_wait_seconds=effective_human_timeout,
                     max_auto_resume_attempts=effective_max_retries,
+                    external_resolution_refresh=(
+                        discord_reply_bridge.refresh_checkpoint_resolution if discord_reply_bridge is not None else None
+                    ),
                 )
             except KeyboardInterrupt:
                 raise

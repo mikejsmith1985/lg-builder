@@ -137,12 +137,34 @@ def _build_discord_checkpoint_message(checkpoint: WorkflowCheckpoint) -> str:
     Discord does not support card formats, so we format the most important fields
     as a compact multi-line string that renders well in both desktop and mobile clients.
     """
+    checkpoint_state = _extract_checkpoint_state(checkpoint)
+    question_lines = _format_checkpoint_questions(checkpoint_state.get("po_questions", []))
     return (
         f"\u23f8 **Workflow paused for review:** {checkpoint.task_name}\n"
         f"Checkpoint: `{checkpoint.checkpoint_id}`\n"
         f"Agent: {checkpoint.agent_role} | Status: {checkpoint.approval_status}\n"
-        f"Review at: {ADMIN_CONSOLE_BASE_URL}"
+        f"Review at: {ADMIN_CONSOLE_BASE_URL}\n"
+        f"Reply format: `checkpoint: {checkpoint.checkpoint_id} approve|modify|reject <your notes>`\n"
+        f"Questions:\n{question_lines}"
     )
+
+
+def _extract_checkpoint_state(checkpoint: WorkflowCheckpoint) -> dict[str, object]:
+    """Parse the serialized checkpoint state so Discord can show the actual PO questions."""
+    try:
+        checkpoint_state = json.loads(checkpoint.task_output)
+    except json.JSONDecodeError:
+        return {}
+    if isinstance(checkpoint_state, dict):
+        return checkpoint_state
+    return {}
+
+
+def _format_checkpoint_questions(gap_questions: list[str] | object) -> str:
+    """Render the workflow questions as a human-friendly numbered list."""
+    if not isinstance(gap_questions, list) or not gap_questions:
+        return "1. No additional clarification questions were generated."
+    return "\n".join(f"{question_index}. {question_text}" for question_index, question_text in enumerate(gap_questions, start=1))
 
 
 class ConsoleNotifier:

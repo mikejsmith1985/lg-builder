@@ -4,6 +4,7 @@ Tests for the continuous live runner polling and recovery behavior.
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -13,6 +14,7 @@ from continuous_live_runner import (
     SQLiteProcessedTicketRegistry,
     run_continuous_live_runner,
     run_single_poll_iteration,
+    wait_for_checkpoint_resolution,
 )
 
 
@@ -176,8 +178,9 @@ async def test_single_poll_iteration_waits_for_human_resume_when_auto_resume_dis
         checkpoint_id: str,
         wait_timeout_seconds: float = 300.0,
         poll_interval_seconds: float = 15.0,
+        external_resolution_refresh=None,
     ):
-        del checkpoint_directory, checkpoint_id, wait_timeout_seconds, poll_interval_seconds
+        del checkpoint_directory, checkpoint_id, wait_timeout_seconds, poll_interval_seconds, external_resolution_refresh
         return {
             "approval_status": "approved",
             "approval_notes": "Acceptance criteria: keep the SLA under 5 minutes.",
@@ -199,6 +202,37 @@ async def test_single_poll_iteration_waits_for_human_resume_when_auto_resume_dis
     assert len(iteration_outcomes) == 1
     assert iteration_outcomes[0].route_name == "ready_path"
     assert orchestrator.resume_invocations == ["run-interrupted"]
+
+
+@pytest.mark.asyncio
+async def test_wait_for_checkpoint_resolution_uses_external_refresh_callback(tmp_path):
+    """GIVEN a pending checkpoint WHEN Discord refresh writes a reply THEN the file resolves."""
+    checkpoint_id = "checkpoint-123"
+    checkpoint_directory = tmp_path
+    checkpoint_file_path = checkpoint_directory / f"{checkpoint_id}.json"
+    checkpoint_file_path.write_text(json.dumps({"approval_status": "pending"}), encoding="utf-8")
+    refresh_invocations: list[tuple[str, str]] = []
+
+    def refresh_checkpoint_resolution(refresh_checkpoint_directory: str, refresh_checkpoint_id: str) -> bool:
+        refresh_invocations.append((refresh_checkpoint_directory, refresh_checkpoint_id))
+        checkpoint_payload = json.loads(checkpoint_file_path.read_text(encoding="utf-8"))
+        checkpoint_payload["approval_status"] = "approved"
+        checkpoint_payload["approval_notes"] = "Acceptance criteria: keep the SLA under 5 minutes."
+        checkpoint_file_path.write_text(json.dumps(checkpoint_payload), encoding="utf-8")
+        return True
+
+    resolved_checkpoint_payload = await wait_for_checkpoint_resolution(
+        checkpoint_directory=str(checkpoint_directory),
+        checkpoint_id=checkpoint_id,
+        wait_timeout_seconds=0.5,
+        poll_interval_seconds=0.01,
+        external_resolution_refresh=refresh_checkpoint_resolution,
+    )
+
+    assert resolved_checkpoint_payload is not None
+    assert resolved_checkpoint_payload["approval_status"] == "approved"
+    assert "SLA under 5 minutes" in resolved_checkpoint_payload["approval_notes"]
+    assert refresh_invocations == [(str(checkpoint_directory), checkpoint_id)]
 
 
 @pytest.mark.asyncio
@@ -225,8 +259,9 @@ async def test_single_poll_iteration_keeps_waiting_when_resume_interrupts_again(
         checkpoint_id: str,
         wait_timeout_seconds: float = 300.0,
         poll_interval_seconds: float = 15.0,
+        external_resolution_refresh=None,
     ):
-        del checkpoint_directory, checkpoint_id, wait_timeout_seconds, poll_interval_seconds
+        del checkpoint_directory, checkpoint_id, wait_timeout_seconds, poll_interval_seconds, external_resolution_refresh
         return next(resolved_checkpoint_payloads)
 
     monkeypatch.setattr(
@@ -270,8 +305,9 @@ async def test_single_poll_iteration_leaves_ticket_pending_when_follow_up_checkp
         checkpoint_id: str,
         wait_timeout_seconds: float = 300.0,
         poll_interval_seconds: float = 15.0,
+        external_resolution_refresh=None,
     ):
-        del checkpoint_directory, checkpoint_id, wait_timeout_seconds, poll_interval_seconds
+        del checkpoint_directory, checkpoint_id, wait_timeout_seconds, poll_interval_seconds, external_resolution_refresh
         return next(resolved_checkpoint_payloads)
 
     monkeypatch.setattr(
