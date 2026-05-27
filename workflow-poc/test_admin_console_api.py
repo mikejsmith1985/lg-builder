@@ -344,6 +344,32 @@ def test_list_stops_with_invalid_filter_returns_400(test_client_and_store):
     assert response.status_code == 400
 
 
+def test_list_stops_returns_discord_gap_payload(test_client_and_store):
+    """GIVEN a stop event with Discord checkpoint data WHEN listing stops THEN the payload is preserved."""
+    api_client, store = test_client_and_store
+    stop_event = WorkflowStopEvent(
+        workflow_name="incident-123",
+        stop_reason="gap_analysis",
+        stop_summary="Questions posted to Discord.",
+        checkpoint_id="checkpoint-discord-1",
+        payload={
+            "workflow_status": "WAITING_PO_INPUT",
+            "po_questions": ["What is the launch date?"],
+            "po_responses": None,
+            "approval_source": "discord",
+        },
+    )
+    store.record_stop_event(stop_event)
+
+    response = api_client.get("/api/stops")
+
+    assert response.status_code == 200
+    returned_event = next(event for event in response.json() if event["stop_event_id"] == stop_event.stop_event_id)
+    assert returned_event["checkpoint_id"] == "checkpoint-discord-1"
+    assert returned_event["payload"]["po_questions"] == ["What is the launch date?"]
+    assert returned_event["payload"]["approval_source"] == "discord"
+
+
 def test_approve_stop_event_marks_event_as_resolved(test_client_and_store):
     """GIVEN a pending stop event WHEN approving it THEN the returned status is 'resolved'."""
     api_client, store = test_client_and_store

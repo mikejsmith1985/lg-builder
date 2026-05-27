@@ -19,6 +19,8 @@ const STATUS_LABEL_MAP: Record<StopEvent['status'], string> = {
   rejected: 'Rejected',
 };
 
+const DASHBOARD_REFRESH_INTERVAL_MS = 30_000;
+
 // ── Helper Functions ──
 
 /**
@@ -132,8 +134,10 @@ export default function Dashboard() {
   /**
    * Fetches all dashboard data in parallel on component mount
    */
-  async function fetchDashboardData(): Promise<void> {
-    setIsLoading(true);
+  async function fetchDashboardData(shouldShowLoadingState: boolean = true): Promise<void> {
+    if (shouldShowLoadingState) {
+      setIsLoading(true);
+    }
     setErrorMessage(null);
 
     try {
@@ -148,7 +152,9 @@ export default function Dashboard() {
       const message = error instanceof Error ? error.message : 'Failed to load dashboard data';
       setErrorMessage(message);
     } finally {
-      setIsLoading(false);
+      if (shouldShowLoadingState) {
+        setIsLoading(false);
+      }
     }
   }
 
@@ -189,6 +195,12 @@ export default function Dashboard() {
 
   useEffect(() => {
     fetchDashboardData();
+
+    const refreshTimerId = window.setInterval(() => {
+      fetchDashboardData(false);
+    }, DASHBOARD_REFRESH_INTERVAL_MS);
+
+    return () => window.clearInterval(refreshTimerId);
   }, []);
 
   // ── Render Loading State ──
@@ -304,7 +316,10 @@ export default function Dashboard() {
                       {event.workflowName}
                     </td>
                     <td className="px-6 py-4 text-sm text-gray-700">
-                      {event.reason}
+                      <div>{event.reason}</div>
+                      {event.summary && (
+                        <div className="mt-1 text-xs text-gray-500">{event.summary}</div>
+                      )}
                     </td>
                     <td className="px-6 py-4 whitespace-nowrap">
                       {renderStatusBadge(event.status)}

@@ -5,6 +5,9 @@ import axios from 'axios';
 import type {
   Workflow,
   StopEvent,
+  StopEventPayload,
+  GapAnalysisResult,
+  GapQuestion,
   ApprovalPayload,
   CreateWorkflowPayload,
   ServiceNowConfig,
@@ -47,33 +50,86 @@ const MOCK_STOP_EVENTS: StopEvent[] = [
     workflowId: 'wf-001',
     workflowName: 'Incident Triage Workflow',
     reason: 'Missing required field: business impact assessment',
+    summary: 'Questions were sent to Discord for the Product Owner to answer.',
+    checkpointId: 'checkpoint-se-001',
     createdAt: new Date(Date.now() - 7200000).toISOString(),
     status: 'pending',
     resolvedAt: null,
     resolutionNotes: null,
     responderEmail: null,
+    payload: {
+      workflowStatus: 'WAITING_PO_INPUT',
+      gapAnalysis: {
+        hasGaps: true,
+        summary: 'Business impact and ownership still need clarification.',
+        questions: [
+          {
+            questionText: 'What is the business impact?',
+            relatedCriterion: 'Business Value',
+            priority: 1,
+          },
+        ],
+      },
+      poQuestions: ['What is the business impact?'],
+      poResponses: null,
+      poResponseTimestamp: null,
+      ticketId: 'wf-001',
+    },
   },
   {
     id: 'se-002',
     workflowId: 'wf-002',
     workflowName: 'Change Request Review',
     reason: 'Approver not assigned to ticket',
+    summary: 'Discord reply captured the missing approver details.',
+    checkpointId: 'checkpoint-se-002',
     createdAt: new Date(Date.now() - 86400000).toISOString(),
     status: 'approved',
     resolvedAt: new Date(Date.now() - 82800000).toISOString(),
     resolutionNotes: 'Approver added manually, workflow unblocked.',
     responderEmail: 'manager@company.com',
+    payload: {
+      workflowStatus: 'COMPLETED',
+      poQuestions: ['Who is the approver?'],
+      poResponses: 'Approver added manually, workflow unblocked.',
+      poResponseTimestamp: new Date(Date.now() - 82800000).toISOString(),
+      approvalSource: 'discord',
+      approvalNotes: 'Approver added manually, workflow unblocked.',
+      approvalResponderName: 'manager@company.com',
+      approvalMessageId: 'discord-message-se-002',
+      ticketId: 'wf-002',
+    },
   },
   {
     id: 'se-003',
     workflowId: 'wf-001',
     workflowName: 'Incident Triage Workflow',
     reason: 'SLA threshold exceeded without escalation',
+    summary: 'The workflow paused for a Product Owner answer in Discord.',
+    checkpointId: 'checkpoint-se-003',
     createdAt: new Date(Date.now() - 1800000).toISOString(),
     status: 'pending',
     resolvedAt: null,
     resolutionNotes: null,
     responderEmail: null,
+    payload: {
+      workflowStatus: 'WAITING_PO_INPUT',
+      gapAnalysis: {
+        hasGaps: true,
+        summary: 'SLA expectations still need a business owner answer.',
+        questions: [
+          {
+            questionText: 'What is the expected SLA threshold?',
+            relatedCriterion: 'System Constraints',
+            priority: 1,
+          },
+        ],
+      },
+      poQuestions: ['What is the expected SLA threshold?'],
+      poResponses: null,
+      poResponseTimestamp: null,
+      ticketId: 'wf-001',
+    },
   },
 ];
 
@@ -155,8 +211,8 @@ export async function deleteWorkflow(workflowId: string): Promise<void> {
 export async function getStopEvents(): Promise<StopEvent[]> {
   return callWithMockFallback(
     async () => {
-      const response = await httpClient.get<StopEvent[]>('/stops');
-      return response.data;
+      const response = await httpClient.get<Record<string, unknown>[]>('/stops');
+      return response.data.map(mapStopEventFromApi);
     },
     MOCK_STOP_EVENTS,
   );
@@ -171,11 +227,11 @@ export async function submitStopEventDecision(
     payload.action === 'approve'
       ? `/stops/${stopEventId}/approve`
       : `/stops/${stopEventId}/reject`;
-  const response = await httpClient.post<StopEvent>(endpoint, {
-    responderEmail: payload.responderEmail,
-    comments: payload.comments,
+  const response = await httpClient.post<Record<string, unknown>>(endpoint, {
+    responder_id: payload.responderEmail,
+    notes: payload.comments,
   });
-  return response.data;
+  return mapStopEventFromApi(response.data);
 }
 
 // ── Config API — snake_case ↔ camelCase mappers ───────────────────────────
@@ -321,6 +377,68 @@ function mapChannelToApi(channel: NotificationChannel): Record<string, unknown> 
     notify_on_stop: channel.notifyOnStop,
     notify_on_complete: channel.notifyOnComplete,
     notify_on_error: channel.notifyOnError,
+  };
+}
+
+/** Maps a gap question from the API's snake_case shape to our TypeScript interface */
+function mapGapQuestionFromApi(raw: Record<string, unknown>): GapQuestion {
+  return {
+    questionText: String(raw['question_text'] ?? ''),
+    relatedCriterion: String(raw['related_criterion'] ?? ''),
+    priority: Number(raw['priority'] ?? 1),
+  };
+}
+
+/** Maps a gap analysis result from the API's snake_case shape to our TypeScript interface */
+function mapGapAnalysisFromApi(raw: Record<string, unknown>): GapAnalysisResult {
+  return {
+    hasGaps: Boolean(raw['has_gaps'] ?? false),
+    questions: Array.isArray(raw['questions'])
+      ? (raw['questions'] as Record<string, unknown>[]).map(mapGapQuestionFromApi)
+      : [],
+    summary: String(raw['summary'] ?? ''),
+  };
+}
+
+/** Maps a stop event payload from the API's snake_case shape to our TypeScript interface */
+function mapStopEventPayloadFromApi(raw: Record<string, unknown>): StopEventPayload {
+  const rawGapAnalysis = raw['gap_analysis'] as Record<string, unknown> | undefined;
+  return {
+    workflowStatus: raw['workflow_status'] != null ? String(raw['workflow_status']) : undefined,
+    gapAnalysis: rawGapAnalysis ? mapGapAnalysisFromApi(rawGapAnalysis) : undefined,
+    poQuestions: Array.isArray(raw['po_questions']) ? (raw['po_questions'] as string[]).map(String) : [],
+    poResponses: raw['po_responses'] != null ? String(raw['po_responses']) : null,
+    poResponseTimestamp: raw['po_response_timestamp'] != null ? String(raw['po_response_timestamp']) : null,
+    approvalSource: raw['approval_source'] != null ? String(raw['approval_source']) : undefined,
+    approvalNotes: raw['approval_notes'] != null ? String(raw['approval_notes']) : undefined,
+    approvalResponderName:
+      raw['approval_responder_name'] != null ? String(raw['approval_responder_name']) : undefined,
+    approvalMessageId: raw['approval_message_id'] != null ? String(raw['approval_message_id']) : undefined,
+    ticketId: raw['ticket_id'] != null ? String(raw['ticket_id']) : undefined,
+  };
+}
+
+/** Maps a stop event from the API's snake_case shape to our TypeScript interface */
+function mapStopEventFromApi(raw: Record<string, unknown>): StopEvent {
+  const rawPayload = (raw['payload'] as Record<string, unknown>) ?? {};
+  const mappedPayload = mapStopEventPayloadFromApi(rawPayload);
+  const approvalStatus = String(rawPayload['approval_status'] ?? raw['status'] ?? '');
+  const isResolved = Boolean(raw['requires_response'] === false || raw['status'] === 'resolved');
+  const status: StopEvent['status'] = approvalStatus === 'rejected' ? 'rejected' : isResolved ? 'approved' : 'pending';
+
+  return {
+    id: String(raw['stop_event_id'] ?? ''),
+    workflowId: String(rawPayload['ticket_id'] ?? raw['checkpoint_id'] ?? ''),
+    workflowName: String(raw['workflow_name'] ?? ''),
+    reason: String(raw['stop_reason'] ?? ''),
+    summary: String(raw['stop_summary'] ?? ''),
+    checkpointId: raw['checkpoint_id'] != null ? String(raw['checkpoint_id']) : null,
+    createdAt: String(raw['created_at'] ?? ''),
+    status,
+    resolvedAt: mappedPayload.poResponseTimestamp,
+    resolutionNotes: mappedPayload.approvalNotes ?? mappedPayload.poResponses,
+    responderEmail: mappedPayload.approvalResponderName ?? null,
+    payload: mappedPayload,
   };
 }
 

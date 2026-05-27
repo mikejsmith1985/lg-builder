@@ -7,6 +7,7 @@ import type { ApprovalPayload, StopEvent } from '../types';
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const TRUNCATE_ID_LENGTH = 8;
+const STOP_EVENT_REFRESH_INTERVAL_MS = 30_000;
 
 const STATUS_BADGE_CLASS_MAP: Record<StopEvent['status'], string> = {
   pending: 'bg-orange-100 text-orange-800',
@@ -150,11 +151,59 @@ function ReviewPanel({ event, onSubmit, onClose, isSubmitting }: ReviewPanelProp
               <span className="font-medium text-gray-700">Reason:</span>
               <span className="ml-2 text-gray-900">{event.reason}</span>
             </div>
+            {event.summary && (
+              <div>
+                <span className="font-medium text-gray-700">Summary:</span>
+                <span className="ml-2 text-gray-900">{event.summary}</span>
+              </div>
+            )}
+            {event.checkpointId && (
+              <div>
+                <span className="font-medium text-gray-700">Checkpoint:</span>
+                <span className="ml-2 font-mono text-xs text-gray-500">{event.checkpointId}</span>
+              </div>
+            )}
+            {event.payload.workflowStatus && (
+              <div>
+                <span className="font-medium text-gray-700">Workflow stage:</span>
+                <span className="ml-2 inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium bg-blue-100 text-blue-800">
+                  {event.payload.workflowStatus}
+                </span>
+              </div>
+            )}
             <div>
               <span className="font-medium text-gray-700">Created:</span>
               <span className="ml-2 text-gray-900">{formatDate(event.createdAt)}</span>
             </div>
           </div>
+          {event.payload.gapAnalysis?.questions.length ? (
+            <div className="mt-4 rounded-lg border border-orange-200 bg-orange-50 p-4">
+              <p className="text-sm font-semibold text-orange-900">Gap Questions sent to Discord</p>
+              <ol className="mt-2 list-decimal space-y-1 pl-5 text-sm text-orange-900">
+                {event.payload.gapAnalysis.questions.map((question) => (
+                  <li key={`${question.relatedCriterion}-${question.questionText}`}>
+                    {question.questionText}
+                    {question.relatedCriterion && (
+                      <span className="ml-1 text-xs text-orange-700">({question.relatedCriterion})</span>
+                    )}
+                  </li>
+                ))}
+              </ol>
+            </div>
+          ) : null}
+          {event.payload.poResponses ? (
+            <div className="mt-4 rounded-lg border border-green-200 bg-green-50 p-4">
+              <p className="text-sm font-semibold text-green-900">Discord Response</p>
+              <p className="mt-2 whitespace-pre-wrap text-sm text-green-900">{event.payload.poResponses}</p>
+              {event.payload.approvalResponderName && (
+                <p className="mt-2 text-xs text-green-700">
+                  Responded by {event.payload.approvalResponderName}
+                </p>
+              )}
+            </div>
+          ) : event.payload.poQuestions.length > 0 ? (
+            <p className="mt-4 text-sm font-medium text-orange-700">Waiting for a Discord reply...</p>
+          ) : null}
         </div>
 
         {/* Form Section */}
@@ -314,7 +363,8 @@ function EventTable({ events, showReviewButton, onReview }: EventTableProps) {
                 {event.workflowName}
               </td>
               <td className="px-6 py-4 text-sm text-gray-900">
-                {event.reason}
+                <div>{event.reason}</div>
+                {event.summary && <div className="mt-1 text-xs text-gray-500">{event.summary}</div>}
               </td>
               <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-500">
                 {formatDate(event.createdAt)}
@@ -357,8 +407,10 @@ export default function StopEventQueue() {
   /**
    * fetchStopEventList — load all stop events from the API
    */
-  const fetchStopEventList = async () => {
-    setIsLoading(true);
+  const fetchStopEventList = async (shouldShowLoadingState: boolean = true) => {
+    if (shouldShowLoadingState) {
+      setIsLoading(true);
+    }
     setErrorMessage(null);
     try {
       const events = await getStopEvents();
@@ -366,7 +418,9 @@ export default function StopEventQueue() {
     } catch (error) {
       setErrorMessage(error instanceof Error ? error.message : 'Failed to load stop events');
     } finally {
-      setIsLoading(false);
+      if (shouldShowLoadingState) {
+        setIsLoading(false);
+      }
     }
   };
 
@@ -408,6 +462,12 @@ export default function StopEventQueue() {
 
   useEffect(() => {
     fetchStopEventList();
+
+    const refreshTimerId = window.setInterval(() => {
+      fetchStopEventList(false);
+    }, STOP_EVENT_REFRESH_INTERVAL_MS);
+
+    return () => window.clearInterval(refreshTimerId);
   }, []);
 
   const pendingEvents = allEvents.filter((event) => event.status === 'pending');

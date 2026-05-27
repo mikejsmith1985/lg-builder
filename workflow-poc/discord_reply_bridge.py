@@ -20,6 +20,9 @@ from typing import Any
 
 import requests
 
+from admin_console_models import WorkflowResponseAction, WorkflowStopEvent, WorkflowStopResponse
+from admin_console_store import AdminConsoleStore
+
 logger = logging.getLogger(__name__)
 
 DISCORD_API_BASE_URL = "https://discord.com/api/v10"
@@ -50,24 +53,27 @@ class DiscordReplyBridge:
         channel_id: str,
         timeout_seconds: float = DISCORD_REQUEST_TIMEOUT_SECONDS,
         message_fetch_limit: int = DISCORD_MESSAGE_FETCH_LIMIT,
+        admin_console_store: AdminConsoleStore | None = None,
     ):
         self.bot_token = bot_token
         self.channel_id = channel_id
         self.timeout_seconds = timeout_seconds
         self.message_fetch_limit = message_fetch_limit
+        self.admin_console_store = admin_console_store
 
     def refresh_checkpoint_resolution(self, checkpoint_directory: str, checkpoint_id: str) -> bool:
         """Update a pending checkpoint file from the latest matching Discord reply."""
         recent_messages = self._fetch_recent_channel_messages()
+        checkpoint_payload = self._load_checkpoint_payload(checkpoint_directory, checkpoint_id)
+        if checkpoint_payload is not None:
+            self._sync_pending_stop_event(checkpoint_id, checkpoint_payload)
         matching_reply = self._find_latest_matching_reply(recent_messages, checkpoint_id)
         if matching_reply is None:
             return False
 
-        checkpoint_file_path = Path(checkpoint_directory) / f"{checkpoint_id}.json"
-        if not checkpoint_file_path.exists():
+        if checkpoint_payload is None:
             return False
 
-        checkpoint_payload = json.loads(checkpoint_file_path.read_text(encoding="utf-8"))
         current_status = str(checkpoint_payload.get("approval_status", "pending"))
         if current_status in {"approved", "modified", "rejected"}:
             return False
@@ -78,7 +84,9 @@ class DiscordReplyBridge:
         checkpoint_payload["approval_responder_name"] = matching_reply.author_name
         checkpoint_payload["approval_message_id"] = matching_reply.message_id
         checkpoint_payload["approval_updated_at"] = datetime.now(timezone.utc).isoformat()
+        checkpoint_file_path = Path(checkpoint_directory) / f"{checkpoint_id}.json"
         self._write_json_atomically(checkpoint_file_path, checkpoint_payload)
+        self._sync_resolved_stop_event(checkpoint_id, checkpoint_payload, matching_reply)
         logger.info(
             "Resolved checkpoint %s from Discord reply %s using status %s.",
             checkpoint_id,
@@ -99,6 +107,12 @@ class DiscordReplyBridge:
         )
         response.raise_for_status()
         return list(response.json())
+
+    def _load_checkpoint_payload(self, checkpoint_directory: str, checkpoint_id: str) -> dict[str, Any] | None:
+        checkpoint_file_path = Path(checkpoint_directory) / f"{checkpoint_id}.json"
+        if not checkpoint_file_path.exists():
+            return None
+        return json.loads(checkpoint_file_path.read_text(encoding="utf-8"))
 
     def _find_latest_matching_reply(
         self,
@@ -168,6 +182,93 @@ class DiscordReplyBridge:
             temporary_file_path = Path(temporary_file.name)
         os.replace(temporary_file_path, target_path)
 
+    def _sync_pending_stop_event(self, checkpoint_id: str, checkpoint_payload: dict[str, Any]) -> None:
+        """Create or refresh the pending stop event so the admin UI can see Discord questions."""
+        if self.admin_console_store is None:
+            return
+        stop_event = WorkflowStopEvent(
+            workflow_name=self._build_workflow_name(checkpoint_payload, checkpoint_id),
+            stop_reason="gap_analysis",
+            stop_summary=self._build_stop_summary(checkpoint_payload),
+            checkpoint_id=checkpoint_id,
+            stop_event_id=checkpoint_id,
+            payload=checkpoint_payload,
+        )
+        self.admin_console_store.record_stop_event(stop_event)
+
+    def _sync_resolved_stop_event(
+        self,
+        checkpoint_id: str,
+        checkpoint_payload: dict[str, Any],
+        matching_reply: DiscordReplyMatch,
+    ) -> None:
+        """Persist the Discord answer so the UI shows who responded and what they said."""
+        if self.admin_console_store is None:
+            return
+        stop_event = WorkflowStopEvent(
+            workflow_name=self._build_workflow_name(checkpoint_payload, checkpoint_id),
+            stop_reason="gap_analysis",
+            stop_summary=self._build_stop_summary(checkpoint_payload),
+            checkpoint_id=checkpoint_id,
+            stop_event_id=checkpoint_id,
+            requires_response=False,
+            payload=self._build_resolved_payload(checkpoint_payload, matching_reply),
+        )
+        self.admin_console_store.record_stop_event(stop_event)
+        self.admin_console_store.record_stop_response(
+            WorkflowStopResponse(
+                stop_event_id=checkpoint_id,
+                responder_name=matching_reply.author_name,
+                action=self._derive_response_action(matching_reply.approval_status),
+                notes=matching_reply.approval_notes,
+            )
+        )
+        self.admin_console_store.resolve_stop_event(checkpoint_id)
+
+    def _build_workflow_name(self, checkpoint_payload: dict[str, Any], checkpoint_id: str) -> str:
+        """Choose a readable workflow label for the admin console stop event."""
+        ticket_identifier = checkpoint_payload.get("ticket_id")
+        if isinstance(ticket_identifier, str) and ticket_identifier.strip():
+            return ticket_identifier.strip()
+        raw_title = checkpoint_payload.get("raw_title")
+        if isinstance(raw_title, str) and raw_title.strip():
+            return raw_title.strip()
+        return checkpoint_id
+
+    def _build_stop_summary(self, checkpoint_payload: dict[str, Any]) -> str:
+        """Summarize the Discord follow-up so the UI can show why the workflow paused."""
+        gap_analysis = checkpoint_payload.get("gap_analysis")
+        if isinstance(gap_analysis, dict):
+            gap_summary = gap_analysis.get("summary")
+            if isinstance(gap_summary, str) and gap_summary.strip():
+                return gap_summary.strip()
+        return "Product Owner clarification requested in Discord."
+
+    def _build_resolved_payload(
+        self,
+        checkpoint_payload: dict[str, Any],
+        matching_reply: DiscordReplyMatch,
+    ) -> dict[str, Any]:
+        """Attach Discord reply metadata to the serialized checkpoint payload."""
+        resolved_payload = dict(checkpoint_payload)
+        resolved_payload["approval_status"] = matching_reply.approval_status
+        resolved_payload["approval_notes"] = matching_reply.approval_notes
+        resolved_payload["approval_source"] = "discord"
+        resolved_payload["approval_responder_name"] = matching_reply.author_name
+        resolved_payload["approval_message_id"] = matching_reply.message_id
+        resolved_payload["approval_updated_at"] = datetime.now(timezone.utc).isoformat()
+        resolved_payload["po_responses"] = matching_reply.approval_notes
+        resolved_payload["po_response_timestamp"] = datetime.now(timezone.utc).isoformat()
+        return resolved_payload
+
+    def _derive_response_action(self, approval_status: str) -> WorkflowResponseAction:
+        """Translate the Discord reply into the admin-console response enum."""
+        if approval_status == "rejected":
+            return WorkflowResponseAction.REJECT
+        if approval_status == "modified":
+            return WorkflowResponseAction.MODIFY
+        return WorkflowResponseAction.APPROVE
+
 
 def build_discord_reply_bridge_from_environment() -> DiscordReplyBridge | None:
     """Create a Discord reply bridge when the required environment variables are present."""
@@ -175,4 +276,6 @@ def build_discord_reply_bridge_from_environment() -> DiscordReplyBridge | None:
     channel_id = os.getenv("DISCORD_CHANNEL_ID", "").strip()
     if not bot_token or not channel_id:
         return None
-    return DiscordReplyBridge(bot_token=bot_token, channel_id=channel_id)
+    admin_console_database_path = os.getenv("ADMIN_CONSOLE_DB_PATH", "").strip() or None
+    admin_console_store = AdminConsoleStore(database_path=admin_console_database_path) if admin_console_database_path else None
+    return DiscordReplyBridge(bot_token=bot_token, channel_id=channel_id, admin_console_store=admin_console_store)

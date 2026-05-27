@@ -17,11 +17,39 @@ export interface StopEvent {
   workflowId: string;
   workflowName: string;
   reason: string;
+  summary: string;
+  checkpointId: string | null;
   createdAt: string;
   status: 'pending' | 'approved' | 'rejected';
   resolvedAt: string | null;
   resolutionNotes: string | null;
   responderEmail: string | null;
+  payload: StopEventPayload;
+}
+
+export interface GapQuestion {
+  questionText: string;
+  relatedCriterion: string;
+  priority: number;
+}
+
+export interface GapAnalysisResult {
+  hasGaps: boolean;
+  questions: GapQuestion[];
+  summary: string;
+}
+
+export interface StopEventPayload {
+  workflowStatus?: string;
+  gapAnalysis?: GapAnalysisResult;
+  poQuestions: string[];
+  poResponses: string | null;
+  poResponseTimestamp: string | null;
+  approvalSource?: string;
+  approvalNotes?: string;
+  approvalResponderName?: string;
+  approvalMessageId?: string;
+  ticketId?: string;
 }
 
 export interface ApprovalPayload {

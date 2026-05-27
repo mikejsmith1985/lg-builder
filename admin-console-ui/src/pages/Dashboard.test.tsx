@@ -14,7 +14,31 @@ vi.mock('../api/client', () => ({
     ],
   }),
   getStopEvents: vi.fn().mockResolvedValue([
-    { id: 'se-1', workflowId: 'wf-1', workflowName: 'Test', reason: 'Reason', createdAt: new Date().toISOString(), status: 'pending', resolvedAt: null, resolutionNotes: null, responderEmail: null },
+    {
+      id: 'se-1',
+      workflowId: 'wf-1',
+      workflowName: 'Test',
+      reason: 'Reason',
+      summary: 'Questions posted to Discord.',
+      checkpointId: 'checkpoint-1',
+      createdAt: new Date().toISOString(),
+      status: 'pending',
+      resolvedAt: null,
+      resolutionNotes: null,
+      responderEmail: null,
+      payload: {
+        workflowStatus: 'WAITING_PO_INPUT',
+        gapAnalysis: {
+          hasGaps: true,
+          summary: 'Summary',
+          questions: [{ questionText: 'What is the launch date?', relatedCriterion: 'Business Value', priority: 1 }],
+        },
+        poQuestions: ['What is the launch date?'],
+        poResponses: null,
+        poResponseTimestamp: null,
+        ticketId: 'wf-1',
+      },
+    },
   ]),
 }));
 
@@ -38,5 +62,11 @@ describe('Dashboard page', () => {
     await screen.findByText('Pending Approvals');
     const countElements = screen.getAllByText('1');
     expect(countElements.length).toBeGreaterThan(0);
+  });
+
+  it('shows the stop event summary in recent activity', async () => {
+    render(<MemoryRouter><Dashboard /></MemoryRouter>);
+    await screen.findByText('Pending Approvals');
+    expect(screen.getByText('Questions posted to Discord.')).toBeInTheDocument();
   });
 });
