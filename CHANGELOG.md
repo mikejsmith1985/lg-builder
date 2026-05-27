@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **[POC-10]** FastAPI admin console REST API (`workflow-poc/admin_console_api.py`) — 14 endpoints for managing workflows, watchers, notification routes, and stop events with CORS, dependency injection, and structured logging
 - `workflow-poc/admin_console_api_models.py` — Pydantic v2 request/response models: `WorkflowRequest/Response`, `WatcherRequest/Response`, `RouteRequest/Response`, `StopEventResponse`, `ApprovalRequest`, `StatusResponse`
 - `workflow-poc/test_admin_console_api.py` — 32 pytest tests covering all 14 endpoints including happy path, 404, 400, and 422 error cases
+- `workflow-poc/test_admin_console_integration.py` — 15 comprehensive integration tests verifying FastAPI backend wired to SQLite store: end-to-end workflow persistence, stop event approval workflows, Discord route management, multi-watcher scenarios, and error handling (404/422/400)
 - Extended `AdminConsoleStore` with delete methods (`delete_workflow_definition`, `delete_watcher`, `delete_notification_route`) and stop-event helpers (`get_stop_event`, `list_all_stop_events`, `list_resolved_stop_events`, `resolve_stop_event`)
 
 ### Changed
