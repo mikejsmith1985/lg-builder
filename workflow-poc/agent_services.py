@@ -18,9 +18,15 @@ from agent_service import (
     AgentServiceConfig,
     AgentType,
 )
+from admin_console_models import WorkflowRuleSetDefinition
 from gap_logic import RequirementsGapQuestionGenerator
-from intake_logic import ServiceNowApiError, ServiceNowIntakeOrchestrator, ServiceNowTicketNotFoundError
-from jira_integration import JiraApiError, JiraIssueCreator
+from intake_logic import ServiceNowApiError, TicketContentNormalizer, ServiceNowTicketNotFoundError
+from integration_adapters import (
+    IntegrationModeError,
+    JiraIntegrationAdapter,
+    ServiceNowIntegrationAdapter,
+)
+from jira_integration import JiraApiError
 from jira_logic import JiraStoryComposer
 from validator_logic import RequirementsValidatorOrchestrator
 
@@ -39,9 +45,10 @@ class IntakeAgentService(BaseAgentService):
     """
 
     def __init__(self, config: AgentServiceConfig):
-        """Initialize ServiceNow intake orchestrator for API fetch and normalization."""
+        """Initialize ServiceNow integration adapter for API fetch and normalization."""
         super().__init__(config)
-        self.intake_orchestrator = ServiceNowIntakeOrchestrator()
+        self.servicenow_adapter = ServiceNowIntegrationAdapter.create()
+        self.normalizer = TicketContentNormalizer()
 
     async def process_request(self, request_data: Dict[str, Any]) -> Dict[str, Any]:
         """
@@ -84,11 +91,11 @@ class IntakeAgentService(BaseAgentService):
             logger.info(f"Processing intake for ticket {ticket_id}")
 
             if shouldFetchRawData:
-                normalized_data = self.intake_orchestrator.fetch_and_normalize(ticket_id)
+                normalized_data = self.servicenow_adapter.fetch_and_normalize(ticket_id)
             else:
                 if not raw_ticket_payload:
                     raise ValueError("raw_ticket_payload is required when fetch_raw_data is False")
-                normalized_data = self.intake_orchestrator.normalizer.normalize_ticket(raw_ticket_payload)
+                normalized_data = self.normalizer.normalize_ticket(raw_ticket_payload)
 
             logger.info(f"Successfully normalized ticket {ticket_id}")
 
@@ -98,7 +105,7 @@ class IntakeAgentService(BaseAgentService):
                 "ticket_id": ticket_id,
             }
 
-        except (ServiceNowTicketNotFoundError, ServiceNowApiError, ValueError) as error:
+        except (ServiceNowTicketNotFoundError, ServiceNowApiError, IntegrationModeError, ValueError) as error:
             logger.error(f"Intake processing failed for {ticket_id}: {error}")
             return {
                 "success": False,
@@ -117,10 +124,16 @@ class ValidatorAgentService(BaseAgentService):
     - Returning validation decision and missing elements
     """
 
-    def __init__(self, config: AgentServiceConfig):
+    def __init__(
+        self,
+        config: AgentServiceConfig,
+        workflow_rule_set: WorkflowRuleSetDefinition | None = None,
+    ):
         """Initialize validator dependencies and deterministic validation orchestrator."""
         super().__init__(config)
-        self.validator_orchestrator = RequirementsValidatorOrchestrator()
+        self.validator_orchestrator = RequirementsValidatorOrchestrator(
+            workflow_rule_set=workflow_rule_set,
+        )
 
     async def process_request(self, request_data: Dict[str, Any]) -> Dict[str, Any]:
         """
@@ -196,10 +209,16 @@ class GapAgentService(BaseAgentService):
     - Keeping questions concise and focused (max 4)
     """
 
-    def __init__(self, config: AgentServiceConfig):
+    def __init__(
+        self,
+        config: AgentServiceConfig,
+        workflow_rule_set: WorkflowRuleSetDefinition | None = None,
+    ):
         """Initialize gap-question generator for deterministic clarification output."""
         super().__init__(config)
-        self.gap_question_generator = RequirementsGapQuestionGenerator()
+        self.gap_question_generator = RequirementsGapQuestionGenerator(
+            workflow_rule_set=workflow_rule_set,
+        )
 
     async def process_request(self, request_data: Dict[str, Any]) -> Dict[str, Any]:
         """
@@ -304,10 +323,11 @@ class JiraAgentService(BaseAgentService):
     """
 
     def __init__(self, config: AgentServiceConfig):
-        """Initialize Jira story composer for structured, developer-ready output."""
+        """Initialize Jira integration adapter and story composer for structured output."""
         super().__init__(config)
         self.jira_story_composer = JiraStoryComposer()
-        self.jira_issue_creator = JiraIssueCreator()
+        self.jira_adapter = JiraIntegrationAdapter.create()
+        self.jira_issue_creator = None
 
     async def process_request(self, request_data: Dict[str, Any]) -> Dict[str, Any]:
         """
@@ -362,7 +382,8 @@ class JiraAgentService(BaseAgentService):
 
             jira_issue_creation_result = None
             if should_create_issue:
-                jira_issue_creation_result = self.jira_issue_creator.create_issue_from_workflow(
+                active_jira_issue_creator = self.jira_issue_creator or self.jira_adapter
+                jira_issue_creation_result = active_jira_issue_creator.create_issue_from_workflow(
                     jira_content=jira_content,
                     normalized_ticket=normalized_data,
                     project_key=project_key,
@@ -393,7 +414,7 @@ class JiraAgentService(BaseAgentService):
                 ),
             }
 
-        except (JiraApiError, ValueError) as error:
+        except (JiraApiError, IntegrationModeError, ValueError) as error:
             logger.error(f"Jira API integration failed: {error}")
             return {
                 "success": False,
@@ -410,7 +431,8 @@ class JiraAgentService(BaseAgentService):
 def create_agent_service(
     agent_type: AgentType,
     environment: str = "development",
-    version: str = "0.1.0"
+    version: str = "0.1.0",
+    workflow_rule_set: WorkflowRuleSetDefinition | None = None,
 ) -> BaseAgentService:
     """
     Factory function to create appropriately-typed agent service.
@@ -446,4 +468,8 @@ def create_agent_service(
     if not service_class:
         raise ValueError(f"Unknown agent type: {agent_type}")
 
+    if agent_type == AgentType.VALIDATOR:
+        return service_class(config, workflow_rule_set=workflow_rule_set)
+    if agent_type == AgentType.GAP:
+        return service_class(config, workflow_rule_set=workflow_rule_set)
     return service_class(config)

@@ -46,6 +46,45 @@ class TestHITLCoordinatorStandalone(unittest.TestCase):
         self.assertTrue(checkpoint.requires_human_approval)
         self.assertIn("architecture_design", checkpoint.checkpoint_id)
 
+    def test_create_checkpoint_notifies_pluggable_adapter(self):
+        """Verify the coordinator can emit checkpoint notifications through an adapter."""
+        adapter = RecordingNotificationAdapter()
+        coordinator = HITLCoordinator(
+            checkpoint_directory=self.temp_dir,
+            notification_adapter=adapter,
+        )
+
+        checkpoint = coordinator.create_checkpoint(
+            task_name="architecture_design",
+            agent_role="Software Architect",
+            task_output="High-level system architecture...",
+            requires_approval=True,
+        )
+
+        self.assertEqual(len(adapter.notifications), 1)
+        self.assertEqual(adapter.notifications[0].checkpoint_id, checkpoint.checkpoint_id)
+
+    def test_checkpoint_creation_survives_notification_adapter_failure(self):
+        """Verify notification failures do not block checkpoint persistence."""
+        adapter = FailingNotificationAdapter()
+        coordinator = HITLCoordinator(
+            checkpoint_directory=self.temp_dir,
+            notification_adapter=adapter,
+        )
+
+        checkpoint = coordinator.create_checkpoint(
+            task_name="implementation",
+            agent_role="Developer",
+            task_output="Implementation output",
+            requires_approval=True,
+        )
+
+        checkpoint_file = os.path.join(
+            self.temp_dir,
+            f"{checkpoint.checkpoint_id}.json",
+        )
+        self.assertTrue(os.path.exists(checkpoint_file))
+
     def test_checkpoint_persisted_to_disk(self):
         """Verify checkpoint is saved to disk for recovery"""
         checkpoint = self.coordinator.create_checkpoint(
@@ -343,6 +382,24 @@ class TestCheckpointRecoveryScenario(unittest.TestCase):
             cp2_recovered.task_output,
             "Implementation plan complete"
         )
+
+
+class RecordingNotificationAdapter:
+    """Test adapter that records delivered checkpoint notifications."""
+
+    def __init__(self):
+        self.notifications = []
+
+    def notify_checkpoint_created(self, checkpoint: WorkflowCheckpoint) -> None:
+        self.notifications.append(checkpoint)
+
+
+class FailingNotificationAdapter:
+    """Test adapter that simulates a notification delivery failure."""
+
+    def notify_checkpoint_created(self, checkpoint: WorkflowCheckpoint) -> None:
+        del checkpoint
+        raise RuntimeError("Notification delivery failed")
 
 
 if __name__ == "__main__":

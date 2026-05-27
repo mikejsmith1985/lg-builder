@@ -6,7 +6,12 @@ These tests cover rule-based checks, LLM schema enforcement, and deterministic b
 
 import json
 from pathlib import Path
+from dataclasses import replace
 
+from admin_console_models import (
+    ValidationConstraintRuleDefinition,
+    WorkflowRuleSetDefinition,
+)
 from validator_logic import (
     RuleBasedRequirementsValidator,
     RequirementsValidatorOrchestrator,
@@ -140,3 +145,39 @@ def test_constraint_rules_are_extensible():
 
     assert validation_result.system_constraints_identified is False
     assert "System Constraints" in validation_result.missing_criteria
+
+
+def test_rule_based_validator_loads_workflow_rule_set_configuration():
+    """GIVEN admin-console rules WHEN loaded THEN validator uses the configured thresholds."""
+    workflow_rule_set = replace(
+        WorkflowRuleSetDefinition.from_default_poc_behavior(),
+        validation_min_llm_words=5,
+        validation_business_value_keywords=("business outcome",),
+        validation_user_persona_keywords=("role owner",),
+        validation_acceptance_keywords=("accept this",),
+        validation_acceptance_structure_tokens=("a)",),
+        validation_constraint_rules=(
+            ValidationConstraintRuleDefinition(
+                rule_name="Custom Integration Constraint",
+                relevance_keywords=("integration",),
+                satisfaction_keywords=("must coordinate",),
+                missing_reason="Integration constraints are missing.",
+            ),
+        ),
+    )
+
+    validator = RuleBasedRequirementsValidator(workflow_rule_set=workflow_rule_set)
+    validation_result = validator.evaluate_ticket(
+        raw_title="Integration rollout",
+        raw_description=(
+            "Business outcome: reduce manual effort. "
+            "As a role owner, I need this workflow. "
+            "Accept this: a) keep the rollout simple. "
+            "Integration must coordinate with existing systems."
+        ),
+    )
+
+    assert validator.min_word_count_for_llm_validation == 5
+    assert validator.business_value_keywords == ("business outcome",)
+    assert validation_result.is_ready is True
+    assert validation_result.missing_criteria == []

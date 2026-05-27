@@ -11,6 +11,10 @@ from dataclasses import dataclass
 import json
 from typing import Any, Optional, Protocol, Sequence
 
+from admin_console_models import (
+    ValidationConstraintRuleDefinition,
+    WorkflowRuleSetDefinition,
+)
 from pydantic import ValidationError
 
 from schemas import DefinitionOfReadyCriteria, ValidationResult
@@ -98,6 +102,17 @@ DEFAULT_CONSTRAINT_RULES: tuple[ValidatorConstraintRule, ...] = (
 )
 
 
+def _convert_workflow_constraint_rule(
+    workflow_constraint_rule: ValidationConstraintRuleDefinition,
+) -> ValidatorConstraintRule:
+    return ValidatorConstraintRule(
+        rule_name=workflow_constraint_rule.rule_name,
+        relevance_keywords=workflow_constraint_rule.relevance_keywords,
+        satisfaction_keywords=workflow_constraint_rule.satisfaction_keywords,
+        missing_reason=workflow_constraint_rule.missing_reason,
+    )
+
+
 def _normalize_ticket_text(
     raw_title: str,
     raw_description: str,
@@ -130,7 +145,25 @@ class RuleBasedRequirementsValidator:
     def __init__(
         self,
         constraint_rules: Optional[Sequence[ValidatorConstraintRule]] = None,
+        workflow_rule_set: Optional[WorkflowRuleSetDefinition] = None,
     ):
+        if workflow_rule_set is not None:
+            self.min_word_count_for_llm_validation = workflow_rule_set.validation_min_llm_words
+            self.business_value_keywords = workflow_rule_set.validation_business_value_keywords
+            self.user_persona_keywords = workflow_rule_set.validation_user_persona_keywords
+            self.acceptance_criteria_keywords = workflow_rule_set.validation_acceptance_keywords
+            self.acceptance_structure_tokens = workflow_rule_set.validation_acceptance_structure_tokens
+            self.constraint_rules = tuple(
+                _convert_workflow_constraint_rule(rule_definition)
+                for rule_definition in workflow_rule_set.validation_constraint_rules
+            )
+            return
+
+        self.min_word_count_for_llm_validation = MIN_WORD_COUNT_FOR_LLM_VALIDATION
+        self.business_value_keywords = BUSINESS_VALUE_KEYWORDS
+        self.user_persona_keywords = USER_PERSONA_KEYWORDS
+        self.acceptance_criteria_keywords = ACCEPTANCE_CRITERIA_KEYWORDS
+        self.acceptance_structure_tokens = ACCEPTANCE_STRUCTURE_TOKENS
         self.constraint_rules = tuple(constraint_rules or DEFAULT_CONSTRAINT_RULES)
 
     def evaluate_ticket(
@@ -141,11 +174,11 @@ class RuleBasedRequirementsValidator:
     ) -> ValidationResult:
         ticket_text = _normalize_ticket_text(raw_title, raw_description, normalized_data)
 
-        has_business_value = _contains_any_keyword(ticket_text, BUSINESS_VALUE_KEYWORDS)
-        has_user_persona = _contains_any_keyword(ticket_text, USER_PERSONA_KEYWORDS)
+        has_business_value = _contains_any_keyword(ticket_text, self.business_value_keywords)
+        has_user_persona = _contains_any_keyword(ticket_text, self.user_persona_keywords)
 
-        has_acceptance_keywords = _contains_any_keyword(ticket_text, ACCEPTANCE_CRITERIA_KEYWORDS)
-        has_acceptance_structure = _contains_any_keyword(ticket_text, ACCEPTANCE_STRUCTURE_TOKENS)
+        has_acceptance_keywords = _contains_any_keyword(ticket_text, self.acceptance_criteria_keywords)
+        has_acceptance_structure = _contains_any_keyword(ticket_text, self.acceptance_structure_tokens)
         has_explicit_acceptance_phrase = "acceptance criteria" in ticket_text
         has_acceptance_criteria = has_acceptance_keywords and (
             has_acceptance_structure or has_explicit_acceptance_phrase
@@ -285,8 +318,13 @@ class RequirementsValidatorOrchestrator:
         self,
         llm_client: Optional[StructuredValidationLlmClient] = None,
         constraint_rules: Optional[Sequence[ValidatorConstraintRule]] = None,
+        workflow_rule_set: Optional[WorkflowRuleSetDefinition] = None,
     ):
-        self.rule_validator = RuleBasedRequirementsValidator(constraint_rules=constraint_rules)
+        self.rule_validator = RuleBasedRequirementsValidator(
+            constraint_rules=constraint_rules,
+            workflow_rule_set=workflow_rule_set,
+        )
+        self.min_word_count_for_llm_validation = self.rule_validator.min_word_count_for_llm_validation
         self.llm_validator = LlmRequirementsValidator(llm_client=llm_client)
 
     def validate_ticket(
@@ -312,7 +350,7 @@ class RequirementsValidatorOrchestrator:
 
     def _should_skip_llm(self, raw_description: str) -> bool:
         word_count = len(raw_description.split())
-        return word_count < MIN_WORD_COUNT_FOR_LLM_VALIDATION
+        return word_count < self.min_word_count_for_llm_validation
 
     def _merge_results(
         self,

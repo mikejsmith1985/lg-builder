@@ -13,8 +13,14 @@ import pytest
 import asyncio
 import json
 from datetime import datetime, timezone
+from dataclasses import replace
 from unittest.mock import AsyncMock, MagicMock, patch
 
+from admin_console_models import (
+    GapQuestionTemplateDefinition,
+    ValidationConstraintRuleDefinition,
+    WorkflowRuleSetDefinition,
+)
 from agent_service import (
     BaseAgentService,
     AgentServiceConfig,
@@ -378,11 +384,11 @@ class TestIntakeAgentService:
         )
         service = IntakeAgentService(config)
 
-        class MissingTicketApiClient:
-            def fetch_ticket(self, ticket_identifier):
+        class MissingTicketAdapter:
+            def fetch_and_normalize(self, ticket_identifier):
                 raise ServiceNowTicketNotFoundError(f"Ticket {ticket_identifier} missing")
 
-        service.intake_orchestrator.api_client = MissingTicketApiClient()
+        service.servicenow_adapter = MissingTicketAdapter()
         response = await service.process_request({"ticket_id": "INC404", "fetch_raw_data": True})
 
         assert response["success"] is False
@@ -398,11 +404,11 @@ class TestIntakeAgentService:
         )
         service = IntakeAgentService(config)
 
-        class FailingApiClient:
-            def fetch_ticket(self, ticket_identifier):
+        class FailingAdapter:
+            def fetch_and_normalize(self, ticket_identifier):
                 raise ServiceNowApiError(f"Service unavailable for {ticket_identifier}")
 
-        service.intake_orchestrator.api_client = FailingApiClient()
+        service.servicenow_adapter = FailingAdapter()
         response = await service.process_request({"ticket_id": "INC500", "fetch_raw_data": True})
 
         assert response["success"] is False
@@ -455,6 +461,49 @@ class TestValidatorAgentService:
         assert response["success"] is True
         assert response["validation_result"]["is_ready"] is False
         assert len(response["validation_result"]["missing_criteria"]) > 0
+
+    async def test_validate_ticket_uses_admin_console_rule_set_configuration(self):
+        """GIVEN admin-console rules WHEN configured THEN validator uses them."""
+        workflow_rule_set = replace(
+            WorkflowRuleSetDefinition.from_default_poc_behavior(),
+            validation_min_llm_words=5,
+            validation_business_value_keywords=("business outcome",),
+            validation_user_persona_keywords=("role owner",),
+            validation_acceptance_keywords=("accept this",),
+            validation_acceptance_structure_tokens=("a)",),
+            validation_constraint_rules=(
+                ValidationConstraintRuleDefinition(
+                    rule_name="Custom Integration Constraint",
+                    relevance_keywords=("integration",),
+                    satisfaction_keywords=("must coordinate",),
+                    missing_reason="Integration constraints are missing.",
+                ),
+            ),
+        )
+
+        config = AgentServiceConfig(
+            service_name="Validator Agent",
+            agent_type=AgentType.VALIDATOR,
+            version="1.0.0",
+            environment="development",
+        )
+
+        service = ValidatorAgentService(config, workflow_rule_set=workflow_rule_set)
+        response = await service.process_request(
+            {
+                "raw_title": "Integration rollout",
+                "raw_description": (
+                    "Business outcome: reduce manual effort. "
+                    "As a role owner, I need this workflow. "
+                    "Accept this: a) keep the rollout simple. "
+                    "Integration must coordinate with existing systems."
+                ),
+            }
+        )
+
+        assert response["success"] is True
+        assert response["validation_result"]["is_ready"] is True
+        assert response["validation_result"]["missing_criteria"] == []
 
 
 @pytest.mark.asyncio
@@ -541,6 +590,50 @@ class TestGapAgentService:
         assert len(generated_questions) == 2
         assert all("business value" not in question.lower() for question in generated_questions)
 
+    async def test_generate_gap_questions_uses_admin_console_rule_set_configuration(self):
+        """GIVEN admin-console gap rules WHEN configured THEN generator uses them."""
+        workflow_rule_set = replace(
+            WorkflowRuleSetDefinition.from_default_poc_behavior(),
+            gap_max_questions=1,
+            gap_fallback_question="What custom follow-up should the Product Owner provide?",
+            gap_question_templates=(
+                GapQuestionTemplateDefinition(
+                    criterion_name="Business Value",
+                    question_text="What business outcome should this custom workflow achieve?",
+                    existing_info_keywords=("business outcome",),
+                ),
+                GapQuestionTemplateDefinition(
+                    criterion_name="Acceptance Criteria",
+                    question_text="What acceptance signals prove the custom workflow is ready?",
+                    existing_info_keywords=("acceptance signals",),
+                ),
+            ),
+        )
+
+        config = AgentServiceConfig(
+            service_name="Gap Agent",
+            agent_type=AgentType.GAP,
+            version="1.0.0",
+            environment="development",
+        )
+
+        service = GapAgentService(config, workflow_rule_set=workflow_rule_set)
+        response = await service.process_request(
+            {
+                "ticket_title": "Custom workflow rollout",
+                "ticket_description": "Need an implementation plan for the workflow change.",
+                "missing_criteria": ["Business Value", "Acceptance Criteria"],
+            }
+        )
+
+        assert response["success"] is True
+        assert response["gap_analysis"]["questions_json_array"] == [
+            "What business outcome should this custom workflow achieve?"
+        ]
+        assert response["gap_analysis"]["questions"][0]["question_text"] == (
+            "What business outcome should this custom workflow achieve?"
+        )
+
 
 @pytest.mark.asyncio
 class TestJiraAgentService:
@@ -622,7 +715,7 @@ class TestJiraAgentService:
         )
         service = JiraAgentService(config)
 
-        class StubJiraIssueCreator:
+        class StubJiraAdapter:
             def create_issue_from_workflow(self, jira_content, normalized_ticket, project_key):
                 del jira_content, normalized_ticket
                 return {
@@ -632,7 +725,7 @@ class TestJiraAgentService:
                     "raw_response": {"id": "10342"},
                 }
 
-        service.jira_issue_creator = StubJiraIssueCreator()
+        service.jira_adapter = StubJiraAdapter()
 
         request_data = {
             "normalized_data": {
@@ -682,6 +775,24 @@ class TestAgentServiceFactory:
         )
 
         assert isinstance(service, ValidatorAgentService)
+
+    def test_create_validator_service_uses_workflow_rule_set_when_provided(self):
+        """GIVEN admin-console rules WHEN factory creates validator THEN it wires the rules through."""
+        workflow_rule_set = replace(
+            WorkflowRuleSetDefinition.from_default_poc_behavior(),
+            validation_business_value_keywords=("business outcome",),
+        )
+
+        service = create_agent_service(
+            AgentType.VALIDATOR,
+            environment="development",
+            workflow_rule_set=workflow_rule_set,
+        )
+
+        assert isinstance(service, ValidatorAgentService)
+        assert service.validator_orchestrator.rule_validator.business_value_keywords == (
+            "business outcome",
+        )
 
     def test_create_gap_service(self):
         """GIVEN gap agent type WHEN created THEN returns correct service."""

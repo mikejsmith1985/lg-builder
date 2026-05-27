@@ -6,7 +6,9 @@ These tests verify question targeting, max-question limits, deduplication, and J
 
 import json
 from pathlib import Path
+from dataclasses import replace
 
+from admin_console_models import GapQuestionTemplateDefinition, WorkflowRuleSetDefinition
 from gap_logic import RequirementsGapQuestionGenerator
 
 
@@ -99,3 +101,37 @@ def test_question_generator_handles_realistic_incomplete_ticket_samples():
 
         assert len(clarification_questions) >= 1
         assert len(clarification_questions) <= 4
+
+
+def test_question_generator_loads_workflow_rule_set_configuration():
+    """GIVEN admin-console gap rules WHEN loaded THEN generator uses configured templates."""
+    workflow_rule_set = replace(
+        WorkflowRuleSetDefinition.from_default_poc_behavior(),
+        gap_max_questions=1,
+        gap_fallback_question="What custom follow-up should the Product Owner provide?",
+        gap_question_templates=(
+            GapQuestionTemplateDefinition(
+                criterion_name="Business Value",
+                question_text="What business outcome should this custom workflow achieve?",
+                existing_info_keywords=("business outcome",),
+            ),
+            GapQuestionTemplateDefinition(
+                criterion_name="Acceptance Criteria",
+                question_text="What acceptance signals prove the custom workflow is ready?",
+                existing_info_keywords=("acceptance signals",),
+            ),
+        ),
+    )
+
+    question_generator = RequirementsGapQuestionGenerator(workflow_rule_set=workflow_rule_set)
+    clarification_questions = question_generator.generate_questions(
+        ticket_title="Custom workflow rollout",
+        ticket_description="Need an implementation plan for the workflow change.",
+        missing_criteria=["Business Value", "Acceptance Criteria"],
+    )
+
+    assert question_generator.max_clarification_questions == 1
+    assert question_generator.fallback_question == (
+        "What custom follow-up should the Product Owner provide?"
+    )
+    assert clarification_questions == ["What business outcome should this custom workflow achieve?"]

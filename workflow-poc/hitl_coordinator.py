@@ -8,8 +8,18 @@ decisions where AI judgment alone is insufficient.
 import json
 import os
 from datetime import datetime
-from typing import Dict, Any, Optional, List
+import logging
+from typing import Any, Dict, List, Optional, Protocol
 from dataclasses import dataclass, field
+
+logger = logging.getLogger(__name__)
+
+
+class HITLNotificationAdapter(Protocol):
+    """Adapter contract for emitting notifications when a workflow pauses."""
+
+    def notify_checkpoint_created(self, checkpoint: "WorkflowCheckpoint") -> None:
+        """Publish a checkpoint notification without blocking workflow progress."""
 
 
 @dataclass
@@ -47,7 +57,11 @@ class HITLCoordinator:
     4. Resumes with human-approved modifications
     """
 
-    def __init__(self, checkpoint_directory: str = ".hitl_checkpoints"):
+    def __init__(
+        self,
+        checkpoint_directory: str = ".hitl_checkpoints",
+        notification_adapter: HITLNotificationAdapter | None = None,
+    ):
         """
         Initialize HITL coordinator with checkpoint storage.
         
@@ -57,6 +71,7 @@ class HITLCoordinator:
         self.checkpoint_directory = checkpoint_directory
         self.current_checkpoint: Optional[WorkflowCheckpoint] = None
         self.pending_human_input: Dict[str, HITLRequest] = {}
+        self.notification_adapter = notification_adapter
         
         # Create checkpoint directory if it doesn't exist
         os.makedirs(checkpoint_directory, exist_ok=True)
@@ -95,6 +110,7 @@ class HITLCoordinator:
         
         self.current_checkpoint = checkpoint
         self._save_checkpoint_to_disk(checkpoint)
+        self._notify_checkpoint_created(checkpoint)
         
         print(f"\n✓ Checkpoint created: {checkpoint_id}")
         return checkpoint
@@ -230,6 +246,20 @@ class HITLCoordinator:
         
         with open(filepath, 'w') as f:
             json.dump(checkpoint_data, f, indent=2)
+
+    def _notify_checkpoint_created(self, checkpoint: WorkflowCheckpoint) -> None:
+        """Emit a checkpoint notification without letting adapter failures interrupt the workflow."""
+        if self.notification_adapter is None or not checkpoint.requires_human_approval:
+            return
+
+        try:
+            self.notification_adapter.notify_checkpoint_created(checkpoint)
+        except Exception as notification_error:
+            logger.warning(
+                "HITL notification delivery failed for checkpoint %s: %s",
+                checkpoint.checkpoint_id,
+                notification_error,
+            )
 
     def _save_hitl_request_to_disk(self, hitl_request: HITLRequest) -> None:
         """Save human request to disk for audit trail"""

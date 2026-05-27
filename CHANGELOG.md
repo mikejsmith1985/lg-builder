@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - `workflow-poc` now treats integration mode as an explicit runtime boundary: Docker can run with `INTEGRATION_MODE=mcp`, the workflow calls repo-owned local Jira and ServiceNow MCP servers through the Python MCP SDK, and direct REST clients still fail fast if they are invoked directly during MCP-mode runs.
+- `workflow-poc` validator and gap services can now load rule thresholds and question templates from admin-console workflow definitions, and HITL checkpoints can emit optional notifications through a pluggable adapter.
 
 ### Added
 - `workflow-poc` now includes a Python admin console control plane with a SQLite-backed configuration store, workflow configuration models, notification adapters, Discord webhook support, and a CLI runner for seeding, listing, editing, and recording stop/response events.

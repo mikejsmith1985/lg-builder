@@ -10,8 +10,14 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Iterable, Sequence
 
+from admin_console_models import GapQuestionTemplateDefinition, WorkflowRuleSetDefinition
+
 
 MAX_CLARIFICATION_QUESTIONS = 4
+DEFAULT_GAP_FALLBACK_QUESTION = (
+    "What additional business context, edge cases, permissions, or workflow details are needed "
+    "to make this request implementation-ready?"
+)
 
 
 @dataclass(frozen=True)
@@ -61,6 +67,16 @@ QUESTION_TEMPLATE_BY_CRITERION: dict[str, GapQuestionTemplate] = {
 }
 
 
+def _convert_workflow_gap_template(
+    workflow_gap_template: GapQuestionTemplateDefinition,
+) -> GapQuestionTemplate:
+    return GapQuestionTemplate(
+        criterion_name=workflow_gap_template.criterion_name,
+        question_text=workflow_gap_template.question_text,
+        existing_info_keywords=workflow_gap_template.existing_info_keywords,
+    )
+
+
 def _contains_any_keyword(text_to_search: str, keyword_candidates: Iterable[str]) -> bool:
     return any(keyword_candidate in text_to_search for keyword_candidate in keyword_candidates)
 
@@ -71,10 +87,22 @@ class RequirementsGapQuestionGenerator:
     def __init__(
         self,
         question_template_by_criterion: dict[str, GapQuestionTemplate] | None = None,
+        workflow_rule_set: WorkflowRuleSetDefinition | None = None,
     ):
+        if workflow_rule_set is not None:
+            self.question_template_by_criterion = {
+                template_definition.criterion_name: _convert_workflow_gap_template(template_definition)
+                for template_definition in workflow_rule_set.gap_question_templates
+            }
+            self.max_clarification_questions = workflow_rule_set.gap_max_questions
+            self.fallback_question = workflow_rule_set.gap_fallback_question
+            return
+
         self.question_template_by_criterion = (
             question_template_by_criterion or QUESTION_TEMPLATE_BY_CRITERION
         )
+        self.max_clarification_questions = MAX_CLARIFICATION_QUESTIONS
+        self.fallback_question = DEFAULT_GAP_FALLBACK_QUESTION
 
     def generate_questions(
         self,
@@ -98,17 +126,13 @@ class RequirementsGapQuestionGenerator:
                 continue
 
             clarification_questions.append(question_template.question_text)
-            if len(clarification_questions) >= MAX_CLARIFICATION_QUESTIONS:
+            if len(clarification_questions) >= self.max_clarification_questions:
                 break
 
         if clarification_questions:
             return clarification_questions
 
         if missing_criteria:
-            fallback_question_text = (
-                "What additional business context, edge cases, permissions, or workflow details are needed "
-                "to make this request implementation-ready?"
-            )
-            return [fallback_question_text]
+            return [self.fallback_question]
 
         return []
