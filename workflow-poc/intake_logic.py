@@ -14,17 +14,23 @@ import re
 from typing import Any, Optional
 from urllib import error, parse, request
 
+from integration_adapters import create_service_now_record_client, ensure_rest_mode_for_direct_client
+
 
 DEFAULT_SERVICENOW_TABLE = "incident"
+DEFAULT_SERVICENOW_REQUEST_TIMEOUT_SECONDS = 20
 SERVICENOW_INSTANCE_URL_CANDIDATES = (
+    "SNOW_DEV_ADMIN_URL",
     "SERVICE_NOW_INSTANCE_URL",
     "SERVICENOW_DEV_URL",
 )
 SERVICENOW_USERNAME_CANDIDATES = (
+    "SNOW_DEV_ADMIN_USERNAME",
     "SERVICE_NOW_USERNAME",
     "SERVICENOW_DEV_USERNAME",
 )
 SERVICENOW_PASSWORD_CANDIDATES = (
+    "SNOW_DEV_ADMIN_PASSWORD",
     "SERVICE_NOW_PASSWORD",
     "SERVICENOW_DEV_PASSWORD",
 )
@@ -70,6 +76,7 @@ class ServiceNowApiClient:
         password: Optional[str] = None,
         table_name: str = DEFAULT_SERVICENOW_TABLE,
     ):
+        ensure_rest_mode_for_direct_client("ServiceNowApiClient")
         configured_instance_url = instance_url or _get_first_non_empty_environment_value(
             SERVICENOW_INSTANCE_URL_CANDIDATES
         )
@@ -101,7 +108,7 @@ class ServiceNowApiClient:
         http_request = request.Request(endpoint_url, headers=request_headers, method="GET")
 
         try:
-            with request.urlopen(http_request, timeout=20) as response:
+            with request.urlopen(http_request, timeout=DEFAULT_SERVICENOW_REQUEST_TIMEOUT_SECONDS) as response:
                 response_payload = response.read().decode("utf-8")
         except error.HTTPError as http_error:
             if http_error.code == 404:
@@ -128,7 +135,7 @@ class ServiceNowApiClient:
         http_request = request.Request(endpoint_url, headers=request_headers, method="GET")
 
         try:
-            with request.urlopen(http_request, timeout=20) as response:
+            with request.urlopen(http_request, timeout=DEFAULT_SERVICENOW_REQUEST_TIMEOUT_SECONDS) as response:
                 response_payload = response.read().decode("utf-8")
         except error.HTTPError as http_error:
             raise ServiceNowApiError(
@@ -141,6 +148,31 @@ class ServiceNowApiClient:
 
         parsed_response = json.loads(response_payload)
         return parsed_response.get("result", [])
+
+    def patch_ticket_record(self, ticket_record_identifier: str, field_updates: dict[str, Any]) -> dict[str, Any]:
+        """Patch one ServiceNow ticket record so workflow state can be written back after DOR passes."""
+        encoded_ticket_identifier = parse.quote(ticket_record_identifier, safe="")
+        endpoint_url = f"{self.instance_base_url}/api/now/table/{self.table_name}/{encoded_ticket_identifier}"
+        request_headers = self._build_headers()
+        request_body = json.dumps(field_updates).encode("utf-8")
+        http_request = request.Request(endpoint_url, headers=request_headers, data=request_body, method="PATCH")
+
+        try:
+            with request.urlopen(http_request, timeout=DEFAULT_SERVICENOW_REQUEST_TIMEOUT_SECONDS) as response:
+                response_payload = response.read().decode("utf-8")
+        except error.HTTPError as http_error:
+            raise ServiceNowApiError(
+                f"ServiceNow ticket update failed with status {http_error.code}."
+            ) from http_error
+        except error.URLError as url_error:
+            raise ServiceNowApiError(f"ServiceNow ticket update connection failed: {url_error.reason}") from url_error
+
+        parsed_response = json.loads(response_payload)
+        return parsed_response.get("result", {})
+
+    def add_comment(self, ticket_record_identifier: str, comment_text: str) -> None:
+        """Add a visible comment to a ServiceNow ticket so the requester sees the DOR decision."""
+        self.patch_ticket_record(ticket_record_identifier, {"comments": comment_text})
 
     def _build_headers(self) -> dict[str, str]:
         credentials_bytes = f"{self.username}:{self.password}".encode("utf-8")
@@ -232,6 +264,6 @@ class ServiceNowIntakeOrchestrator:
         self.normalizer = normalizer or TicketContentNormalizer()
 
     def fetch_and_normalize(self, ticket_identifier: str) -> dict[str, Any]:
-        active_api_client = self.api_client or ServiceNowApiClient()
+        active_api_client = self.api_client or create_service_now_record_client()
         raw_ticket_payload = active_api_client.fetch_ticket(ticket_identifier)
         return self.normalizer.normalize_ticket(raw_ticket_payload)

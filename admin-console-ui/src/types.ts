@@ -1,6 +1,8 @@
 // Shared domain types for the Workflow Admin Console
 // These mirror the FastAPI backend response schemas
 
+// ── Workflow types (used by WorkflowEditor and StopEventQueue) ─────────────
+
 export interface Workflow {
   id: string;
   name: string;
@@ -8,15 +10,6 @@ export interface Workflow {
   gapQuestions: string[];
   createdAt: string;
   updatedAt: string;
-}
-
-export interface Watcher {
-  id: string;
-  name: string;
-  sourceType: 'ServiceNow' | 'Jira';
-  config: Record<string, string>;
-  isActive: boolean;
-  lastSyncAt: string | null;
 }
 
 export interface StopEvent {
@@ -31,14 +24,6 @@ export interface StopEvent {
   responderEmail: string | null;
 }
 
-export interface NotificationRoute {
-  id: string;
-  name: string;
-  webhookUrl: string;
-  isValid: boolean;
-  lastNotificationAt: string | null;
-}
-
 export interface ApprovalPayload {
   action: 'approve' | 'reject';
   responderEmail: string;
@@ -51,13 +36,79 @@ export interface CreateWorkflowPayload {
   gapQuestions: string[];
 }
 
-export interface CreateWatcherPayload {
-  name: string;
-  sourceType: 'ServiceNow' | 'Jira';
-  config: Record<string, string>;
+// ── System integration configuration types ────────────────────────────────
+
+/** Connection and polling settings for the ServiceNow ticket source */
+export interface ServiceNowConfig {
+  instanceUrl: string;
+  username: string;
+  /** Stored as "***" when retrieved from server — submit new value to change */
+  password: string;
+  tableName: string;
+  pollQueryFilter: string;
+  pollTicketLimit: number;
+  requestTimeoutSeconds: number;
+  fieldTitle: string;
+  fieldDescription: string;
+  fieldRequesterRole: string;
+  writebackReadyComment: string;
+  writebackReadyState: string;
+  webhookSecret: string;
 }
 
-export interface CreateRoutePayload {
-  name: string;
+/** Connection settings for the Jira issue tracker integration */
+export interface JiraConfig {
+  baseUrl: string;
+  username: string;
+  /** Stored as "***" when retrieved from server — submit new value to change */
+  apiToken: string;
+  projectKey: string;
+  defaultIssueType: string;
+  defaultPriority: string;
+  apiVersion: string;
+  autoLabels: string[];
+}
+
+/** Settings that control how the workflow runner polls and processes tickets */
+export interface RunnerConfig {
+  pollIntervalSeconds: number;
+  humanWaitTimeoutSeconds: number;
+  maxAutoResumeAttempts: number;
+  checkpointDirectory: string;
+  environmentLabel: string;
+}
+
+/** Keyword lists and thresholds used by the AI validation engine */
+export interface ValidationConfig {
+  businessValueKeywords: string[];
+  userPersonaKeywords: string[];
+  acceptanceCriteriaKeywords: string[];
+  minWordsForLlm: number;
+  maxGapQuestions: number;
+}
+
+/** Platform values supported for webhook notification channels */
+export type NotificationPlatform = 'discord' | 'teams' | 'slack' | 'webex';
+
+/** A notification channel that receives webhook messages for workflow events */
+export interface NotificationChannel {
+  channelName: string;
+  platform: NotificationPlatform;
   webhookUrl: string;
+  isEnabled: boolean;
+  notifyOnStop: boolean;
+  notifyOnComplete: boolean;
+  notifyOnError: boolean;
+}
+
+/** Full admin console configuration returned by GET /api/config */
+export interface AdminConsoleConfig {
+  configId: string;
+  configName: string;
+  isActive: boolean;
+  servicenow?: ServiceNowConfig;
+  jira?: JiraConfig;
+  runner: RunnerConfig;
+  validation: ValidationConfig;
+  notificationChannels: NotificationChannel[];
 }

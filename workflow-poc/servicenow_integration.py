@@ -16,6 +16,7 @@ import os
 from typing import Any, Optional
 
 from agent_service import SecurityBoundary
+from integration_adapters import create_service_now_record_client
 from intake_logic import ServiceNowApiClient, TicketContentNormalizer
 from schemas import NormalizedTicketData, TicketState, WorkflowStatus
 
@@ -25,6 +26,8 @@ SERVICENOW_WEBHOOK_SECRET_ENV_CANDIDATES = (
     "SERVICENOW_WEBHOOK_SECRET",
     "SERVICE_NOW_WEBHOOK_SECRET",
 )
+SERVICE_NOW_READY_STATE_ENVIRONMENT_NAME = "SERVICE_NOW_READY_STATE"
+DEFAULT_SERVICE_NOW_READY_STATE = "2"
 
 
 def _resolve_webhook_secret(candidate_secret: Optional[str]) -> Optional[str]:
@@ -47,7 +50,7 @@ class ServiceNowInboundIntegration:
         security_boundary: Optional[SecurityBoundary] = None,
         webhook_secret: Optional[str] = None,
     ):
-        self.api_client = api_client or ServiceNowApiClient()
+        self.api_client = api_client or create_service_now_record_client()
         self.normalizer = normalizer or TicketContentNormalizer()
         self.security_boundary = security_boundary or SecurityBoundary(max_request_size_bytes=1_000_000)
         self.webhook_secret = _resolve_webhook_secret(webhook_secret)
@@ -145,3 +148,37 @@ class ServiceNowInboundIntegration:
             }
         )
         return ticket_state
+
+
+class ServiceNowOutboundIntegration:
+    """Write workflow decisions back to ServiceNow so ready tickets visibly move toward development."""
+
+    def __init__(
+        self,
+        api_client: Optional[ServiceNowApiClient] = None,
+        ready_state_value: Optional[str] = None,
+    ):
+        self.api_client = api_client or create_service_now_record_client()
+        self.ready_state_value = ready_state_value or os.getenv(
+            SERVICE_NOW_READY_STATE_ENVIRONMENT_NAME,
+            DEFAULT_SERVICE_NOW_READY_STATE,
+        )
+
+    def mark_ticket_ready_for_development(
+        self,
+        ticket_record_identifier: str,
+        jira_issue_id: str,
+        jira_issue_url: str | None,
+    ) -> None:
+        """Update the ServiceNow ticket atomically so comment and state never drift apart."""
+        comment_lines = ["DOR Met, proceed to dev", f"Jira Issue: {jira_issue_id}"]
+        if jira_issue_url:
+            comment_lines.append(f"Jira URL: {jira_issue_url}")
+
+        self.api_client.patch_ticket_record(
+            ticket_record_identifier,
+            {
+                "comments": "\n".join(comment_lines),
+                "state": self.ready_state_value,
+            },
+        )

@@ -1,12 +1,18 @@
 """
 Terminal UI for HITL approval using Rich library.
-Provides interactive dashboard for reviewing and approving agent checkpoints.
+Provides an operator-facing dashboard for reviewing and approving checkpoints.
 """
+from __future__ import annotations
+
 from dataclasses import dataclass, field
 from datetime import datetime
-from rich.table import Table
-from rich.panel import Panel
+import time
+
 from rich.console import Console
+from rich.panel import Panel
+from rich.table import Table
+
+from hitl_ui_server import HITLApprovalRequest, HITLDecision, HITLUIServer
 
 
 # Poll interval for checking new approvals (seconds)
@@ -19,8 +25,8 @@ class HITLUIState:
     Manages all UI state for the HITL terminal interface.
     Tracks pending approvals, history, and current view selection.
     """
-    pending_approvals: list = field(default_factory=list)
-    approval_history: list = field(default_factory=list)
+    pending_approvals: list[HITLApprovalRequest] = field(default_factory=list)
+    approval_history: list[HITLApprovalRequest] = field(default_factory=list)
     selected_checkpoint_id: str | None = None
     is_showing_detail_view: bool = False
     last_refresh_time: datetime = field(default_factory=datetime.now)
@@ -33,7 +39,7 @@ class HITLTerminalUI:
     Renders dashboard, detail views, and handles user input.
     """
     
-    def __init__(self, server, poll_interval_seconds: float = DEFAULT_POLL_INTERVAL_SECONDS):
+    def __init__(self, server: HITLUIServer, poll_interval_seconds: float = DEFAULT_POLL_INTERVAL_SECONDS):
         """
         Initialize terminal UI with server connection.
         
@@ -82,9 +88,9 @@ class HITLTerminalUI:
             table.add_row(
                 approval_request.checkpoint_id,
                 approval_request.agent_role,
-                approval_request.task_description,
-                approval_request.status,
-                approval_request.timestamp.strftime("%H:%M:%S")
+                approval_request.task_name,
+                approval_request.current_status,
+                approval_request.created_at.strftime("%H:%M:%S")
             )
         
         return table
@@ -113,8 +119,8 @@ class HITLTerminalUI:
         # Build detail content showing agent, task, output, status
         detail_content = f"""
 Agent: {checkpoint_data.agent_role}
-Task: {checkpoint_data.task_description}
-Status: {checkpoint_data.status}
+Task: {checkpoint_data.task_name}
+Status: {checkpoint_data.current_status}
 
 Output:
 {checkpoint_data.task_output}
@@ -170,8 +176,8 @@ Output:
         for approval_request in recent_history:
             table.add_row(
                 approval_request.checkpoint_id,
-                approval_request.status.upper(),
-                approval_request.timestamp.strftime("%H:%M:%S")
+                approval_request.current_status.upper(),
+                approval_request.created_at.strftime("%H:%M:%S")
             )
         
         return table
@@ -186,14 +192,17 @@ Output:
         self.state.is_showing_detail_view = False
         self.state.selected_checkpoint_id = None
     
-    def _submit_decision(self, decision: str, notes: str = ""):
-        """Submit approval decision to server if checkpoint is selected."""
-        if self.state.selected_checkpoint_id:
-            self.server.submit_approval(
-                self.state.selected_checkpoint_id,
-                decision,
-                notes
-            )
+    def _submit_decision(self, decision: HITLDecision, notes: str = ""):
+        """Submit an approval decision and return to the dashboard after success."""
+        if not self.state.selected_checkpoint_id:
+            return
+        was_submission_recorded = self.server.submit_approval(
+            self.state.selected_checkpoint_id,
+            decision,
+            notes,
+        )
+        if was_submission_recorded:
+            self._handle_back_command()
     
     def handle_input(self, user_input: str) -> bool:
         """
@@ -223,23 +232,34 @@ Output:
             return True
         
         if command == "a":
-            self._submit_decision("APPROVE", argument)
+            self._submit_decision(HITLDecision.APPROVE, argument)
             return True
         
         if command == "r":
-            self._submit_decision("REJECT", argument)
+            self._submit_decision(HITLDecision.REJECT, argument)
             return True
         
         if command == "m":
-            self._submit_decision("MODIFY", argument)
+            self._submit_decision(HITLDecision.MODIFY, argument)
             return True
         
         return True
+
+    def _create_prompt_text(self) -> str:
+        """Create the operator prompt shown between render cycles."""
+        if self.state.is_showing_detail_view:
+            return "Command ([a]pprove, [r]eject, [m]:notes modify, [b]ack, [q]uit): "
+        return "Command ([v]:checkpoint-id, [enter] refresh, [q]uit): "
     
     def run(self) -> str:
         """
-        Main event loop: refresh, render, handle input, repeat.
-        
+        Main event loop for interactive checkpoint review.
+
+        This loop is intentionally synchronous so operators can work in a plain
+        terminal without needing extra TUI libraries. Pressing Enter refreshes the
+        dashboard, and the poll interval adds a short pause between commands so the
+        screen is not redrawn too aggressively during active review sessions.
+
         Returns:
             Final approval count as string (for testing)
         """
@@ -255,10 +275,16 @@ Output:
                 self.console.print(self.render_approval_dialog(self.state.selected_checkpoint_id))
             else:
                 self.console.print(self.render_dashboard())
+                if self.state.approval_history:
+                    self.console.print(self.render_history_panel())
             
-            # In a real implementation, this would read keyboard input
-            # For now, return immediately for testing
-            is_running = False
+            try:
+                user_input = input(self._create_prompt_text()).strip()
+            except EOFError:
+                break
+
+            is_running = self.handle_input(user_input)
+            if is_running and self.poll_interval_seconds > 0:
+                time.sleep(self.poll_interval_seconds)
         
         return str(len(self.state.approval_history))
-

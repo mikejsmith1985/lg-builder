@@ -39,6 +39,9 @@ Edit `.env` with your credentials:
 FORGE_VAULT_URL=http://host.docker.internal:3005    # Local Forge Vault
 FORGE_VAULT_TOKEN=your-vault-token-here              # Your personal token
 POLL_INTERVAL=2                                       # Optional: checkpoint poll frequency
+RUNNER_MODE=tui                                       # demo | runner | full | tui
+INTEGRATION_MODE=mcp                                  # mcp | rest
+SERVICE_NOW_READY_STATE=2                             # Optional: ServiceNow "In Progress" state code after DOR passes
 ```
 
 **Important:** Never commit `.env` to git! It's already in `.gitignore`.
@@ -56,7 +59,8 @@ Before running, ensure the `SBRO` vault entry exists with these fields:
   "service_now_url": "https://dev12345.service-now.com",
   "jira_token": "your-jira-api-token",
   "jira_url": "https://yourcompany.atlassian.net",
-  "jira_project": "SBRO"
+  "jira_project": "SBRO",
+  "jira_username": "your-atlassian-email@company.com"
 }
 ```
 
@@ -76,6 +80,12 @@ From the repository root:
 docker-compose up
 ```
 
+Set `RUNNER_MODE=demo` for deterministic repo-contained proof, `RUNNER_MODE=runner` for live autonomous processing, `RUNNER_MODE=full` for the combined runner + HITL approval experience, or keep `RUNNER_MODE=tui` to run only the approval dashboard.
+
+Set `INTEGRATION_MODE=mcp` for the MCP-native workflow. In that mode the container uses the repo-owned local MCP servers baked into `workflow-poc`, so Jira and ServiceNow calls flow through MCP without any extra client registration step.
+
+When a live ServiceNow ticket passes DOR and Jira creation succeeds, the workflow appends `DOR Met, proceed to dev` to the incident and moves it into the configured working state. Override `SERVICE_NOW_READY_STATE` only if your ServiceNow instance uses a different numeric state code for active development work.
+
 You should see:
 
 ```
@@ -88,10 +98,10 @@ You should see:
 ✅ All required credentials present
 ✅ Sensitive data secured
 
-🎯 Launching HITL TUI (feature/poc-9-e2e-integration)
+🎯 Launching HITL POC (mode=tui)
 
    Checkpoints: /app/.hitl_checkpoints
-   Audit Trail: /app/.hitl_audit_trail
+   Audit Log: /app/.hitl_audit_trail/audit.jsonl
 
    Press Ctrl+C to stop gracefully
 ```
@@ -228,9 +238,10 @@ The bootstrap process (`entrypoint.sh`):
 2. Calls `fetch_from_vault.py` to fetch credentials from Vault API
 3. Writes credentials to `/tmp/.env.vault` (ephemeral, in-memory)
 4. Sources credentials as environment variables
-5. Verifies all required credentials present
-6. Removes Vault token from environment (no longer needed)
-7. Launches the HITL TUI with credentials ready
+5. Exports `INTEGRATION_MODE` so the workflow chooses MCP or REST explicitly
+6. Verifies all required credentials present
+7. Removes Vault token from environment (no longer needed)
+8. Launches the selected workflow mode with credentials ready
 
 **Credentials are never stored in the image layers** — they are fetched at runtime only.
 

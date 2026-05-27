@@ -28,6 +28,7 @@ on:
   push:
     branches:
       - main
+      - feature/poc-9-e2e-integration
     paths:
       - 'workflow-poc/Dockerfile'
       - 'workflow-poc/entrypoint.sh'
@@ -35,6 +36,7 @@ on:
       - 'workflow-poc/hitl_*.py'
       - 'workflow-poc/requirements.txt'
       - 'docker-compose.yml'
+  workflow_dispatch:
 
 jobs:
   build-and-push:

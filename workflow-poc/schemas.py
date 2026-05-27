@@ -293,6 +293,14 @@ class TicketState(BaseModel):
         default=None,
         description="ISO 8601 timestamp when Jira issue was created"
     )
+    servicenow_writeback_timestamp: Optional[str] = Field(
+        default=None,
+        description="ISO 8601 timestamp when the ServiceNow source ticket was updated after DOR passed"
+    )
+    servicenow_writeback_error: Optional[str] = Field(
+        default=None,
+        description="Write-back failure captured without rolling back Jira creation"
+    )
 
     # ── Workflow Tracking ──
     workflow_status: WorkflowStatus = Field(

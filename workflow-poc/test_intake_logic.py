@@ -9,8 +9,10 @@ from pathlib import Path
 
 import pytest
 
+from integration_adapters import IntegrationModeError
 from intake_logic import (
     ServiceNowApiError,
+    ServiceNowApiClient,
     ServiceNowIntakeOrchestrator,
     ServiceNowTicketNotFoundError,
     TicketContentNormalizer,
@@ -86,3 +88,15 @@ def test_intake_orchestrator_handles_api_failures():
 
     with pytest.raises(ServiceNowApiError):
         orchestrator.fetch_and_normalize(ticket_identifier="INC500")
+
+
+def test_servicenow_api_client_rejects_mcp_mode(monkeypatch):
+    """GIVEN INTEGRATION_MODE=mcp WHEN REST ServiceNow client is created THEN IntegrationModeError is raised."""
+    monkeypatch.setenv("INTEGRATION_MODE", "mcp")
+
+    with pytest.raises(IntegrationModeError, match="ServiceNowApiClient uses direct REST calls"):
+        ServiceNowApiClient(
+            instance_url="https://example.service-now.com",
+            username="service-now-user",
+            password="service-now-password",
+        )

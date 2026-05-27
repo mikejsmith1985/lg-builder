@@ -1,7 +1,7 @@
 // Tests for shared domain types — validates type shapes compile correctly.
 // These act as compile-time documentation and catch interface regressions.
 import { describe, it, expect } from 'vitest';
-import type { Workflow, Watcher, StopEvent, NotificationRoute } from './types';
+import type { Workflow, ServiceNowConfig, StopEvent, NotificationChannel } from './types';
 
 describe('Workflow type', () => {
   it('accepts a fully-populated workflow object', () => {
@@ -17,17 +17,24 @@ describe('Workflow type', () => {
   });
 });
 
-describe('Watcher type', () => {
-  it('accepts ServiceNow and Jira as valid source types', () => {
-    const serviceNowWatcher: Watcher = {
-      id: 'w-1',
-      name: 'SN Prod',
-      sourceType: 'ServiceNow',
-      config: {},
-      isActive: true,
-      lastSyncAt: null,
+describe('ServiceNowConfig type', () => {
+  it('accepts a fully-populated ServiceNow config object', () => {
+    const snConfig: ServiceNowConfig = {
+      instanceUrl: 'https://acme.service-now.com',
+      username: 'admin',
+      password: '***',
+      tableName: 'incident',
+      pollQueryFilter: 'active=true',
+      pollTicketLimit: 10,
+      requestTimeoutSeconds: 20,
+      fieldTitle: 'short_description',
+      fieldDescription: 'description',
+      fieldRequesterRole: 'u_requester_role',
+      writebackReadyComment: 'DOR Met',
+      writebackReadyState: '2',
+      webhookSecret: '',
     };
-    expect(serviceNowWatcher.sourceType).toBe('ServiceNow');
+    expect(snConfig.tableName).toBe('incident');
   });
 });
 
@@ -38,15 +45,17 @@ describe('StopEvent type', () => {
   });
 });
 
-describe('NotificationRoute type', () => {
-  it('accepts a route with null timestamps', () => {
-    const routeRecord: NotificationRoute = {
-      id: 'r-1',
-      name: 'Test',
+describe('NotificationChannel type', () => {
+  it('accepts a Discord channel with all event flags', () => {
+    const channel: NotificationChannel = {
+      channelName: 'Engineering Alerts',
+      platform: 'discord',
       webhookUrl: 'https://discord.com/api/webhooks/x/y',
-      isValid: false,
-      lastNotificationAt: null,
+      isEnabled: true,
+      notifyOnStop: true,
+      notifyOnComplete: false,
+      notifyOnError: true,
     };
-    expect(routeRecord.lastNotificationAt).toBeNull();
+    expect(channel.platform).toBe('discord');
   });
 });

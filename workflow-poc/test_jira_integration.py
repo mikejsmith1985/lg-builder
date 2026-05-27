@@ -9,6 +9,7 @@ from urllib import error
 
 import pytest
 
+from integration_adapters import IntegrationModeError
 from jira_integration import JiraApiClient, JiraApiError, JiraFieldMapper, JiraIssueCreator
 
 
@@ -79,6 +80,23 @@ def test_jira_issue_creator_returns_issue_identifier_and_url():
     assert stub_jira_api_client.created_issue_fields["project"]["key"] == "INT"
 
 
+def test_field_mapper_normalizes_unsupported_priority_to_medium():
+    """GIVEN a workflow priority Jira does not support WHEN fields are mapped THEN a safe Jira priority is used."""
+    field_mapper = JiraFieldMapper()
+
+    mapped_fields = field_mapper.map_fields(
+        jira_content={
+            "summary": "Shipment reliability hardening",
+            "markdown_body": "# Shipment reliability hardening",
+        },
+        normalized_ticket={"category": "logistics", "priority": "Planning"},
+        project_key="SBRO",
+        issue_type_name="Story",
+    )
+
+    assert mapped_fields["priority"]["name"] == "Medium"
+
+
 def test_jira_api_client_raises_error_when_jira_request_fails(monkeypatch):
     """GIVEN Jira network failure WHEN create_issue is called THEN JiraApiError is raised."""
     jira_api_client = JiraApiClient(
@@ -116,3 +134,15 @@ def test_jira_api_client_returns_issue_key_from_authenticated_api_call(monkeypat
 
     assert created_issue["id"] == "10012"
     assert created_issue["key"] == "INT-12"
+
+
+def test_jira_api_client_rejects_mcp_mode(monkeypatch):
+    """GIVEN INTEGRATION_MODE=mcp WHEN REST Jira client is created THEN IntegrationModeError is raised."""
+    monkeypatch.setenv("INTEGRATION_MODE", "mcp")
+
+    with pytest.raises(IntegrationModeError, match="JiraApiClient uses direct REST calls"):
+        JiraApiClient(
+            base_url="https://example.atlassian.net",
+            username="jira-user",
+            api_token="jira-token",
+        )

@@ -176,7 +176,18 @@ class HITLTUILauncher:
             print(f"   Audit log: {self.audit_log_file_path}")
             print()
             
-            self.server = HITLUIServer(checkpoint_directory=self.checkpoint_directory)
+            self.server = HITLUIServer(checkpoint_dir=self.checkpoint_directory)
+            original_submit_approval = self.server.submit_approval
+
+            def submit_approval_with_audit(checkpoint_id, decision, notes=""):
+                """Persist an approval and mirror it into the audit trail when successful."""
+                was_submission_recorded = original_submit_approval(checkpoint_id, decision, notes)
+                if was_submission_recorded:
+                    decision_name = decision.value if hasattr(decision, "value") else str(decision)
+                    self._log_approval_to_audit_trail(checkpoint_id, decision_name, notes)
+                return was_submission_recorded
+
+            self.server.submit_approval = submit_approval_with_audit
             
             # Initialize terminal UI component (Rich-based interactive display)
             self.terminal_ui = HITLTerminalUI(

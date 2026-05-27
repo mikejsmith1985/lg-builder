@@ -122,7 +122,8 @@ class TestVaultCredentialFetcher:
             "service_now_url": "https://dev.service-now.com",
             "jira_token": "jira-abc-123",
             "jira_url": "https://company.atlassian.net",
-            "jira_project": "PROJ"
+            "jira_project": "PROJ",
+            "jira_username": "jira-user@company.com",
         }
         
         result = fetcher.build_environment_file(vault_data)
@@ -133,7 +134,8 @@ class TestVaultCredentialFetcher:
             "SNOW_DEV_ADMIN_URL=https://dev.service-now.com",
             "JIRA_API_TOKEN=jira-abc-123",
             "JIRA_BASE_URL=https://company.atlassian.net",
-            "JIRA_PROJECT_KEY=PROJ"
+            "JIRA_PROJECT_KEY=PROJ",
+            "JIRA_USERNAME=jira-user@company.com",
         ]
         
         assert result == "\n".join(expected_lines)

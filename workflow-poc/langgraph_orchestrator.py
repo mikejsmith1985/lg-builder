@@ -11,9 +11,13 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 import json
 import os
-from typing import Any, Optional, Protocol
+import sqlite3
+from contextlib import closing
+from typing import Any, Optional, Protocol, TypedDict
 from uuid import uuid4
 
+from intake_logic import ServiceNowApiError
+from langgraph.graph import END, StateGraph
 from hitl_coordinator import HITLCoordinator
 from observability import WorkflowObservabilityTracer
 from schemas import (
@@ -47,6 +51,19 @@ class WorkflowExecutionResult:
     ticket_state: TicketState
 
 
+class OrchestrationGraphState(TypedDict, total=False):
+    """State payload exchanged between nodes in the compiled LangGraph workflow."""
+
+    run_id: str
+    ticket_state: TicketState
+    route_name: str
+    is_interrupted: bool
+    interruption_checkpoint_id: Optional[str]
+    intake_fetch_raw_data: bool
+    intake_raw_ticket_payload: Optional[dict[str, Any]]
+    should_skip_intake: bool
+
+
 class FileStateCheckpointer:
     """File-backed external checkpointer for workflow state persistence."""
 
@@ -67,6 +84,56 @@ class FileStateCheckpointer:
             return json.load(state_file)
 
 
+class SQLiteStateCheckpointer:
+    """SQLite-backed external checkpointer for restart-safe workflow state persistence."""
+
+    def __init__(self, database_path: str = os.path.join(".workflow_state", "workflow_state.sqlite3")):
+        self.database_path = database_path
+        database_directory = os.path.dirname(self.database_path)
+        if database_directory:
+            os.makedirs(database_directory, exist_ok=True)
+        self._initialize_database()
+
+    def _initialize_database(self) -> None:
+        with closing(sqlite3.connect(self.database_path)) as database_connection:
+            database_connection.execute(
+                """
+                CREATE TABLE IF NOT EXISTS workflow_state (
+                    run_id TEXT PRIMARY KEY,
+                    state_payload TEXT NOT NULL,
+                    updated_timestamp TEXT NOT NULL
+                )
+                """
+            )
+            database_connection.commit()
+
+    def save_state(self, run_id: str, state_payload: dict[str, Any]) -> None:
+        serialized_state_payload = json.dumps(state_payload)
+        updated_timestamp = datetime.now(timezone.utc).isoformat()
+        with closing(sqlite3.connect(self.database_path)) as database_connection:
+            database_connection.execute(
+                """
+                INSERT INTO workflow_state (run_id, state_payload, updated_timestamp)
+                VALUES (?, ?, ?)
+                ON CONFLICT(run_id) DO UPDATE SET
+                    state_payload = excluded.state_payload,
+                    updated_timestamp = excluded.updated_timestamp
+                """,
+                (run_id, serialized_state_payload, updated_timestamp),
+            )
+            database_connection.commit()
+
+    def load_state(self, run_id: str) -> Optional[dict[str, Any]]:
+        with closing(sqlite3.connect(self.database_path)) as database_connection:
+            selected_row = database_connection.execute(
+                "SELECT state_payload FROM workflow_state WHERE run_id = ?",
+                (run_id,),
+            ).fetchone()
+        if selected_row is None:
+            return None
+        return json.loads(selected_row[0])
+
+
 class LangGraphWorkflowOrchestrator:
     """State-driven orchestrator with ready/not-ready routing and HITL resume support."""
 
@@ -78,6 +145,7 @@ class LangGraphWorkflowOrchestrator:
         jira_service: Any,
         state_checkpointer: ExternalStateCheckpointer,
         hitl_coordinator: Optional[HITLCoordinator] = None,
+        servicenow_outbound: Optional[Any] = None,
         observability_tracer: Optional[WorkflowObservabilityTracer] = None,
     ):
         self.intake_service = intake_service
@@ -86,28 +154,54 @@ class LangGraphWorkflowOrchestrator:
         self.jira_service = jira_service
         self.state_checkpointer = state_checkpointer
         self.hitl_coordinator = hitl_coordinator
+        self.servicenow_outbound = servicenow_outbound
         self.observability_tracer = observability_tracer or WorkflowObservabilityTracer.from_environment()
+        self.compiled_workflow_graph = self._create_compiled_workflow_graph()
 
-    async def run_workflow(self, ticket_identifier: str) -> WorkflowExecutionResult:
+    async def run_workflow(
+        self,
+        ticket_identifier: str,
+        intake_fetch_raw_data: bool = False,
+        intake_raw_ticket_payload: Optional[dict[str, Any]] = None,
+    ) -> WorkflowExecutionResult:
         run_id = self._create_run_id()
         ticket_state = self._create_initial_state(ticket_identifier=ticket_identifier)
         self._emit_trace_event(run_id, "WORKFLOW_STARTED", "ORCHESTRATION", {"ticket_id": ticket_identifier})
         try:
-            await self._run_intake_phase(ticket_state)
-            await self._run_validation_phase(ticket_state)
-            if ticket_state.is_ready:
-                await self._run_jira_phase(ticket_state)
-                await self._persist_state(run_id, ticket_state)
+            initial_graph_state: OrchestrationGraphState = {
+                "run_id": run_id,
+                "ticket_state": ticket_state,
+                "route_name": "error_path",
+                "is_interrupted": False,
+                "interruption_checkpoint_id": None,
+                "intake_fetch_raw_data": intake_fetch_raw_data,
+                "intake_raw_ticket_payload": intake_raw_ticket_payload,
+                "should_skip_intake": False,
+            }
+            final_graph_state = await self.compiled_workflow_graph.ainvoke(initial_graph_state)
+            finalized_ticket_state = final_graph_state["ticket_state"]
+            finalized_route_name = final_graph_state.get("route_name", "error_path")
+            was_interrupted = final_graph_state.get("is_interrupted", False)
+            final_checkpoint_id = final_graph_state.get("interruption_checkpoint_id")
+
+            if finalized_route_name == "ready_path":
+                await self._persist_state(run_id, finalized_ticket_state)
                 self._emit_trace_event(run_id, "WORKFLOW_COMPLETED", "ORCHESTRATION", {"route": "ready_path"})
-                return WorkflowExecutionResult(run_id, "ready_path", False, None, ticket_state)
-            checkpoint_id = await self._run_not_ready_phase(run_id, ticket_state)
-            self._emit_trace_event(
-                run_id,
-                "WORKFLOW_INTERRUPTED",
-                "ORCHESTRATION",
-                {"route": "not_ready_path", "checkpoint_id": checkpoint_id},
+            else:
+                self._emit_trace_event(
+                    run_id,
+                    "WORKFLOW_INTERRUPTED",
+                    "ORCHESTRATION",
+                    {"route": "not_ready_path", "checkpoint_id": final_checkpoint_id},
+                )
+
+            return WorkflowExecutionResult(
+                run_id=run_id,
+                route_name=finalized_route_name,
+                is_interrupted=was_interrupted,
+                checkpoint_id=final_checkpoint_id,
+                ticket_state=finalized_ticket_state,
             )
-            return WorkflowExecutionResult(run_id, "not_ready_path", True, checkpoint_id, ticket_state)
         except Exception as workflow_error:
             self._set_error_state(ticket_state, error_phase="ORCHESTRATION", error_message=str(workflow_error))
             await self._persist_state(run_id, ticket_state)
@@ -134,26 +228,67 @@ class LangGraphWorkflowOrchestrator:
 
         ticket_state.po_responses = product_owner_response_text
         self._emit_trace_event(run_id, "WORKFLOW_RESUMED", "HITL", {"has_po_response": bool(product_owner_response_text)})
-        await self._run_validation_phase(ticket_state)
-        if ticket_state.is_ready:
-            await self._run_jira_phase(ticket_state)
+        try:
+            resume_graph_state: OrchestrationGraphState = {
+                "run_id": run_id,
+                "ticket_state": ticket_state,
+                "route_name": "error_path",
+                "is_interrupted": False,
+                "interruption_checkpoint_id": None,
+                "intake_fetch_raw_data": False,
+                "intake_raw_ticket_payload": None,
+                "should_skip_intake": True,
+            }
+            final_graph_state = await self.compiled_workflow_graph.ainvoke(resume_graph_state)
+            finalized_ticket_state = final_graph_state["ticket_state"]
+            finalized_route_name = final_graph_state.get("route_name", "error_path")
+            was_interrupted = final_graph_state.get("is_interrupted", False)
+            final_checkpoint_id = final_graph_state.get("interruption_checkpoint_id")
+
+            if finalized_route_name == "ready_path":
+                await self._persist_state(run_id, finalized_ticket_state)
+                self._emit_trace_event(run_id, "WORKFLOW_COMPLETED", "ORCHESTRATION", {"route": "ready_path"})
+            else:
+                self._emit_trace_event(
+                    run_id,
+                    "WORKFLOW_INTERRUPTED",
+                    "ORCHESTRATION",
+                    {"route": "not_ready_path", "checkpoint_id": final_checkpoint_id},
+                )
+
+            return WorkflowExecutionResult(
+                run_id=run_id,
+                route_name=finalized_route_name,
+                is_interrupted=was_interrupted,
+                checkpoint_id=final_checkpoint_id,
+                ticket_state=finalized_ticket_state,
+            )
+        except Exception as workflow_error:
+            self._set_error_state(ticket_state, error_phase="ORCHESTRATION", error_message=str(workflow_error))
             await self._persist_state(run_id, ticket_state)
-            self._emit_trace_event(run_id, "WORKFLOW_COMPLETED", "ORCHESTRATION", {"route": "ready_path"})
-            return WorkflowExecutionResult(run_id, "ready_path", False, None, ticket_state)
+            self._emit_trace_event(
+                run_id,
+                "WORKFLOW_FAILED",
+                "ORCHESTRATION",
+                {"error_message": str(workflow_error)},
+            )
+            return WorkflowExecutionResult(run_id, "error_path", False, None, ticket_state)
 
-        checkpoint_id = await self._run_not_ready_phase(run_id, ticket_state)
-        self._emit_trace_event(
-            run_id,
-            "WORKFLOW_INTERRUPTED",
-            "ORCHESTRATION",
-            {"route": "not_ready_path", "checkpoint_id": checkpoint_id},
-        )
-        return WorkflowExecutionResult(run_id, "not_ready_path", True, checkpoint_id, ticket_state)
-
-    async def _run_intake_phase(self, ticket_state: TicketState) -> None:
+    async def _run_intake_phase(
+        self,
+        ticket_state: TicketState,
+        intake_fetch_raw_data: bool,
+        intake_raw_ticket_payload: Optional[dict[str, Any]],
+    ) -> None:
         ticket_state.workflow_status = WorkflowStatus.NORMALIZING
         intake_response = await self.intake_service.process_request(
-            {"ticket_id": ticket_state.ticket_id, "fetch_raw_data": False, "raw_ticket_payload": self._build_fallback_raw_ticket(ticket_state.ticket_id)}
+            {
+                "ticket_id": ticket_state.ticket_id,
+                "fetch_raw_data": intake_fetch_raw_data,
+                "raw_ticket_payload": intake_raw_ticket_payload
+                if intake_raw_ticket_payload is not None
+                else self._build_fallback_raw_ticket(ticket_state.ticket_id),
+            }
         )
         if not intake_response.get("success"):
             self._set_error_state(ticket_state, "INTAKE", intake_response.get("error_message", "Intake failed"))
@@ -172,6 +307,57 @@ class LangGraphWorkflowOrchestrator:
             "INTAKE",
             {"title": normalized_data.title},
         )
+
+    def _create_compiled_workflow_graph(self):
+        workflow_graph = StateGraph(OrchestrationGraphState)
+        workflow_graph.add_node("intake_node", self._run_graph_intake_node)
+        workflow_graph.add_node("validation_node", self._run_graph_validation_node)
+        workflow_graph.add_node("jira_node", self._run_graph_jira_node)
+        workflow_graph.add_node("gap_node", self._run_graph_gap_node)
+        workflow_graph.set_entry_point("intake_node")
+        workflow_graph.add_edge("intake_node", "validation_node")
+        workflow_graph.add_conditional_edges(
+            "validation_node",
+            self._determine_post_validation_route,
+            {"jira_node": "jira_node", "gap_node": "gap_node"},
+        )
+        workflow_graph.add_edge("jira_node", END)
+        workflow_graph.add_edge("gap_node", END)
+        return workflow_graph.compile()
+
+    async def _run_graph_intake_node(self, graph_state: OrchestrationGraphState) -> OrchestrationGraphState:
+        if graph_state.get("should_skip_intake"):
+            return graph_state
+
+        await self._run_intake_phase(
+            ticket_state=graph_state["ticket_state"],
+            intake_fetch_raw_data=graph_state.get("intake_fetch_raw_data", False),
+            intake_raw_ticket_payload=graph_state.get("intake_raw_ticket_payload"),
+        )
+        return graph_state
+
+    async def _run_graph_validation_node(self, graph_state: OrchestrationGraphState) -> OrchestrationGraphState:
+        await self._run_validation_phase(graph_state["ticket_state"])
+        return graph_state
+
+    async def _run_graph_jira_node(self, graph_state: OrchestrationGraphState) -> OrchestrationGraphState:
+        await self._run_jira_phase(graph_state["ticket_state"])
+        graph_state["route_name"] = "ready_path"
+        graph_state["is_interrupted"] = False
+        graph_state["interruption_checkpoint_id"] = None
+        return graph_state
+
+    async def _run_graph_gap_node(self, graph_state: OrchestrationGraphState) -> OrchestrationGraphState:
+        checkpoint_id = await self._run_not_ready_phase(graph_state["run_id"], graph_state["ticket_state"])
+        graph_state["route_name"] = "not_ready_path"
+        graph_state["is_interrupted"] = True
+        graph_state["interruption_checkpoint_id"] = checkpoint_id
+        return graph_state
+
+    def _determine_post_validation_route(self, graph_state: OrchestrationGraphState) -> str:
+        if graph_state["ticket_state"].is_ready:
+            return "jira_node"
+        return "gap_node"
 
     async def _run_validation_phase(self, ticket_state: TicketState) -> None:
         ticket_state.workflow_status = WorkflowStatus.VALIDATING
@@ -234,7 +420,7 @@ class LangGraphWorkflowOrchestrator:
         ticket_state.workflow_status = WorkflowStatus.CREATING_JIRA
         normalized_data_payload = self._normalized_data_to_dict(ticket_state) or {}
         additional_metadata = normalized_data_payload.get("additional_metadata", {})
-        jira_project_key = additional_metadata.get("jira_project_key")
+        jira_project_key = additional_metadata.get("jira_project_key") or os.getenv("JIRA_PROJECT_KEY")
         jira_response = await self.jira_service.process_request(
             {
                 "normalized_data": normalized_data_payload,
@@ -253,6 +439,8 @@ class LangGraphWorkflowOrchestrator:
         ticket_state.jira_issue_url = jira_response.get("jira_issue_url")
         ticket_state.jira_creation_timestamp = self._create_timestamp()
         ticket_state.workflow_status = WorkflowStatus.COMPLETED
+        if self._should_run_servicenow_writeback(ticket_state):
+            await self._run_servicenow_writeback_phase(ticket_state)
         self._append_audit_entry(
             ticket_state,
             "JIRA_COMPLETE",
@@ -268,6 +456,54 @@ class LangGraphWorkflowOrchestrator:
             "JIRA_CREATION",
             {"jira_issue_id": ticket_state.jira_issue_id, "has_issue_url": bool(ticket_state.jira_issue_url)},
         )
+
+    def _should_run_servicenow_writeback(self, ticket_state: TicketState) -> bool:
+        """Determine whether this completed workflow should update its ServiceNow source ticket."""
+        if self.servicenow_outbound is None or not ticket_state.jira_issue_id:
+            return False
+        if ticket_state.servicenow_writeback_timestamp:
+            return False
+        return self._extract_servicenow_source_ticket_id(ticket_state) is not None
+
+    def _extract_servicenow_source_ticket_id(self, ticket_state: TicketState) -> Optional[str]:
+        """Extract the ServiceNow sys_id only for tickets that truly originated in ServiceNow."""
+        normalized_ticket_data = ticket_state.normalized_data
+        if normalized_ticket_data is None:
+            return None
+        additional_metadata = normalized_ticket_data.additional_metadata
+        if additional_metadata.get("source") != "ServiceNow":
+            return None
+        source_ticket_identifier = additional_metadata.get("source_ticket_id")
+        if not isinstance(source_ticket_identifier, str) or not source_ticket_identifier.strip():
+            return None
+        return source_ticket_identifier.strip()
+
+    async def _run_servicenow_writeback_phase(self, ticket_state: TicketState) -> None:
+        """Update the ServiceNow source ticket without rolling back a successful Jira creation."""
+        source_ticket_identifier = self._extract_servicenow_source_ticket_id(ticket_state)
+        if source_ticket_identifier is None or self.servicenow_outbound is None or ticket_state.jira_issue_id is None:
+            return
+
+        try:
+            self.servicenow_outbound.mark_ticket_ready_for_development(
+                ticket_record_identifier=source_ticket_identifier,
+                jira_issue_id=ticket_state.jira_issue_id,
+                jira_issue_url=ticket_state.jira_issue_url,
+            )
+            ticket_state.servicenow_writeback_timestamp = self._create_timestamp()
+            ticket_state.servicenow_writeback_error = None
+            self._append_audit_entry(
+                ticket_state,
+                "SERVICENOW_WRITEBACK_COMPLETE",
+                "ServiceNow ticket updated with DOR-ready comment and working status.",
+            )
+        except ServiceNowApiError as service_now_error:
+            ticket_state.servicenow_writeback_error = str(service_now_error)
+            self._append_audit_entry(
+                ticket_state,
+                "SERVICENOW_WRITEBACK_FAILED",
+                str(service_now_error),
+            )
 
     async def _persist_state(self, run_id: str, ticket_state: TicketState) -> None:
         ticket_state.updated_timestamp = self._create_timestamp()

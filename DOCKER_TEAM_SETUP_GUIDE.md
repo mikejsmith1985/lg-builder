@@ -66,6 +66,8 @@ cat > .env <<EOF
 FORGE_VAULT_URL=http://host.docker.internal:3005
 FORGE_VAULT_TOKEN=$(cat ~/.vault-token)
 POLL_INTERVAL=2
+RUNNER_MODE=tui
+INTEGRATION_MODE=mcp
 EOF
 ```
 
@@ -76,6 +78,8 @@ cat > .env <<EOF
 FORGE_VAULT_URL=https://vault.company.com
 FORGE_VAULT_TOKEN=$(cat ~/.vault-token)
 POLL_INTERVAL=2
+RUNNER_MODE=tui
+INTEGRATION_MODE=mcp
 EOF
 ```
 
@@ -86,6 +90,8 @@ EOF
 FORGE_VAULT_URL=http://host.docker.internal:3005
 FORGE_VAULT_TOKEN=$(Get-Content ~/.vault-token)
 POLL_INTERVAL=2
+RUNNER_MODE=tui
+INTEGRATION_MODE=mcp
 "@ | Out-File -FilePath .env -Encoding utf8
 ```
 
@@ -114,9 +120,9 @@ docker-compose up
 ✅ All required credentials present
 ✅ Sensitive data secured
 
-🎯 Launching HITL TUI (feature/poc-9-e2e-integration)
+🎯 Launching HITL POC (mode=tui)
    Checkpoints: /app/.hitl_checkpoints
-   Audit Trail: /app/.hitl_audit_trail
+   Audit Log: /app/.hitl_audit_trail/audit.jsonl
    
    Press Ctrl+C to stop gracefully
 ```
@@ -152,6 +158,7 @@ CPT-43   GAP Analyzer   ⏳ Pending  12:38:15
 - `v` — View details of selected checkpoint
 - `a` — Approve the selected checkpoint
 - `r` — Reject the selected checkpoint
+- `m:<notes>` — Resume with Product Owner notes
 - `q` — Quit the TUI (gracefully)
 
 ---
@@ -169,6 +176,32 @@ POLL_INTERVAL=5  # Check every 5 seconds (default is 2)
 ```
 
 Higher values reduce CPU usage but increase response latency.
+
+### Runner Modes
+
+Choose how the container starts:
+
+```bash
+RUNNER_MODE=demo   # deterministic proof run, no live credentials required
+RUNNER_MODE=runner # live ServiceNow -> Jira processing
+RUNNER_MODE=full   # live runner plus HITL approval UI
+RUNNER_MODE=tui    # approval dashboard only
+```
+
+```bash
+INTEGRATION_MODE=mcp  # repo-owned local MCP servers for Jira and ServiceNow
+INTEGRATION_MODE=rest # direct HTTP clients
+```
+
+Optional live-workflow override:
+
+```bash
+SERVICE_NOW_READY_STATE=2   # Standard ServiceNow "In Progress" state after DOR passes
+```
+
+When a ServiceNow ticket passes DOR and Jira creation succeeds, the workflow adds the comment `DOR Met, proceed to dev` to the source incident and moves it into the configured working state. Tickets that do not pass DOR stay in the waiting-for-clarification path and are not promoted.
+
+For live-proof runs, keep `INTEGRATION_MODE=mcp`. The container already includes the local MCP server scripts, so no separate Jira or ServiceNow server registration is required.
 
 ### View Checkpoints Locally
 
@@ -198,7 +231,7 @@ The audit trail records all human decisions (approve/reject) with timestamps and
 **After approving/rejecting several checkpoints:**
 
 ```bash
-cat local_checkpoints/.hitl_audit_trail.jsonl | python -m json.tool
+cat local_checkpoints/audit.jsonl | python -m json.tool
 ```
 
 **Example output:**

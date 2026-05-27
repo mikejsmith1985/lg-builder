@@ -78,6 +78,9 @@ yarn.lock
 *.tmp
 *.temp
 test_fixtures/
+test_*.py
+*_sample_*.json
+leadership_demo_results.json
 
 # ────────────────────────────────────────────────────────────
 # Documentation (Reduces Image Size)

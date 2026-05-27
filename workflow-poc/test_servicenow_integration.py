@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 
 from intake_logic import TicketContentNormalizer
-from servicenow_integration import ServiceNowInboundIntegration
+from servicenow_integration import ServiceNowInboundIntegration, ServiceNowOutboundIntegration
 
 
 class PollingApiClientStub:
@@ -24,6 +24,17 @@ class PollingApiClientStub:
     def fetch_recent_tickets(self, limit: int = 10, query: str = "active=true") -> list[dict]:
         del limit, query
         return self.ticket_payloads
+
+
+class OutboundApiClientStub:
+    """Stub API client that records outbound ServiceNow mutations."""
+
+    def __init__(self):
+        self.field_updates: list[tuple[str, dict]] = []
+
+    def patch_ticket_record(self, ticket_record_identifier: str, field_updates: dict) -> dict:
+        self.field_updates.append((ticket_record_identifier, field_updates))
+        return {"sys_id": ticket_record_identifier, **field_updates}
 
 
 def _load_servicenow_samples() -> dict:
@@ -137,3 +148,25 @@ def test_end_to_end_with_sample_servicenow_tickets():
     assert webhook_ticket_state.ticket_id.startswith("INC")
     assert len(polled_ticket_states) == 2
     assert all(ticket_state.workflow_status == "INTAKE" for ticket_state in polled_ticket_states)
+
+
+def test_outbound_integration_marks_ticket_ready_for_development():
+    """GIVEN a ready ticket WHEN write-back runs THEN ServiceNow gets the DOR-met comment and working state update."""
+    outbound_api_client = OutboundApiClientStub()
+    outbound_integration = ServiceNowOutboundIntegration(api_client=outbound_api_client)
+
+    outbound_integration.mark_ticket_ready_for_development(
+        ticket_record_identifier="sys-id-123",
+        jira_issue_id="SBRO-456",
+        jira_issue_url="https://example.atlassian.net/browse/SBRO-456",
+    )
+
+    assert outbound_api_client.field_updates == [
+        (
+            "sys-id-123",
+            {
+                "comments": "DOR Met, proceed to dev\nJira Issue: SBRO-456\nJira URL: https://example.atlassian.net/browse/SBRO-456",
+                "state": "2",
+            },
+        )
+    ]

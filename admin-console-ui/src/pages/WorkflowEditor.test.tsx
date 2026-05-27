@@ -1,26 +1,146 @@
-// Tests for the WorkflowEditor page — verifies table display and form toggle.
-import { describe, it, expect, vi } from 'vitest';
-import { render, screen } from '@testing-library/react';
+// Tests for the WorkflowEditor page (AI validation rules and gap analysis)
+// Verifies loading, error, pre-filled data, save behavior, and tab navigation
+
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 import WorkflowEditor from './WorkflowEditor';
 
+// Use vi.hoisted so mock data is defined before vi.mock factory hoisting
+const { mockAdminConfig, mockValidationConfig } = vi.hoisted(() => {
+  const mockValidationConfig = {
+    businessValueKeywords: ['roi', 'business value'],
+    userPersonaKeywords: ['as a', 'as an'],
+    acceptanceCriteriaKeywords: ['given', 'when', 'then'],
+    minWordsForLlm: 20,
+    maxGapQuestions: 4,
+  };
+
+  return {
+    mockValidationConfig,
+    mockAdminConfig: {
+      configId: 'cfg-1',
+      configName: 'Default',
+      isActive: true,
+      runner: {
+        pollIntervalSeconds: 15,
+        humanWaitTimeoutSeconds: 300,
+        maxAutoResumeAttempts: 3,
+        checkpointDirectory: '.hitl_checkpoints',
+        environmentLabel: 'development',
+      },
+      validation: mockValidationConfig,
+      notificationChannels: [],
+    },
+  };
+});
+
 vi.mock('../api/client', () => ({
+  getAdminConfig: vi.fn().mockResolvedValue(mockAdminConfig),
+  saveValidationConfig: vi.fn().mockResolvedValue(mockValidationConfig),
   getWorkflows: vi.fn().mockResolvedValue([
-    { id: 'wf-1', name: 'Incident Triage Workflow', validationRules: ['rule'], gapQuestions: ['q'], createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() },
+    {
+      id: 'wf-1',
+      name: 'Incident Triage Workflow',
+      validationRules: ['rule one'],
+      gapQuestions: ['what is the impact?'],
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    },
   ]),
   createWorkflow: vi.fn().mockResolvedValue({}),
   deleteWorkflow: vi.fn().mockResolvedValue(undefined),
 }));
 
+function renderPage() {
+  return render(<MemoryRouter><WorkflowEditor /></MemoryRouter>);
+}
+
 describe('WorkflowEditor page', () => {
-  it('renders the Add Workflow button', () => {
-    render(<MemoryRouter><WorkflowEditor /></MemoryRouter>);
-    expect(screen.getByRole('button', { name: /add workflow/i })).toBeInTheDocument();
+  beforeEach(() => {
+    vi.clearAllMocks();
   });
 
-  it('shows existing workflow names after data loads', async () => {
-    render(<MemoryRouter><WorkflowEditor /></MemoryRouter>);
-    await screen.findByText('Incident Triage Workflow');
-    expect(screen.getByText('Incident Triage Workflow')).toBeInTheDocument();
+  it('renders without crashing', () => {
+    renderPage();
+    expect(document.body).toBeTruthy();
+  });
+
+  it('shows the page heading', () => {
+    renderPage();
+    expect(screen.getByText('Workflow Editor')).toBeInTheDocument();
+  });
+
+  it('shows the Validation Rules tab as active by default', async () => {
+    renderPage();
+    await screen.findByText('Save Rules');
+    const validationTab = screen.getByRole('tab', { name: 'Validation Rules' });
+    expect(validationTab).toHaveAttribute('aria-selected', 'true');
+  });
+
+  it('pre-fills business value keywords from loaded config', async () => {
+    renderPage();
+    await screen.findByText('roi');
+    expect(screen.getByText('roi')).toBeInTheDocument();
+    expect(screen.getByText('business value')).toBeInTheDocument();
+  });
+
+  it('pre-fills min words threshold from loaded config', async () => {
+    renderPage();
+    const minWordsInput = await screen.findByLabelText(/Minimum Words Before AI Validation/i);
+    expect(minWordsInput).toHaveValue(20);
+  });
+
+  it('pre-fills max gap questions threshold from loaded config', async () => {
+    renderPage();
+    const maxGapInput = await screen.findByLabelText(/Max Gap Questions Per Ticket/i);
+    expect(maxGapInput).toHaveValue(4);
+  });
+
+  it('shows error state when API fails', async () => {
+    const { getAdminConfig } = await import('../api/client');
+    vi.mocked(getAdminConfig).mockRejectedValueOnce(new Error('Network error'));
+
+    renderPage();
+    await screen.findByText(/Failed to load validation configuration/i);
+    expect(screen.getByText(/Failed to load validation configuration/i)).toBeInTheDocument();
+  });
+
+  it('Save Rules button calls saveValidationConfig', async () => {
+    const { saveValidationConfig } = await import('../api/client');
+    renderPage();
+    await screen.findByText('Save Rules');
+
+    await userEvent.click(screen.getByRole('button', { name: /Save Rules/i }));
+
+    await waitFor(() => {
+      expect(saveValidationConfig).toHaveBeenCalledOnce();
+    });
+  });
+
+  it('Save Rules shows success message after save', async () => {
+    renderPage();
+    await screen.findByText('Save Rules');
+
+    await userEvent.click(screen.getByRole('button', { name: /Save Rules/i }));
+
+    expect(await screen.findByText(/Validation rules saved successfully/i)).toBeInTheDocument();
+  });
+
+  it('clicking Gap Analysis tab shows informational panel', async () => {
+    renderPage();
+    await screen.findByText('Save Rules');
+
+    await userEvent.click(screen.getByRole('tab', { name: 'Gap Analysis Templates' }));
+    expect(await screen.findByText(/What is Gap Analysis/i)).toBeInTheDocument();
+  });
+
+  it('Gap Analysis tab loads legacy workflow names', async () => {
+    renderPage();
+    await screen.findByText('Save Rules');
+
+    await userEvent.click(screen.getByRole('tab', { name: 'Gap Analysis Templates' }));
+    expect(await screen.findByText('Incident Triage Workflow')).toBeInTheDocument();
   });
 });

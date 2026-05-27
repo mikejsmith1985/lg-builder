@@ -2,8 +2,8 @@
 
 import React, { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { getStopEvents, getWatchers, getWorkflows } from '../api/client';
-import type { StopEvent, Watcher, Workflow } from '../types';
+import { getAdminConfig, getStopEvents, getWorkflows } from '../api/client';
+import type { NotificationChannel, StopEvent, Workflow } from '../types';
 
 // ── Constants ──
 
@@ -43,10 +43,10 @@ function countPendingApprovals(stopEvents: StopEvent[]): number {
 }
 
 /**
- * Counts the number of active watchers
+ * Counts the number of enabled notification channels
  */
-function countActiveWatchers(watchers: Watcher[]): number {
-  return watchers.filter((watcher) => watcher.isActive).length;
+function countActiveChannels(channels: NotificationChannel[]): number {
+  return channels.filter((channel) => channel.isEnabled).length;
 }
 
 /**
@@ -115,7 +115,7 @@ function QuickActionButton({ label, onClick }: QuickActionButtonProps) {
 
 interface DashboardData {
   workflows: Workflow[];
-  watchers: Watcher[];
+  channels: NotificationChannel[];
   stopEvents: StopEvent[];
 }
 
@@ -137,13 +137,13 @@ export default function Dashboard() {
     setErrorMessage(null);
 
     try {
-      const [workflows, watchers, stopEvents] = await Promise.all([
+      const [workflows, adminConfig, stopEvents] = await Promise.all([
         getWorkflows(),
-        getWatchers(),
+        getAdminConfig(),
         getStopEvents(),
       ]);
 
-      setDashboardData({ workflows, watchers, stopEvents });
+      setDashboardData({ workflows, channels: adminConfig.notificationChannels, stopEvents });
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Failed to load dashboard data';
       setErrorMessage(message);
@@ -241,7 +241,7 @@ export default function Dashboard() {
   }
 
   const pendingApprovalCount = countPendingApprovals(dashboardData.stopEvents);
-  const activeWatcherCount = countActiveWatchers(dashboardData.watchers);
+  const activeChannelCount = countActiveChannels(dashboardData.channels);
   const configuredRuleCount = countConfiguredRules(dashboardData.workflows);
   const recentStopEvents = getRecentStopEvents(dashboardData.stopEvents);
   const hasPendingApprovals = pendingApprovalCount > 0;
@@ -259,7 +259,7 @@ export default function Dashboard() {
       {/* Metric Cards */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
         <MetricCard title="Pending Approvals" value={pendingApprovalCount} isAlert={true} />
-        <MetricCard title="Active Watchers" value={activeWatcherCount} />
+        <MetricCard title="Active Channels" value={activeChannelCount} />
         <MetricCard title="Configured Rules" value={configuredRuleCount} />
       </div>
 
@@ -269,7 +269,7 @@ export default function Dashboard() {
         <div className="flex flex-wrap gap-4">
           <QuickActionButton label="Review Approvals" onClick={navigateToApprovals} />
           <QuickActionButton label="Configure Rules" onClick={navigateToRules} />
-          <QuickActionButton label="Add Watcher" onClick={navigateToWatchers} />
+          <QuickActionButton label="Configure Channels" onClick={navigateToWatchers} />
         </div>
       </div>
 

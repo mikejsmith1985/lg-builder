@@ -8,6 +8,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **[ADMIN-UI] Rebuild admin console UI with real structured config forms** — Replaces placeholder free-text forms with typed, field-accurate forms matching the control-plane API:
+  - **`ServiceNowConfig`, `JiraConfig`, `RunnerConfig`, `ValidationConfig`, `NotificationChannel`, `AdminConsoleConfig`** TypeScript interfaces replacing vague `Watcher`/`NotificationRoute` types
+  - **WatcherManager** rebuilt as "System Configuration" page with ServiceNow, Jira, and Runner Settings tabs; each tab contains fully-labeled, grouped form fields with test-connection and save buttons
+  - **NotificationRoutes** rebuilt as notification channel manager with platform picker (Discord/Teams/Slack/Webex), per-event checkboxes, and per-channel test/delete actions
+  - **WorkflowEditor** rebuilt with a "Validation Rules" tab (keyword `TagListEditor` chips + numeric thresholds) and a "Gap Analysis Templates" tab (information panel + legacy workflow table)
+  - **TagListEditor**, **PasswordInput**, **TabBar** — three new shared components with full ARIA attributes and accessible markup
+  - `api/client.ts` updated: old watcher/route functions removed; 10 new config API exports added with explicit snake_case↔camelCase mapper functions; no silent mock fallback on config endpoints
+  - Dashboard updated to use `getAdminConfig` / `NotificationChannel` in place of removed `Watcher` model
+  - **84 tests across 18 test files** — all pass; TypeScript build (`tsc + vite`) succeeds
+
 - **[POC-13] Typed admin console config API** — Extends the control-plane with real, structured configuration endpoints covering every configurable parameter in the POC workflow:
   - **`ServiceNowConnectionConfig`**: Typed dataclass capturing instance URL, credentials, table name, poll filter, ticket limit, timeout, field mappings, writeback comment/state, and webhook secret
   - **`JiraConnectionConfig`**: Typed dataclass capturing base URL, credentials, project key, issue type, priority, API version (`"2"` or `"3"`), and auto-labels

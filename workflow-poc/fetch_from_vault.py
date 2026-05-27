@@ -101,6 +101,7 @@ class VaultCredentialFetcher:
             f"JIRA_API_TOKEN={self._safe_value(vault_data.get('jira_token'))}",
             f"JIRA_BASE_URL={self._safe_value(vault_data.get('jira_url'))}",
             f"JIRA_PROJECT_KEY={self._safe_value(vault_data.get('jira_project', 'SBRO'))}",
+            f"JIRA_USERNAME={self._safe_value(vault_data.get('jira_username') or vault_data.get('jira_email'))}",
         ]
         return "\n".join(env_lines)
 

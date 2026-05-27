@@ -27,12 +27,14 @@ describe('API client exports', () => {
     expect(typeof client.deleteWorkflow).toBe('function');
   });
 
-  it('exports all watcher CRUD and test functions', async () => {
+  it('exports config API functions for ServiceNow, Jira, and Runner', async () => {
     const client = await import('./client');
-    expect(typeof client.getWatchers).toBe('function');
-    expect(typeof client.createWatcher).toBe('function');
-    expect(typeof client.deleteWatcher).toBe('function');
-    expect(typeof client.testWatcherConnection).toBe('function');
+    expect(typeof client.getAdminConfig).toBe('function');
+    expect(typeof client.saveServiceNowConfig).toBe('function');
+    expect(typeof client.saveJiraConfig).toBe('function');
+    expect(typeof client.saveRunnerConfig).toBe('function');
+    expect(typeof client.testServiceNowConnection).toBe('function');
+    expect(typeof client.testJiraConnection).toBe('function');
   });
 
   it('exports stop event approval functions', async () => {
@@ -41,11 +43,11 @@ describe('API client exports', () => {
     expect(typeof client.submitStopEventDecision).toBe('function');
   });
 
-  it('exports notification route functions', async () => {
+  it('exports notification channel functions', async () => {
     const client = await import('./client');
-    expect(typeof client.getNotificationRoutes).toBe('function');
-    expect(typeof client.createNotificationRoute).toBe('function');
-    expect(typeof client.deleteNotificationRoute).toBe('function');
-    expect(typeof client.testDiscordWebhook).toBe('function');
+    expect(typeof client.addNotificationChannel).toBe('function');
+    expect(typeof client.deleteNotificationChannel).toBe('function');
+    expect(typeof client.testNotificationChannel).toBe('function');
+    expect(typeof client.saveValidationConfig).toBe('function');
   });
 });

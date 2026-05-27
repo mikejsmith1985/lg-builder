@@ -10,6 +10,8 @@ import os
 from typing import Any, Optional
 from urllib import error, parse, request
 
+from integration_adapters import ensure_rest_mode_for_direct_client
+
 
 JIRA_BASE_URL_CANDIDATES = (
     "JIRA_BASE_URL",
@@ -31,6 +33,18 @@ JIRA_PROJECT_KEY_CANDIDATES = (
 DEFAULT_JIRA_PROJECT_KEY = "SDLC"
 DEFAULT_JIRA_ISSUE_TYPE_NAME = "Story"
 MAX_JIRA_SUMMARY_LENGTH = 255
+DEFAULT_JIRA_PRIORITY_NAME = "Medium"
+SUPPORTED_JIRA_PRIORITY_NAMES = {
+    "highest": "Highest",
+    "high": "High",
+    "medium": "Medium",
+    "low": "Low",
+    "lowest": "Lowest",
+}
+JIRA_PRIORITY_ALIASES = {
+    "critical": "High",
+    "planning": "Medium",
+}
 
 
 class JiraApiError(RuntimeError):
@@ -52,6 +66,16 @@ def _extract_jira_base_url(base_url_value: str) -> str:
     return base_url_value.rstrip("/")
 
 
+def _normalize_jira_priority_name(priority_value: Any) -> str:
+    """Translate workflow priorities into a Jira-safe priority name accepted by standard projects."""
+    normalized_priority_key = str(priority_value or DEFAULT_JIRA_PRIORITY_NAME).strip().lower()
+    if normalized_priority_key in SUPPORTED_JIRA_PRIORITY_NAMES:
+        return SUPPORTED_JIRA_PRIORITY_NAMES[normalized_priority_key]
+    if normalized_priority_key in JIRA_PRIORITY_ALIASES:
+        return JIRA_PRIORITY_ALIASES[normalized_priority_key]
+    return DEFAULT_JIRA_PRIORITY_NAME
+
+
 class JiraApiClient:
     """HTTP client for creating Jira issues through authenticated REST calls."""
 
@@ -61,6 +85,7 @@ class JiraApiClient:
         username: Optional[str] = None,
         api_token: Optional[str] = None,
     ):
+        ensure_rest_mode_for_direct_client("JiraApiClient")
         configured_base_url = base_url or _get_first_non_empty_environment_value(JIRA_BASE_URL_CANDIDATES)
         configured_username = username or _get_first_non_empty_environment_value(JIRA_USERNAME_CANDIDATES)
         configured_api_token = api_token or _get_first_non_empty_environment_value(JIRA_API_TOKEN_CANDIDATES)
@@ -126,7 +151,7 @@ class JiraFieldMapper:
             jira_content.get("markdown_body") or jira_content.get("business_context") or ""
         ).strip()
         normalized_category = str(normalized_ticket.get("category") or "workflow").strip().lower().replace(" ", "-")
-        normalized_priority = str(normalized_ticket.get("priority") or "Medium").strip()
+        normalized_priority = _normalize_jira_priority_name(normalized_ticket.get("priority"))
 
         mapped_fields = {
             "project": {"key": project_key},

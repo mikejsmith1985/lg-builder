@@ -1,0 +1,63 @@
+# Git internals
+.git
+.gitignore
+.github
+
+# Worktrees and worktree artifacts
+_worktree*
+.venv-*
+
+# Editor and IDE files
+.vscode
+.idea
+*.swp
+*.swo
+*~
+.DS_Store
+
+# Node.js artifacts
+admin-console-ui/node_modules
+admin-console-ui/.venv
+admin-console-ui/venv
+admin-console-ui/.env
+admin-console-ui/.env.local
+
+# Python artifacts and virtual environments
+workflow-poc/__pycache__
+workflow-poc/*.pyc
+workflow-poc/.pytest_cache
+workflow-poc/venv
+workflow-poc/.venv
+**/__pycache__
+**/.venv
+**/venv
+
+# Build artifacts (we'll rebuild in container)
+admin-console-ui/.vite
+
+# Logs and temp files
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+*.log
+
+# Local development files
+.copilot
+.forge
+.claude
+
+# Documentation and planning (except we need public markdown if any)
+*.md
+
+# CI/CD
+.github/workflows
+
+# Development database (will be created fresh or mounted as volume)
+*.sqlite3
+admin.sqlite3
+
+# Demo/test artifacts
+.demo_checkpoints
+.hitl_checkpoints
+.hitl_audit_trail
+dev-data

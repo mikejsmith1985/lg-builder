@@ -1,487 +1,854 @@
-// WatcherManager — manage source system integrations for ServiceNow and Jira ticket monitoring
-// This component provides a centralized interface to configure, test, and monitor external system watchers
-// that poll for new tickets and issues to be ingested into the DBAI system.
+// WatcherManager — System Configuration page for ServiceNow, Jira, and Runner settings.
+// Replaces the old key-value config form with real structured forms that match
+// the workflow engine parameters defined in the FastAPI backend.
 
 import React, { useEffect, useState } from 'react';
-import { createWatcher, deleteWatcher, getWatchers, testWatcherConnection } from '../api/client';
-import type { Watcher } from '../types';
+import {
+  getAdminConfig,
+  saveServiceNowConfig,
+  saveJiraConfig,
+  saveRunnerConfig,
+  testServiceNowConnection,
+  testJiraConnection,
+} from '../api/client';
+import type { ServiceNowConfig, JiraConfig, RunnerConfig, AdminConsoleConfig } from '../types';
+import TabBar from '../components/TabBar';
+import PasswordInput from '../components/PasswordInput';
+import TagListEditor from '../components/TagListEditor';
 
-const SOURCE_TYPES = ['ServiceNow', 'Jira'] as const;
+// ── Constants ───────────────────────────────────────────────────────────────
 
-const SOURCE_TYPE_BADGE_CLASS: Record<Watcher['sourceType'], string> = {
-  ServiceNow: 'bg-blue-100 text-blue-800',
-  Jira: 'bg-indigo-100 text-indigo-800',
+const CONFIGURATION_TABS = [
+  { id: 'servicenow', label: 'ServiceNow' },
+  { id: 'jira', label: 'Jira' },
+  { id: 'runner', label: 'Runner Settings' },
+] as const;
+
+type ConfigTabId = (typeof CONFIGURATION_TABS)[number]['id'];
+
+const DEFAULT_SERVICENOW_CONFIG: ServiceNowConfig = {
+  instanceUrl: '',
+  username: '',
+  password: '',
+  tableName: 'incident',
+  pollQueryFilter: 'active=true',
+  pollTicketLimit: 10,
+  requestTimeoutSeconds: 20,
+  fieldTitle: 'short_description',
+  fieldDescription: 'description',
+  fieldRequesterRole: 'u_requester_role',
+  writebackReadyComment: 'DOR Met, proceed to dev',
+  writebackReadyState: '2',
+  webhookSecret: '',
 };
 
-const ACTIVE_BADGE_CLASS = 'bg-green-100 text-green-800';
-const INACTIVE_BADGE_CLASS = 'bg-gray-100 text-gray-600';
+const DEFAULT_JIRA_CONFIG: JiraConfig = {
+  baseUrl: '',
+  username: '',
+  apiToken: '',
+  projectKey: 'SDLC',
+  defaultIssueType: 'Story',
+  defaultPriority: 'Medium',
+  apiVersion: '2',
+  autoLabels: ['dbai-poc'],
+};
 
-interface ConfigPair {
-  key: string;
-  value: string;
-}
+const DEFAULT_RUNNER_CONFIG: RunnerConfig = {
+  pollIntervalSeconds: 15,
+  humanWaitTimeoutSeconds: 300,
+  maxAutoResumeAttempts: 3,
+  checkpointDirectory: '.hitl_checkpoints',
+  environmentLabel: 'development',
+};
 
-interface TestResult {
-  success: boolean;
-  message: string;
-}
+const JIRA_ISSUE_TYPES = ['Story', 'Bug', 'Task', 'Epic'] as const;
+const JIRA_PRIORITIES = ['Low', 'Medium', 'High', 'Critical'] as const;
+const JIRA_API_VERSIONS = ['2', '3'] as const;
+const ENVIRONMENT_LABELS = ['development', 'staging', 'production'] as const;
 
-/**
- * Format a date string into a human-readable relative time
- * @param dateString ISO date string or null
- * @returns Formatted relative time like "2 hours ago" or "Never"
- */
-function formatRelativeTime(dateString: string | null): string {
-  if (!dateString) {
-    return 'Never';
-  }
+// ── ServiceNow tab ──────────────────────────────────────────────────────────
 
-  const date = new Date(dateString);
-  const now = new Date();
-  const diffMs = now.getTime() - date.getTime();
-  const diffSecs = Math.floor(diffMs / 1000);
-  const diffMins = Math.floor(diffSecs / 60);
-  const diffHours = Math.floor(diffMins / 60);
-  const diffDays = Math.floor(diffHours / 24);
-
-  if (diffDays > 0) {
-    return `${diffDays} day${diffDays > 1 ? 's' : ''} ago`;
-  }
-  if (diffHours > 0) {
-    return `${diffHours} hour${diffHours > 1 ? 's' : ''} ago`;
-  }
-  if (diffMins > 0) {
-    return `${diffMins} minute${diffMins > 1 ? 's' : ''} ago`;
-  }
-  return 'Just now';
-}
-
-interface WatcherFormProps {
-  onSubmit: (name: string, sourceType: Watcher['sourceType'], config: Record<string, string>) => Promise<void>;
-  onCancel: () => void;
-  isSubmitting: boolean;
+interface ServiceNowTabProps {
+  initialConfig: ServiceNowConfig | undefined;
+  isSaving: boolean;
+  onSave: (config: ServiceNowConfig) => Promise<void>;
 }
 
 /**
- * Form component for creating new watchers with dynamic configuration key-value pairs
+ * ServiceNowTab — form for all ServiceNow connection, polling, field mapping,
+ * and writeback settings. Includes an inline connection test button.
  */
-function WatcherForm({ onSubmit, onCancel, isSubmitting }: WatcherFormProps) {
-  const [watcherName, setWatcherName] = useState('');
-  const [sourceType, setSourceType] = useState<Watcher['sourceType']>('ServiceNow');
-  const [configPairs, setConfigPairs] = useState<ConfigPair[]>([{ key: '', value: '' }]);
+function ServiceNowTab({ initialConfig, isSaving, onSave }: ServiceNowTabProps) {
+  const [formValues, setFormValues] = useState<ServiceNowConfig>(
+    initialConfig ?? DEFAULT_SERVICENOW_CONFIG
+  );
+  const [isTesting, setIsTesting] = useState(false);
+  const [testResult, setTestResult] = useState<{ success: boolean; message: string } | null>(null);
+  const [saveSuccessMessage, setSaveSuccessMessage] = useState<string | null>(null);
 
-  /**
-   * Add a new empty configuration key-value pair row
-   */
-  const addConfigPair = () => {
-    setConfigPairs([...configPairs, { key: '', value: '' }]);
+  // Sync form if parent fetches new data
+  useEffect(() => {
+    if (initialConfig) {
+      setFormValues(initialConfig);
+    }
+  }, [initialConfig]);
+
+  const handleFieldChange = (field: keyof ServiceNowConfig, value: string | number) => {
+    setFormValues((previous) => ({ ...previous, [field]: value }));
+    setSaveSuccessMessage(null);
   };
 
-  /**
-   * Update a specific configuration pair at the given index
-   */
-  const updateConfigPair = (index: number, field: 'key' | 'value', newValue: string) => {
-    const updatedPairs = [...configPairs];
-    updatedPairs[index][field] = newValue;
-    setConfigPairs(updatedPairs);
-  };
-
-  /**
-   * Remove a configuration pair at the given index
-   */
-  const removeConfigPair = (index: number) => {
-    if (configPairs.length > 1) {
-      setConfigPairs(configPairs.filter((_, pairIndex) => pairIndex !== index));
+  const handleTestConnection = async () => {
+    setIsTesting(true);
+    setTestResult(null);
+    try {
+      const result = await testServiceNowConnection();
+      setTestResult(result);
+    } catch {
+      setTestResult({ success: false, message: 'Connection test failed — check server logs.' });
+    } finally {
+      setIsTesting(false);
     }
   };
 
-  /**
-   * Handle form submission by converting config pairs to object and calling parent handler
-   */
   const handleSubmit = async (event: React.FormEvent) => {
     event.preventDefault();
-
-    // Convert config pairs array to object, filtering out empty keys
-    const configObject: Record<string, string> = {};
-    configPairs.forEach(pair => {
-      if (pair.key.trim()) {
-        configObject[pair.key.trim()] = pair.value;
-      }
-    });
-
-    await onSubmit(watcherName, sourceType, configObject);
-
-    // Reset form
-    setWatcherName('');
-    setSourceType('ServiceNow');
-    setConfigPairs([{ key: '', value: '' }]);
+    await onSave(formValues);
+    setSaveSuccessMessage('ServiceNow settings saved successfully.');
   };
 
   return (
-    <form onSubmit={handleSubmit} className="bg-gray-50 p-6 rounded-lg border border-gray-200 mb-6">
-      <h3 className="text-lg font-semibold text-gray-900 mb-4">Add New Watcher</h3>
-
-      <div className="space-y-4">
-        {/* Name field */}
-        <div>
-          <label htmlFor="watcher-name" className="block text-sm font-medium text-gray-700 mb-1">
-            Name
-          </label>
-          <input
-            id="watcher-name"
-            type="text"
-            value={watcherName}
-            onChange={(e) => setWatcherName(e.target.value)}
-            className="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500"
-            placeholder="e.g., Production ServiceNow"
-            required
-            disabled={isSubmitting}
-          />
-        </div>
-
-        {/* Source Type field */}
-        <div>
-          <label htmlFor="source-type" className="block text-sm font-medium text-gray-700 mb-1">
-            Source Type
-          </label>
-          <select
-            id="source-type"
-            value={sourceType}
-            onChange={(e) => setSourceType(e.target.value as Watcher['sourceType'])}
-            className="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500"
-            disabled={isSubmitting}
-          >
-            {SOURCE_TYPES.map((type) => (
-              <option key={type} value={type}>
-                {type}
-              </option>
-            ))}
-          </select>
-        </div>
-
-        {/* Configuration pairs */}
-        <div>
-          <label className="block text-sm font-medium text-gray-700 mb-2">Configuration</label>
-          <div className="space-y-2">
-            {configPairs.map((pair, index) => (
-              <div key={index} className="flex gap-2">
-                <input
-                  type="text"
-                  value={pair.key}
-                  onChange={(e) => updateConfigPair(index, 'key', e.target.value)}
-                  className="flex-1 px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500"
-                  placeholder="Key (e.g., apiUrl)"
-                  disabled={isSubmitting}
-                />
-                <input
-                  type="text"
-                  value={pair.value}
-                  onChange={(e) => updateConfigPair(index, 'value', e.target.value)}
-                  className="flex-1 px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500"
-                  placeholder="Value"
-                  disabled={isSubmitting}
-                />
-                {configPairs.length > 1 && (
-                  <button
-                    type="button"
-                    onClick={() => removeConfigPair(index)}
-                    className="px-3 py-2 text-red-600 hover:text-red-800 disabled:opacity-50"
-                    disabled={isSubmitting}
-                  >
-                    Remove
-                  </button>
-                )}
-              </div>
-            ))}
+    <form onSubmit={handleSubmit} className="space-y-8 max-w-3xl">
+      <section>
+        <h3 className="text-sm font-semibold text-gray-700 uppercase tracking-wide mb-4">Connection</h3>
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <div className="md:col-span-2">
+            <label htmlFor="sn-instance-url" className="block text-sm font-medium text-gray-700 mb-1">
+              Instance URL <span className="text-red-500">*</span>
+            </label>
+            <input
+              id="sn-instance-url"
+              type="url"
+              value={formValues.instanceUrl}
+              onChange={(e) => handleFieldChange('instanceUrl', e.target.value)}
+              required
+              disabled={isSaving}
+              placeholder="https://yourcompany.service-now.com"
+              className="w-full px-3 py-2 border border-gray-300 rounded-md text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+            />
+            <p className="mt-1 text-xs text-gray-500">The base URL of your ServiceNow instance</p>
           </div>
-          <button
-            type="button"
-            onClick={addConfigPair}
-            className="mt-2 text-sm text-blue-600 hover:text-blue-800 font-medium disabled:opacity-50"
-            disabled={isSubmitting}
-          >
-            + Add Config
-          </button>
+          <div>
+            <label htmlFor="sn-username" className="block text-sm font-medium text-gray-700 mb-1">
+              Username <span className="text-red-500">*</span>
+            </label>
+            <input
+              id="sn-username"
+              type="text"
+              value={formValues.username}
+              onChange={(e) => handleFieldChange('username', e.target.value)}
+              required
+              disabled={isSaving}
+              placeholder="admin"
+              className="w-full px-3 py-2 border border-gray-300 rounded-md text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+            />
+          </div>
+          <div>
+            <label htmlFor="sn-password" className="block text-sm font-medium text-gray-700 mb-1">
+              Password <span className="text-red-500">*</span>
+            </label>
+            <PasswordInput
+              id="sn-password"
+              value={formValues.password}
+              onChange={(e) => handleFieldChange('password', e.target.value)}
+              isRequired
+              isDisabled={isSaving}
+              placeholder={formValues.password === '***' ? 'Saved — enter new value to change' : ''}
+            />
+          </div>
         </div>
-      </div>
+      </section>
 
-      {/* Form actions */}
-      <div className="flex gap-3 mt-6">
+      <section>
+        <h3 className="text-sm font-semibold text-gray-700 uppercase tracking-wide mb-4">Polling</h3>
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+          <div>
+            <label htmlFor="sn-table-name" className="block text-sm font-medium text-gray-700 mb-1">
+              Table Name
+            </label>
+            <input
+              id="sn-table-name"
+              type="text"
+              value={formValues.tableName}
+              onChange={(e) => handleFieldChange('tableName', e.target.value)}
+              disabled={isSaving}
+              placeholder="incident"
+              className="w-full px-3 py-2 border border-gray-300 rounded-md text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+            />
+            <p className="mt-1 text-xs text-gray-500">The ServiceNow table to poll for new tickets</p>
+          </div>
+          <div className="md:col-span-2">
+            <label htmlFor="sn-query-filter" className="block text-sm font-medium text-gray-700 mb-1">
+              Query Filter
+            </label>
+            <input
+              id="sn-query-filter"
+              type="text"
+              value={formValues.pollQueryFilter}
+              onChange={(e) => handleFieldChange('pollQueryFilter', e.target.value)}
+              disabled={isSaving}
+              placeholder="active=true"
+              className="w-full px-3 py-2 border border-gray-300 rounded-md text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+            />
+            <p className="mt-1 text-xs text-gray-500">ServiceNow query filter to restrict which tickets are ingested</p>
+          </div>
+          <div>
+            <label htmlFor="sn-ticket-limit" className="block text-sm font-medium text-gray-700 mb-1">
+              Ticket Limit Per Poll
+            </label>
+            <input
+              id="sn-ticket-limit"
+              type="number"
+              min={1}
+              max={100}
+              value={formValues.pollTicketLimit}
+              onChange={(e) => handleFieldChange('pollTicketLimit', Number(e.target.value))}
+              disabled={isSaving}
+              className="w-full px-3 py-2 border border-gray-300 rounded-md text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+            />
+          </div>
+          <div>
+            <label htmlFor="sn-timeout" className="block text-sm font-medium text-gray-700 mb-1">
+              Request Timeout (seconds)
+            </label>
+            <input
+              id="sn-timeout"
+              type="number"
+              min={5}
+              max={120}
+              value={formValues.requestTimeoutSeconds}
+              onChange={(e) => handleFieldChange('requestTimeoutSeconds', Number(e.target.value))}
+              disabled={isSaving}
+              className="w-full px-3 py-2 border border-gray-300 rounded-md text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+            />
+          </div>
+        </div>
+      </section>
+
+      <section>
+        <h3 className="text-sm font-semibold text-gray-700 uppercase tracking-wide mb-4">Field Mappings</h3>
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+          <div>
+            <label htmlFor="sn-field-title" className="block text-sm font-medium text-gray-700 mb-1">
+              Title Field
+            </label>
+            <input
+              id="sn-field-title"
+              type="text"
+              value={formValues.fieldTitle}
+              onChange={(e) => handleFieldChange('fieldTitle', e.target.value)}
+              disabled={isSaving}
+              placeholder="short_description"
+              className="w-full px-3 py-2 border border-gray-300 rounded-md text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+            />
+            <p className="mt-1 text-xs text-gray-500">The ServiceNow field that contains the ticket title</p>
+          </div>
+          <div>
+            <label htmlFor="sn-field-description" className="block text-sm font-medium text-gray-700 mb-1">
+              Description Field
+            </label>
+            <input
+              id="sn-field-description"
+              type="text"
+              value={formValues.fieldDescription}
+              onChange={(e) => handleFieldChange('fieldDescription', e.target.value)}
+              disabled={isSaving}
+              placeholder="description"
+              className="w-full px-3 py-2 border border-gray-300 rounded-md text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+            />
+            <p className="mt-1 text-xs text-gray-500">The ServiceNow field that contains the full ticket description</p>
+          </div>
+          <div>
+            <label htmlFor="sn-field-role" className="block text-sm font-medium text-gray-700 mb-1">
+              Requester Role Field
+            </label>
+            <input
+              id="sn-field-role"
+              type="text"
+              value={formValues.fieldRequesterRole}
+              onChange={(e) => handleFieldChange('fieldRequesterRole', e.target.value)}
+              disabled={isSaving}
+              placeholder="u_requester_role"
+              className="w-full px-3 py-2 border border-gray-300 rounded-md text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+            />
+            <p className="mt-1 text-xs text-gray-500">Custom field identifying the business role of the ticket requester</p>
+          </div>
+        </div>
+      </section>
+
+      <section>
+        <h3 className="text-sm font-semibold text-gray-700 uppercase tracking-wide mb-4">Writeback</h3>
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <div>
+            <label htmlFor="sn-ready-state" className="block text-sm font-medium text-gray-700 mb-1">
+              Ready State Value
+            </label>
+            <input
+              id="sn-ready-state"
+              type="text"
+              value={formValues.writebackReadyState}
+              onChange={(e) => handleFieldChange('writebackReadyState', e.target.value)}
+              disabled={isSaving}
+              placeholder="2"
+              className="w-full px-3 py-2 border border-gray-300 rounded-md text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+            />
+            <p className="mt-1 text-xs text-gray-500">ServiceNow state code written back when a ticket passes the Definition of Ready</p>
+          </div>
+          <div>
+            <label htmlFor="sn-ready-comment" className="block text-sm font-medium text-gray-700 mb-1">
+              Ready Comment
+            </label>
+            <input
+              id="sn-ready-comment"
+              type="text"
+              value={formValues.writebackReadyComment}
+              onChange={(e) => handleFieldChange('writebackReadyComment', e.target.value)}
+              disabled={isSaving}
+              placeholder="DOR Met, proceed to dev"
+              className="w-full px-3 py-2 border border-gray-300 rounded-md text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+            />
+            <p className="mt-1 text-xs text-gray-500">Comment posted on the ServiceNow ticket when the DOR is satisfied</p>
+          </div>
+        </div>
+      </section>
+
+      <section>
+        <h3 className="text-sm font-semibold text-gray-700 uppercase tracking-wide mb-4">Optional</h3>
+        <div className="max-w-sm">
+          <label htmlFor="sn-webhook-secret" className="block text-sm font-medium text-gray-700 mb-1">
+            Webhook Secret
+          </label>
+          <PasswordInput
+            id="sn-webhook-secret"
+            value={formValues.webhookSecret}
+            onChange={(e) => handleFieldChange('webhookSecret', e.target.value)}
+            isDisabled={isSaving}
+            placeholder="Leave blank if not using webhook push"
+          />
+          <p className="mt-1 text-xs text-gray-500">HMAC secret for verifying incoming ServiceNow webhook payloads</p>
+        </div>
+      </section>
+
+      <div className="flex items-center gap-4 pt-2">
         <button
           type="submit"
-          disabled={isSubmitting || !watcherName.trim()}
-          className="bg-blue-600 text-white px-4 py-2 rounded-md text-sm font-medium hover:bg-blue-700 disabled:opacity-50"
+          disabled={isSaving}
+          className="bg-blue-600 text-white px-5 py-2 rounded-md text-sm font-medium hover:bg-blue-700 disabled:opacity-50"
         >
-          {isSubmitting ? 'Creating...' : 'Create Watcher'}
+          {isSaving ? 'Saving...' : 'Save Settings'}
         </button>
         <button
           type="button"
-          onClick={onCancel}
-          disabled={isSubmitting}
-          className="bg-gray-200 text-gray-700 px-4 py-2 rounded-md text-sm font-medium hover:bg-gray-300 disabled:opacity-50"
+          onClick={handleTestConnection}
+          disabled={isTesting || isSaving}
+          className="bg-gray-100 text-gray-700 px-5 py-2 rounded-md text-sm font-medium hover:bg-gray-200 disabled:opacity-50"
         >
-          Cancel
+          {isTesting ? 'Testing...' : 'Test Connection'}
         </button>
+        {testResult && (
+          <span className={`text-sm font-medium ${testResult.success ? 'text-green-700' : 'text-red-700'}`}>
+            {testResult.success ? '✓' : '✗'} {testResult.message}
+          </span>
+        )}
+        {saveSuccessMessage && (
+          <span className="text-sm font-medium text-green-700">✓ {saveSuccessMessage}</span>
+        )}
       </div>
     </form>
   );
 }
 
-interface WatcherRowProps {
-  watcher: Watcher;
-  onDelete: (id: string) => void;
-  onTest: (id: string) => void;
-  testResult: TestResult | undefined;
-  isTestingConnection: boolean;
+// ── Jira tab ────────────────────────────────────────────────────────────────
+
+interface JiraTabProps {
+  initialConfig: JiraConfig | undefined;
+  isSaving: boolean;
+  onSave: (config: JiraConfig) => Promise<void>;
 }
 
 /**
- * Table row component displaying a single watcher with inline test results and action buttons
+ * JiraTab — form for all Jira connection, project, and label settings.
+ * Includes an inline connection test button and a tag editor for auto-labels.
  */
-function WatcherRow({ watcher, onDelete, onTest, testResult, isTestingConnection }: WatcherRowProps) {
-  /**
-   * Handle delete with confirmation dialog
-   */
-  const handleDelete = () => {
-    if (window.confirm(`Are you sure you want to delete watcher "${watcher.name}"?`)) {
-      onDelete(watcher.id);
+function JiraTab({ initialConfig, isSaving, onSave }: JiraTabProps) {
+  const [formValues, setFormValues] = useState<JiraConfig>(
+    initialConfig ?? DEFAULT_JIRA_CONFIG
+  );
+  const [isTesting, setIsTesting] = useState(false);
+  const [testResult, setTestResult] = useState<{ success: boolean; message: string } | null>(null);
+  const [saveSuccessMessage, setSaveSuccessMessage] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (initialConfig) {
+      setFormValues(initialConfig);
+    }
+  }, [initialConfig]);
+
+  const handleFieldChange = (field: keyof JiraConfig, value: string | string[]) => {
+    setFormValues((previous) => ({ ...previous, [field]: value }));
+    setSaveSuccessMessage(null);
+  };
+
+  const handleTestConnection = async () => {
+    setIsTesting(true);
+    setTestResult(null);
+    try {
+      const result = await testJiraConnection();
+      setTestResult(result);
+    } catch {
+      setTestResult({ success: false, message: 'Connection test failed — check server logs.' });
+    } finally {
+      setIsTesting(false);
     }
   };
 
+  const handleSubmit = async (event: React.FormEvent) => {
+    event.preventDefault();
+    await onSave(formValues);
+    setSaveSuccessMessage('Jira settings saved successfully.');
+  };
+
   return (
-    <tr className="border-b border-gray-200 hover:bg-gray-50">
-      <td className="px-6 py-4 text-sm text-gray-900">{watcher.name}</td>
-      <td className="px-6 py-4">
-        <span className={`inline-block px-2 py-1 text-xs font-medium rounded ${SOURCE_TYPE_BADGE_CLASS[watcher.sourceType]}`}>
-          {watcher.sourceType}
-        </span>
-      </td>
-      <td className="px-6 py-4">
-        <span className={`inline-block px-2 py-1 text-xs font-medium rounded ${watcher.isActive ? ACTIVE_BADGE_CLASS : INACTIVE_BADGE_CLASS}`}>
-          {watcher.isActive ? 'Active' : 'Inactive'}
-        </span>
-      </td>
-      <td className="px-6 py-4 text-sm text-gray-600">{formatRelativeTime(watcher.lastSyncAt)}</td>
-      <td className="px-6 py-4">
-        <div className="flex flex-col gap-2">
-          <div className="flex gap-2">
-            <button
-              onClick={() => onTest(watcher.id)}
-              disabled={isTestingConnection}
-              className="text-xs bg-gray-100 text-gray-700 px-3 py-1 rounded-md hover:bg-gray-200 disabled:opacity-50"
-            >
-              {isTestingConnection ? 'Testing...' : 'Test Connection'}
-            </button>
-            <button
-              onClick={handleDelete}
-              className="text-xs bg-red-100 text-red-800 px-3 py-1 rounded-md hover:bg-red-200"
-            >
-              Delete
-            </button>
+    <form onSubmit={handleSubmit} className="space-y-8 max-w-3xl">
+      <section>
+        <h3 className="text-sm font-semibold text-gray-700 uppercase tracking-wide mb-4">Connection</h3>
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <div className="md:col-span-2">
+            <label htmlFor="jira-base-url" className="block text-sm font-medium text-gray-700 mb-1">
+              Base URL <span className="text-red-500">*</span>
+            </label>
+            <input
+              id="jira-base-url"
+              type="url"
+              value={formValues.baseUrl}
+              onChange={(e) => handleFieldChange('baseUrl', e.target.value)}
+              required
+              disabled={isSaving}
+              placeholder="https://yourcompany.atlassian.net"
+              className="w-full px-3 py-2 border border-gray-300 rounded-md text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+            />
           </div>
-          {testResult && (
-            <div className={`text-xs px-2 py-1 rounded ${testResult.success ? 'bg-green-50 text-green-700' : 'bg-red-50 text-red-700'}`}>
-              {testResult.message}
-            </div>
-          )}
+          <div>
+            <label htmlFor="jira-username" className="block text-sm font-medium text-gray-700 mb-1">
+              Username <span className="text-red-500">*</span>
+            </label>
+            <input
+              id="jira-username"
+              type="text"
+              value={formValues.username}
+              onChange={(e) => handleFieldChange('username', e.target.value)}
+              required
+              disabled={isSaving}
+              placeholder="admin@company.com"
+              className="w-full px-3 py-2 border border-gray-300 rounded-md text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+            />
+          </div>
+          <div>
+            <label htmlFor="jira-api-token" className="block text-sm font-medium text-gray-700 mb-1">
+              API Token <span className="text-red-500">*</span>
+            </label>
+            <PasswordInput
+              id="jira-api-token"
+              value={formValues.apiToken}
+              onChange={(e) => handleFieldChange('apiToken', e.target.value)}
+              isRequired
+              isDisabled={isSaving}
+              placeholder={formValues.apiToken === '***' ? 'Saved — enter new value to change' : ''}
+            />
+            <p className="mt-1 text-xs text-gray-500">Create at: Atlassian Account Settings → Security → API tokens</p>
+          </div>
         </div>
-      </td>
-    </tr>
+      </section>
+
+      <section>
+        <h3 className="text-sm font-semibold text-gray-700 uppercase tracking-wide mb-4">Project Settings</h3>
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <div>
+            <label htmlFor="jira-project-key" className="block text-sm font-medium text-gray-700 mb-1">
+              Project Key
+            </label>
+            <input
+              id="jira-project-key"
+              type="text"
+              value={formValues.projectKey}
+              onChange={(e) => handleFieldChange('projectKey', e.target.value.toUpperCase())}
+              disabled={isSaving}
+              placeholder="SDLC"
+              className="w-full px-3 py-2 border border-gray-300 rounded-md text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+            />
+            <p className="mt-1 text-xs text-gray-500">The Jira project where new issues will be created</p>
+          </div>
+          <div>
+            <label htmlFor="jira-api-version" className="block text-sm font-medium text-gray-700 mb-1">
+              API Version
+            </label>
+            <select
+              id="jira-api-version"
+              value={formValues.apiVersion}
+              onChange={(e) => handleFieldChange('apiVersion', e.target.value)}
+              disabled={isSaving}
+              className="w-full px-3 py-2 border border-gray-300 rounded-md text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+            >
+              {JIRA_API_VERSIONS.map((version) => (
+                <option key={version} value={version}>v{version}</option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label htmlFor="jira-issue-type" className="block text-sm font-medium text-gray-700 mb-1">
+              Default Issue Type
+            </label>
+            <select
+              id="jira-issue-type"
+              value={formValues.defaultIssueType}
+              onChange={(e) => handleFieldChange('defaultIssueType', e.target.value)}
+              disabled={isSaving}
+              className="w-full px-3 py-2 border border-gray-300 rounded-md text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+            >
+              {JIRA_ISSUE_TYPES.map((issueType) => (
+                <option key={issueType} value={issueType}>{issueType}</option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label htmlFor="jira-priority" className="block text-sm font-medium text-gray-700 mb-1">
+              Default Priority
+            </label>
+            <select
+              id="jira-priority"
+              value={formValues.defaultPriority}
+              onChange={(e) => handleFieldChange('defaultPriority', e.target.value)}
+              disabled={isSaving}
+              className="w-full px-3 py-2 border border-gray-300 rounded-md text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+            >
+              {JIRA_PRIORITIES.map((priority) => (
+                <option key={priority} value={priority}>{priority}</option>
+              ))}
+            </select>
+          </div>
+        </div>
+      </section>
+
+      <section>
+        <h3 className="text-sm font-semibold text-gray-700 uppercase tracking-wide mb-4">Auto Labels</h3>
+        <p className="text-sm text-gray-500 mb-3">
+          These labels are automatically applied to every Jira issue created by the DBAI system.
+        </p>
+        <TagListEditor
+          tags={formValues.autoLabels}
+          onChange={(updatedLabels) => handleFieldChange('autoLabels', updatedLabels)}
+          placeholder="Add a label..."
+          inputLabel="New Jira label"
+          isDisabled={isSaving}
+        />
+      </section>
+
+      <div className="flex items-center gap-4 pt-2">
+        <button
+          type="submit"
+          disabled={isSaving}
+          className="bg-blue-600 text-white px-5 py-2 rounded-md text-sm font-medium hover:bg-blue-700 disabled:opacity-50"
+        >
+          {isSaving ? 'Saving...' : 'Save Settings'}
+        </button>
+        <button
+          type="button"
+          onClick={handleTestConnection}
+          disabled={isTesting || isSaving}
+          className="bg-gray-100 text-gray-700 px-5 py-2 rounded-md text-sm font-medium hover:bg-gray-200 disabled:opacity-50"
+        >
+          {isTesting ? 'Testing...' : 'Test Connection'}
+        </button>
+        {testResult && (
+          <span className={`text-sm font-medium ${testResult.success ? 'text-green-700' : 'text-red-700'}`}>
+            {testResult.success ? '✓' : '✗'} {testResult.message}
+          </span>
+        )}
+        {saveSuccessMessage && (
+          <span className="text-sm font-medium text-green-700">✓ {saveSuccessMessage}</span>
+        )}
+      </div>
+    </form>
   );
 }
 
+// ── Runner Settings tab ─────────────────────────────────────────────────────
+
+interface RunnerTabProps {
+  initialConfig: RunnerConfig;
+  isSaving: boolean;
+  onSave: (config: RunnerConfig) => Promise<void>;
+}
+
 /**
- * Main component for managing source system watchers (ServiceNow, Jira)
- * Provides CRUD operations and connection testing for external ticket system integrations
+ * RunnerTab — form for workflow runner polling intervals, timeout settings,
+ * retry limits, checkpoint directory, and environment label.
+ */
+function RunnerTab({ initialConfig, isSaving, onSave }: RunnerTabProps) {
+  const [formValues, setFormValues] = useState<RunnerConfig>(initialConfig);
+  const [saveSuccessMessage, setSaveSuccessMessage] = useState<string | null>(null);
+
+  useEffect(() => {
+    setFormValues(initialConfig);
+  }, [initialConfig]);
+
+  const handleFieldChange = (field: keyof RunnerConfig, value: string | number) => {
+    setFormValues((previous) => ({ ...previous, [field]: value }));
+    setSaveSuccessMessage(null);
+  };
+
+  const handleSubmit = async (event: React.FormEvent) => {
+    event.preventDefault();
+    await onSave(formValues);
+    setSaveSuccessMessage('Runner settings saved successfully.');
+  };
+
+  return (
+    <form onSubmit={handleSubmit} className="space-y-6 max-w-2xl">
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+        <div>
+          <label htmlFor="runner-poll-interval" className="block text-sm font-medium text-gray-700 mb-1">
+            Poll Interval (seconds)
+          </label>
+          <input
+            id="runner-poll-interval"
+            type="number"
+            min={5}
+            max={3600}
+            value={formValues.pollIntervalSeconds}
+            onChange={(e) => handleFieldChange('pollIntervalSeconds', Number(e.target.value))}
+            disabled={isSaving}
+            className="w-full px-3 py-2 border border-gray-300 rounded-md text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+          />
+          <p className="mt-1 text-xs text-gray-500">How often the runner checks ServiceNow for new tickets (minimum 5s)</p>
+        </div>
+        <div>
+          <label htmlFor="runner-human-timeout" className="block text-sm font-medium text-gray-700 mb-1">
+            Human Wait Timeout (seconds)
+          </label>
+          <input
+            id="runner-human-timeout"
+            type="number"
+            min={30}
+            value={formValues.humanWaitTimeoutSeconds}
+            onChange={(e) => handleFieldChange('humanWaitTimeoutSeconds', Number(e.target.value))}
+            disabled={isSaving}
+            className="w-full px-3 py-2 border border-gray-300 rounded-md text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+          />
+          <p className="mt-1 text-xs text-gray-500">How long to wait for a human response before the runner auto-resumes</p>
+        </div>
+        <div>
+          <label htmlFor="runner-max-resume" className="block text-sm font-medium text-gray-700 mb-1">
+            Max Auto-Resume Attempts
+          </label>
+          <input
+            id="runner-max-resume"
+            type="number"
+            min={0}
+            max={10}
+            value={formValues.maxAutoResumeAttempts}
+            onChange={(e) => handleFieldChange('maxAutoResumeAttempts', Number(e.target.value))}
+            disabled={isSaving}
+            className="w-full px-3 py-2 border border-gray-300 rounded-md text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+          />
+          <p className="mt-1 text-xs text-gray-500">Number of times the runner will attempt to resume a stopped workflow before escalating</p>
+        </div>
+        <div>
+          <label htmlFor="runner-environment" className="block text-sm font-medium text-gray-700 mb-1">
+            Environment Label
+          </label>
+          <select
+            id="runner-environment"
+            value={formValues.environmentLabel}
+            onChange={(e) => handleFieldChange('environmentLabel', e.target.value)}
+            disabled={isSaving}
+            className="w-full px-3 py-2 border border-gray-300 rounded-md text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+          >
+            {ENVIRONMENT_LABELS.map((envLabel) => (
+              <option key={envLabel} value={envLabel}>
+                {envLabel.charAt(0).toUpperCase() + envLabel.slice(1)}
+              </option>
+            ))}
+          </select>
+          <p className="mt-1 text-xs text-gray-500">Identifies which environment this runner instance belongs to</p>
+        </div>
+        <div className="md:col-span-2">
+          <label htmlFor="runner-checkpoint-dir" className="block text-sm font-medium text-gray-700 mb-1">
+            Checkpoint Directory
+          </label>
+          <input
+            id="runner-checkpoint-dir"
+            type="text"
+            value={formValues.checkpointDirectory}
+            onChange={(e) => handleFieldChange('checkpointDirectory', e.target.value)}
+            disabled={isSaving}
+            placeholder=".hitl_checkpoints"
+            className="w-full px-3 py-2 border border-gray-300 rounded-md text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+          />
+          <p className="mt-1 text-xs text-gray-500">Directory where the runner stores workflow state checkpoints for resume-on-restart</p>
+        </div>
+      </div>
+      <div className="flex items-center gap-4 pt-2">
+        <button
+          type="submit"
+          disabled={isSaving}
+          className="bg-blue-600 text-white px-5 py-2 rounded-md text-sm font-medium hover:bg-blue-700 disabled:opacity-50"
+        >
+          {isSaving ? 'Saving...' : 'Save Settings'}
+        </button>
+        {saveSuccessMessage && (
+          <span className="text-sm font-medium text-green-700">✓ {saveSuccessMessage}</span>
+        )}
+      </div>
+    </form>
+  );
+}
+
+// ── Main page component ─────────────────────────────────────────────────────
+
+/**
+ * WatcherManager — System Configuration page.
+ * Provides tabbed forms for ServiceNow connection, Jira integration, and
+ * Runner settings. All data is loaded from and saved to the real config API.
  */
 export default function WatcherManager() {
-  const [watchers, setWatchers] = useState<Watcher[]>([]);
+  const [activeTabId, setActiveTabId] = useState<ConfigTabId>('servicenow');
+  const [adminConfig, setAdminConfig] = useState<AdminConsoleConfig | null>(null);
   const [isLoading, setIsLoading] = useState(true);
-  const [isFormVisible, setIsFormVisible] = useState(false);
-  const [isSubmitting, setIsSubmitting] = useState(false);
-  const [testResultMap, setTestResultMap] = useState<Record<string, TestResult>>({});
-  const [testingWatcherId, setTestingWatcherId] = useState<string | null>(null);
-  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [loadErrorMessage, setLoadErrorMessage] = useState<string | null>(null);
+  const [isSaving, setIsSaving] = useState(false);
+  const [saveErrorMessage, setSaveErrorMessage] = useState<string | null>(null);
 
-  /**
-   * Fetch the list of all watchers from the API
-   */
-  const fetchWatcherList = async () => {
+  const fetchConfiguration = async () => {
+    setIsLoading(true);
+    setLoadErrorMessage(null);
     try {
-      setIsLoading(true);
-      setErrorMessage(null);
-      const fetchedWatchers = await getWatchers();
-      setWatchers(fetchedWatchers);
-    } catch (error) {
-      setErrorMessage('Failed to load watchers. Please try again.');
-      console.error('Error fetching watchers:', error);
+      const fetchedConfig = await getAdminConfig();
+      setAdminConfig(fetchedConfig);
+    } catch {
+      setLoadErrorMessage('Failed to load configuration. Please check the server is running.');
     } finally {
       setIsLoading(false);
     }
   };
 
-  /**
-   * Create a new watcher with the provided configuration
-   */
-  const handleCreateWatcher = async (
-    name: string,
-    sourceType: Watcher['sourceType'],
-    config: Record<string, string>
-  ) => {
-    try {
-      setIsSubmitting(true);
-      setErrorMessage(null);
-
-      // isActive is set server-side on creation; omit from payload
-      const newWatcher = await createWatcher({
-        name,
-        sourceType,
-        config,
-      });
-
-      setWatchers([...watchers, newWatcher]);
-      setIsFormVisible(false);
-    } catch (error) {
-      setErrorMessage('Failed to create watcher. Please try again.');
-      console.error('Error creating watcher:', error);
-      throw error;
-    } finally {
-      setIsSubmitting(false);
-    }
-  };
-
-  /**
-   * Delete a watcher by ID and refresh the list
-   */
-  const handleDeleteWatcher = async (watcherId: string) => {
-    try {
-      setErrorMessage(null);
-      await deleteWatcher(watcherId);
-      setWatchers(watchers.filter((watcher) => watcher.id !== watcherId));
-      // Clear test result for deleted watcher
-      const updatedResults = { ...testResultMap };
-      delete updatedResults[watcherId];
-      setTestResultMap(updatedResults);
-    } catch (error) {
-      setErrorMessage('Failed to delete watcher. Please try again.');
-      console.error('Error deleting watcher:', error);
-    }
-  };
-
-  /**
-   * Test the connection for a specific watcher and display the result inline
-   */
-  const handleTestConnection = async (watcherId: string) => {
-    try {
-      setTestingWatcherId(watcherId);
-      setErrorMessage(null);
-
-      const result = await testWatcherConnection(watcherId);
-
-      setTestResultMap({
-        ...testResultMap,
-        [watcherId]: result,
-      });
-    } catch (error) {
-      setTestResultMap({
-        ...testResultMap,
-        [watcherId]: {
-          success: false,
-          message: 'Connection test failed due to network error',
-        },
-      });
-      console.error('Error testing connection:', error);
-    } finally {
-      setTestingWatcherId(null);
-    }
-  };
-
-  /**
-   * Cancel form and hide it
-   */
-  const handleCancelForm = () => {
-    setIsFormVisible(false);
-  };
-
-  // Load watchers on component mount
   useEffect(() => {
-    fetchWatcherList();
+    fetchConfiguration();
   }, []);
 
+  const handleSaveServiceNow = async (config: ServiceNowConfig) => {
+    setIsSaving(true);
+    setSaveErrorMessage(null);
+    try {
+      const savedConfig = await saveServiceNowConfig(config);
+      setAdminConfig((previous) => previous ? { ...previous, servicenow: savedConfig } : previous);
+    } catch {
+      setSaveErrorMessage('Failed to save ServiceNow settings. Please try again.');
+      throw new Error('Save failed');
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  const handleSaveJira = async (config: JiraConfig) => {
+    setIsSaving(true);
+    setSaveErrorMessage(null);
+    try {
+      const savedConfig = await saveJiraConfig(config);
+      setAdminConfig((previous) => previous ? { ...previous, jira: savedConfig } : previous);
+    } catch {
+      setSaveErrorMessage('Failed to save Jira settings. Please try again.');
+      throw new Error('Save failed');
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  const handleSaveRunner = async (config: RunnerConfig) => {
+    setIsSaving(true);
+    setSaveErrorMessage(null);
+    try {
+      const savedConfig = await saveRunnerConfig(config);
+      setAdminConfig((previous) => previous ? { ...previous, runner: savedConfig } : previous);
+    } catch {
+      setSaveErrorMessage('Failed to save Runner settings. Please try again.');
+      throw new Error('Save failed');
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  if (isLoading) {
+    return <div className="p-6 text-center py-16 text-gray-600">Loading configuration...</div>;
+  }
+
+  if (loadErrorMessage) {
+    return (
+      <div className="p-6">
+        <div className="bg-red-50 border border-red-200 text-red-800 px-4 py-3 rounded-md text-sm mb-4">
+          {loadErrorMessage}
+        </div>
+        <button
+          onClick={fetchConfiguration}
+          className="bg-blue-600 text-white px-4 py-2 rounded-md text-sm font-medium hover:bg-blue-700"
+        >
+          Retry
+        </button>
+      </div>
+    );
+  }
+
   return (
-    <div className="p-6">
+    <div className="p-6 max-w-5xl">
       <div className="mb-6">
-        <h1 className="text-2xl font-bold text-gray-900">Watcher Management</h1>
+        <h1 className="text-2xl font-bold text-gray-900">System Configuration</h1>
         <p className="text-sm text-gray-600 mt-1">
-          Configure and monitor external system integrations for ticket ingestion
+          Configure your ServiceNow connection, Jira integration, and workflow runner settings
         </p>
       </div>
 
-      {errorMessage && (
+      {saveErrorMessage && (
         <div className="mb-4 bg-red-50 border border-red-200 text-red-800 px-4 py-3 rounded-md text-sm">
-          {errorMessage}
+          {saveErrorMessage}
         </div>
       )}
 
-      {!isFormVisible && (
-        <button
-          onClick={() => setIsFormVisible(true)}
-          className="bg-blue-600 text-white px-4 py-2 rounded-md text-sm font-medium hover:bg-blue-700 mb-6"
-        >
-          Add Watcher
-        </button>
-      )}
+      <TabBar
+        tabs={[...CONFIGURATION_TABS]}
+        activeTabId={activeTabId}
+        onTabChange={(tabId) => setActiveTabId(tabId as ConfigTabId)}
+      />
 
-      {isFormVisible && (
-        <WatcherForm
-          onSubmit={handleCreateWatcher}
-          onCancel={handleCancelForm}
-          isSubmitting={isSubmitting}
+      {activeTabId === 'servicenow' && (
+        <ServiceNowTab
+          initialConfig={adminConfig?.servicenow}
+          isSaving={isSaving}
+          onSave={handleSaveServiceNow}
         />
       )}
-
-      {isLoading ? (
-        <div className="text-center py-12 text-gray-600">Loading watchers...</div>
-      ) : watchers.length === 0 ? (
-        <div className="text-center py-12 text-gray-500">
-          No watchers configured. Click "Add Watcher" to create one.
-        </div>
-      ) : (
-        <div className="bg-white border border-gray-200 rounded-lg overflow-hidden">
-          <table className="min-w-full divide-y divide-gray-200">
-            <thead className="bg-gray-50">
-              <tr>
-                <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
-                  Name
-                </th>
-                <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
-                  Source Type
-                </th>
-                <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
-                  Status
-                </th>
-                <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
-                  Last Sync
-                </th>
-                <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
-                  Actions
-                </th>
-              </tr>
-            </thead>
-            <tbody className="bg-white">
-              {watchers.map((watcher) => (
-                <WatcherRow
-                  key={watcher.id}
-                  watcher={watcher}
-                  onDelete={handleDeleteWatcher}
-                  onTest={handleTestConnection}
-                  testResult={testResultMap[watcher.id]}
-                  isTestingConnection={testingWatcherId === watcher.id}
-                />
-              ))}
-            </tbody>
-          </table>
-        </div>
+      {activeTabId === 'jira' && (
+        <JiraTab
+          initialConfig={adminConfig?.jira}
+          isSaving={isSaving}
+          onSave={handleSaveJira}
+        />
+      )}
+      {activeTabId === 'runner' && (
+        <RunnerTab
+          initialConfig={adminConfig?.runner ?? DEFAULT_RUNNER_CONFIG}
+          isSaving={isSaving}
+          onSave={handleSaveRunner}
+        />
       )}
     </div>
   );

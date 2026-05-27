@@ -1,16 +1,18 @@
 // API client — centralizes all HTTP communication with the FastAPI backend.
-// When the backend is unavailable, mock data is returned so UI development
-// can proceed without a running server.
+// Mock data fallbacks are only used for pages that are not being rebuilt (workflows, stop events).
+// All config endpoints call the real API and surface errors rather than hiding them.
 import axios from 'axios';
 import type {
   Workflow,
-  Watcher,
   StopEvent,
-  NotificationRoute,
   ApprovalPayload,
   CreateWorkflowPayload,
-  CreateWatcherPayload,
-  CreateRoutePayload,
+  ServiceNowConfig,
+  JiraConfig,
+  RunnerConfig,
+  ValidationConfig,
+  NotificationChannel,
+  AdminConsoleConfig,
 } from '../types';
 
 // ── Constants ──────────────────────────────────────────────────────────────
@@ -18,7 +20,7 @@ import type {
 const API_BASE_URL = '/api';
 const REQUEST_TIMEOUT_MS = 10_000;
 
-// ── Mock data (used when backend is unreachable) ───────────────────────────
+// ── Mock data (used only for pages that are not being rebuilt) ────────────
 
 const MOCK_WORKFLOWS: Workflow[] = [
   {
@@ -36,25 +38,6 @@ const MOCK_WORKFLOWS: Workflow[] = [
     gapQuestions: ['What systems are affected?'],
     createdAt: new Date(Date.now() - 86400000 * 7).toISOString(),
     updatedAt: new Date(Date.now() - 86400000 * 2).toISOString(),
-  },
-];
-
-const MOCK_WATCHERS: Watcher[] = [
-  {
-    id: 'w-001',
-    name: 'ServiceNow Production',
-    sourceType: 'ServiceNow',
-    config: { instance: 'company.service-now.com', table: 'incident' },
-    isActive: true,
-    lastSyncAt: new Date(Date.now() - 3600000).toISOString(),
-  },
-  {
-    id: 'w-002',
-    name: 'Jira Engineering Board',
-    sourceType: 'Jira',
-    config: { project: 'ENG', server: 'company.atlassian.net' },
-    isActive: false,
-    lastSyncAt: null,
   },
 ];
 
@@ -91,23 +74,6 @@ const MOCK_STOP_EVENTS: StopEvent[] = [
     resolvedAt: null,
     resolutionNotes: null,
     responderEmail: null,
-  },
-];
-
-const MOCK_ROUTES: NotificationRoute[] = [
-  {
-    id: 'r-001',
-    name: 'Engineering Alerts',
-    webhookUrl: 'https://discord.com/api/webhooks/xxx/yyy',
-    isValid: true,
-    lastNotificationAt: new Date(Date.now() - 3600000).toISOString(),
-  },
-  {
-    id: 'r-002',
-    name: 'Management Dashboard',
-    webhookUrl: 'https://discord.com/api/webhooks/aaa/bbb',
-    isValid: false,
-    lastNotificationAt: null,
   },
 ];
 
@@ -183,38 +149,6 @@ export async function deleteWorkflow(workflowId: string): Promise<void> {
   await httpClient.delete(`/workflows/${workflowId}`);
 }
 
-// ── Watcher API ───────────────────────────────────────────────────────────
-
-/** Retrieves all configured watchers (ServiceNow/Jira integrations) */
-export async function getWatchers(): Promise<Watcher[]> {
-  return callWithMockFallback(
-    async () => {
-      const response = await httpClient.get<Watcher[]>('/watchers');
-      return response.data;
-    },
-    MOCK_WATCHERS,
-  );
-}
-
-/** Creates a new watcher integration */
-export async function createWatcher(payload: CreateWatcherPayload): Promise<Watcher> {
-  const response = await httpClient.post<Watcher>('/watchers', payload);
-  return response.data;
-}
-
-/** Removes a watcher integration by ID */
-export async function deleteWatcher(watcherId: string): Promise<void> {
-  await httpClient.delete(`/watchers/${watcherId}`);
-}
-
-/** Tests connectivity for a watcher by triggering a backend health check */
-export async function testWatcherConnection(watcherId: string): Promise<{ success: boolean; message: string }> {
-  const response = await httpClient.post<{ success: boolean; message: string }>(
-    `/watchers/${watcherId}/test`,
-  );
-  return response.data;
-}
-
 // ── Stop Events API ───────────────────────────────────────────────────────
 
 /** Retrieves all stop events (workflow pauses requiring human review) */
@@ -244,34 +178,257 @@ export async function submitStopEventDecision(
   return response.data;
 }
 
+// ── Config API — snake_case ↔ camelCase mappers ───────────────────────────
+// The FastAPI backend uses snake_case field names; the TypeScript frontend uses camelCase.
+// Each mapper converts between the two representations.
+
+/** Maps a ServiceNow config from the API's snake_case shape to our TypeScript interface */
+function mapServiceNowFromApi(raw: Record<string, unknown>): ServiceNowConfig {
+  return {
+    instanceUrl: String(raw['instance_url'] ?? ''),
+    username: String(raw['username'] ?? ''),
+    password: String(raw['password'] ?? ''),
+    tableName: String(raw['table_name'] ?? 'incident'),
+    pollQueryFilter: String(raw['poll_query_filter'] ?? 'active=true'),
+    pollTicketLimit: Number(raw['poll_ticket_limit'] ?? 10),
+    requestTimeoutSeconds: Number(raw['request_timeout_seconds'] ?? 20),
+    fieldTitle: String(raw['field_title'] ?? 'short_description'),
+    fieldDescription: String(raw['field_description'] ?? 'description'),
+    fieldRequesterRole: String(raw['field_requester_role'] ?? 'u_requester_role'),
+    writebackReadyComment: String(raw['writeback_ready_comment'] ?? ''),
+    writebackReadyState: String(raw['writeback_ready_state'] ?? '2'),
+    webhookSecret: String(raw['webhook_secret'] ?? ''),
+  };
+}
+
+/** Maps a ServiceNow config from our TypeScript interface to the API's snake_case shape */
+function mapServiceNowToApi(config: ServiceNowConfig): Record<string, unknown> {
+  return {
+    instance_url: config.instanceUrl,
+    username: config.username,
+    password: config.password,
+    table_name: config.tableName,
+    poll_query_filter: config.pollQueryFilter,
+    poll_ticket_limit: config.pollTicketLimit,
+    request_timeout_seconds: config.requestTimeoutSeconds,
+    field_title: config.fieldTitle,
+    field_description: config.fieldDescription,
+    field_requester_role: config.fieldRequesterRole,
+    writeback_ready_comment: config.writebackReadyComment,
+    writeback_ready_state: config.writebackReadyState,
+    webhook_secret: config.webhookSecret,
+  };
+}
+
+/** Maps a Jira config from the API's snake_case shape to our TypeScript interface */
+function mapJiraFromApi(raw: Record<string, unknown>): JiraConfig {
+  return {
+    baseUrl: String(raw['base_url'] ?? ''),
+    username: String(raw['username'] ?? ''),
+    apiToken: String(raw['api_token'] ?? ''),
+    projectKey: String(raw['project_key'] ?? 'SDLC'),
+    defaultIssueType: String(raw['default_issue_type'] ?? 'Story'),
+    defaultPriority: String(raw['default_priority'] ?? 'Medium'),
+    apiVersion: String(raw['api_version'] ?? '2'),
+    autoLabels: Array.isArray(raw['auto_labels']) ? (raw['auto_labels'] as string[]) : [],
+  };
+}
+
+/** Maps a Jira config from our TypeScript interface to the API's snake_case shape */
+function mapJiraToApi(config: JiraConfig): Record<string, unknown> {
+  return {
+    base_url: config.baseUrl,
+    username: config.username,
+    api_token: config.apiToken,
+    project_key: config.projectKey,
+    default_issue_type: config.defaultIssueType,
+    default_priority: config.defaultPriority,
+    api_version: config.apiVersion,
+    auto_labels: config.autoLabels,
+  };
+}
+
+/** Maps a runner config from the API's snake_case shape to our TypeScript interface */
+function mapRunnerFromApi(raw: Record<string, unknown>): RunnerConfig {
+  return {
+    pollIntervalSeconds: Number(raw['poll_interval_seconds'] ?? 15),
+    humanWaitTimeoutSeconds: Number(raw['human_wait_timeout_seconds'] ?? 300),
+    maxAutoResumeAttempts: Number(raw['max_auto_resume_attempts'] ?? 3),
+    checkpointDirectory: String(raw['checkpoint_directory'] ?? '.hitl_checkpoints'),
+    environmentLabel: String(raw['environment_label'] ?? 'development'),
+  };
+}
+
+/** Maps a runner config from our TypeScript interface to the API's snake_case shape */
+function mapRunnerToApi(config: RunnerConfig): Record<string, unknown> {
+  return {
+    poll_interval_seconds: config.pollIntervalSeconds,
+    human_wait_timeout_seconds: config.humanWaitTimeoutSeconds,
+    max_auto_resume_attempts: config.maxAutoResumeAttempts,
+    checkpoint_directory: config.checkpointDirectory,
+    environment_label: config.environmentLabel,
+  };
+}
+
+/** Maps a validation config from the API's snake_case shape to our TypeScript interface */
+function mapValidationFromApi(raw: Record<string, unknown>): ValidationConfig {
+  return {
+    businessValueKeywords: Array.isArray(raw['business_value_keywords'])
+      ? (raw['business_value_keywords'] as string[])
+      : [],
+    userPersonaKeywords: Array.isArray(raw['user_persona_keywords'])
+      ? (raw['user_persona_keywords'] as string[])
+      : [],
+    acceptanceCriteriaKeywords: Array.isArray(raw['acceptance_criteria_keywords'])
+      ? (raw['acceptance_criteria_keywords'] as string[])
+      : [],
+    minWordsForLlm: Number(raw['min_words_for_llm'] ?? 20),
+    maxGapQuestions: Number(raw['max_gap_questions'] ?? 4),
+  };
+}
+
+/** Maps a validation config from our TypeScript interface to the API's snake_case shape */
+function mapValidationToApi(config: ValidationConfig): Record<string, unknown> {
+  return {
+    business_value_keywords: config.businessValueKeywords,
+    user_persona_keywords: config.userPersonaKeywords,
+    acceptance_criteria_keywords: config.acceptanceCriteriaKeywords,
+    min_words_for_llm: config.minWordsForLlm,
+    max_gap_questions: config.maxGapQuestions,
+  };
+}
+
+/** Maps a notification channel from the API's snake_case shape to our TypeScript interface */
+function mapChannelFromApi(raw: Record<string, unknown>): NotificationChannel {
+  return {
+    channelName: String(raw['channel_name'] ?? ''),
+    platform: String(raw['platform'] ?? 'discord') as NotificationChannel['platform'],
+    webhookUrl: String(raw['webhook_url'] ?? ''),
+    isEnabled: Boolean(raw['is_enabled'] ?? true),
+    notifyOnStop: Boolean(raw['notify_on_stop'] ?? true),
+    notifyOnComplete: Boolean(raw['notify_on_complete'] ?? false),
+    notifyOnError: Boolean(raw['notify_on_error'] ?? true),
+  };
+}
+
+/** Maps a notification channel from our TypeScript interface to the API's snake_case shape */
+function mapChannelToApi(channel: NotificationChannel): Record<string, unknown> {
+  return {
+    channel_name: channel.channelName,
+    platform: channel.platform,
+    webhook_url: channel.webhookUrl,
+    is_enabled: channel.isEnabled,
+    notify_on_stop: channel.notifyOnStop,
+    notify_on_complete: channel.notifyOnComplete,
+    notify_on_error: channel.notifyOnError,
+  };
+}
+
+// ── Config API ────────────────────────────────────────────────────────────
+
+/** Retrieves the full admin console configuration, including all sub-sections */
+export async function getAdminConfig(): Promise<AdminConsoleConfig> {
+  const response = await httpClient.get<Record<string, unknown>>('/config');
+  const raw = response.data;
+
+  return {
+    configId: String(raw['config_id'] ?? ''),
+    configName: String(raw['config_name'] ?? 'Default Config'),
+    isActive: Boolean(raw['is_active'] ?? true),
+    servicenow: raw['servicenow']
+      ? mapServiceNowFromApi(raw['servicenow'] as Record<string, unknown>)
+      : undefined,
+    jira: raw['jira']
+      ? mapJiraFromApi(raw['jira'] as Record<string, unknown>)
+      : undefined,
+    runner: mapRunnerFromApi(
+      (raw['runner'] as Record<string, unknown>) ?? {}
+    ),
+    validation: mapValidationFromApi(
+      (raw['validation'] as Record<string, unknown>) ?? {}
+    ),
+    notificationChannels: Array.isArray(raw['notification_channels'])
+      ? (raw['notification_channels'] as Record<string, unknown>[]).map(mapChannelFromApi)
+      : [],
+  };
+}
+
+/** Saves the ServiceNow connection settings and returns the updated config */
+export async function saveServiceNowConfig(config: ServiceNowConfig): Promise<ServiceNowConfig> {
+  const response = await httpClient.put<Record<string, unknown>>(
+    '/config/servicenow',
+    mapServiceNowToApi(config),
+  );
+  return mapServiceNowFromApi(response.data);
+}
+
+/** Saves the Jira connection settings and returns the updated config */
+export async function saveJiraConfig(config: JiraConfig): Promise<JiraConfig> {
+  const response = await httpClient.put<Record<string, unknown>>(
+    '/config/jira',
+    mapJiraToApi(config),
+  );
+  return mapJiraFromApi(response.data);
+}
+
+/** Saves the workflow runner settings and returns the updated config */
+export async function saveRunnerConfig(config: RunnerConfig): Promise<RunnerConfig> {
+  const response = await httpClient.put<Record<string, unknown>>(
+    '/config/runner',
+    mapRunnerToApi(config),
+  );
+  return mapRunnerFromApi(response.data);
+}
+
+/** Saves the validation keyword lists and thresholds, returns the updated config */
+export async function saveValidationConfig(config: ValidationConfig): Promise<ValidationConfig> {
+  const response = await httpClient.put<Record<string, unknown>>(
+    '/config/validation',
+    mapValidationToApi(config),
+  );
+  return mapValidationFromApi(response.data);
+}
+
+/** Adds a new notification channel and returns the created channel */
+export async function addNotificationChannel(channel: NotificationChannel): Promise<NotificationChannel> {
+  const response = await httpClient.post<Record<string, unknown>>(
+    '/config/channels',
+    mapChannelToApi(channel),
+  );
+  return mapChannelFromApi(response.data);
+}
+
+/** Removes a notification channel by its display name */
+export async function deleteNotificationChannel(channelName: string): Promise<void> {
+  await httpClient.delete(`/config/channels/${encodeURIComponent(channelName)}`);
+}
+
+/** Tests the ServiceNow connection using the currently saved credentials */
+export async function testServiceNowConnection(): Promise<{ success: boolean; message: string }> {
+  const response = await httpClient.post<{ success: boolean; message: string }>(
+    '/config/test-servicenow',
+  );
+  return response.data;
+}
+
+/** Tests the Jira connection using the currently saved credentials */
+export async function testJiraConnection(): Promise<{ success: boolean; message: string }> {
+  const response = await httpClient.post<{ success: boolean; message: string }>(
+    '/config/test-jira',
+  );
+  return response.data;
+}
+
+/** Sends a test message to the named notification channel */
+export async function testNotificationChannel(
+  channelName: string,
+): Promise<{ success: boolean; message: string }> {
+  const response = await httpClient.post<{ success: boolean; message: string }>(
+    `/config/test-notification/${encodeURIComponent(channelName)}`,
+  );
+  return response.data;
+}
+
 // ── Notification Routes API ───────────────────────────────────────────────
 
-/** Retrieves all configured Discord notification routes */
-export async function getNotificationRoutes(): Promise<NotificationRoute[]> {
-  return callWithMockFallback(
-    async () => {
-      const response = await httpClient.get<NotificationRoute[]>('/routes');
-      return response.data;
-    },
-    MOCK_ROUTES,
-  );
-}
-
-/** Creates a new Discord notification route */
-export async function createNotificationRoute(payload: CreateRoutePayload): Promise<NotificationRoute> {
-  const response = await httpClient.post<NotificationRoute>('/routes', payload);
-  return response.data;
-}
-
-/** Removes a notification route by ID */
-export async function deleteNotificationRoute(routeId: string): Promise<void> {
-  await httpClient.delete(`/routes/${routeId}`);
-}
-
-/** Sends a test message to verify a Discord webhook is functioning */
-export async function testDiscordWebhook(routeId: string): Promise<{ success: boolean; message: string }> {
-  const response = await httpClient.post<{ success: boolean; message: string }>(
-    `/routes/${routeId}/test`,
-  );
-  return response.data;
-}
+// (Legacy route functions removed — replaced by config channel API above)

@@ -16,10 +16,29 @@ This walkthrough demonstrates both end-to-end workflow routes, observability tra
 From `workflow-poc`:
 
 ```powershell
-python demo_leadership_walkthrough.py
+python demo_leadership_walkthrough.py --mode auto
 ```
 
-The script writes `leadership_demo_results.json` in the same directory.
+The script writes `leadership_demo_results.json` in the same directory by default. When `HITL_CHECKPOINTS_DIR` is set, the file is written into that shared checkpoint directory so Docker and local proof runs can persist the evidence artifact outside the script directory.
+Auto mode attempts live integrations first and falls back to deterministic demo mode when required runtime values are still missing.
+
+For continuous live processing:
+
+```powershell
+python continuous_live_runner.py
+```
+
+The runtime bootstrap reads vault metadata from local Forge `/api/vault/entries` endpoints to infer base URLs. Secret values are never read from metadata, and credentials are expected through vault auto-injected environment variables.
+
+For live ServiceNow tickets that pass DOR, the workflow adds the comment `DOR Met, proceed to dev` to the source incident and moves the record into the configured working state after Jira creation succeeds. The target state defaults to `2` (`In Progress`) and can be overridden with `SERVICE_NOW_READY_STATE`.
+
+To require human checkpoint approval instead of synthetic auto-resume:
+
+```powershell
+python continuous_live_runner.py --no-auto-resume-not-ready --checkpoint-dir .hitl_checkpoints
+```
+
+Run `python hitl_tui_main.py --checkpoint-dir .hitl_checkpoints` in a second terminal so the operator can approve or modify the waiting checkpoint.
 
 ## Expected Demo Outcomes
 
@@ -27,6 +46,7 @@ The script writes `leadership_demo_results.json` in the same directory.
 - Not-ready scenario shows at least one generated Product Owner clarification question.
 - Workflow status reaches `COMPLETED` after resume.
 - Trace envelopes are emitted in logs for workflow start, validation, gap interruption/resume, Jira completion, and workflow completion.
+- In live mode, ready ServiceNow incidents are commented and moved forward, while incomplete incidents remain blocked in the waiting-for-clarification path.
 
 ## Error Handling and Retry Paths
 

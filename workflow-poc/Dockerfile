@@ -9,7 +9,7 @@
 # - Volume mounts for persistent state (checkpoints, audit trail)
 # - Multi-stage build optimizes layer caching
 
-FROM python:3.14-slim
+FROM python:3.13-slim
 
 # Set working directory for all subsequent commands
 WORKDIR /app
@@ -29,15 +29,16 @@ RUN pip install --no-cache-dir -r requirements.txt
 # ────────────────────────────────────────────────────────────
 # Copy minimal files needed for runtime (excludes dev artifacts, docs, tests)
 
-COPY hitl_*.py .
-COPY fetch_from_vault.py .
 COPY entrypoint.sh .
+COPY *.py .
 
 # ────────────────────────────────────────────────────────────
 # STEP 3: Configure Entrypoint Permissions
 # ────────────────────────────────────────────────────────────
+# Windows checkouts can inject CRLF line endings into shell scripts, so the
+# image normalizes the entrypoint before marking it executable.
 
-RUN chmod +x entrypoint.sh
+RUN sed -i 's/\r$//' entrypoint.sh && chmod +x entrypoint.sh
 
 # ────────────────────────────────────────────────────────────
 # STEP 4: Create Non-Root User (Security Best Practice)

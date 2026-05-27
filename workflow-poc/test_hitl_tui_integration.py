@@ -410,6 +410,21 @@ class TestHITLTUIIntegration(unittest.TestCase):
         self.assertEqual(parsed_args.poll_interval_seconds, 1.5)
         self.assertTrue(parsed_args.auto_start_runner)
         self.assertEqual(parsed_args.audit_log_file, '/tmp/custom_audit.jsonl')
+
+    def test_launcher_run_handles_non_interactive_exit(self):
+        """
+        Regression for launcher/server wiring: launcher.run should construct the server
+        correctly and exit cleanly when standard input is unavailable.
+        """
+        launcher = HITLTUILauncher(
+            checkpoint_directory=str(self.checkpoint_directory_path),
+            audit_log_file_path=str(self.audit_log_path),
+        )
+
+        with patch("builtins.input", side_effect=EOFError):
+            exit_code = launcher.run()
+
+        self.assertEqual(exit_code, 0)
     
     def test_launcher_initialization_creates_checkpoint_dir_if_missing(self):
         """

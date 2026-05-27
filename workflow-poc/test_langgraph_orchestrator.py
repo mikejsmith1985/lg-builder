@@ -7,11 +7,13 @@ and robust state transitions across ready/not-ready/error paths.
 
 from __future__ import annotations
 
+import os
 import tempfile
 
 import pytest
 
-from langgraph_orchestrator import FileStateCheckpointer, LangGraphWorkflowOrchestrator
+from intake_logic import ServiceNowApiError
+from langgraph_orchestrator import FileStateCheckpointer, LangGraphWorkflowOrchestrator, SQLiteStateCheckpointer
 
 
 class StaticAsyncService:
@@ -28,6 +30,52 @@ class StaticAsyncService:
         selected_response = self.response_sequence[self.invocation_count]
         self.invocation_count += 1
         return selected_response
+
+
+class StaticServiceNowOutboundStub:
+    """Synchronous stub that records ServiceNow write-back attempts."""
+
+    def __init__(self, should_raise_error: bool = False):
+        self.should_raise_error = should_raise_error
+        self.mark_ready_invocations: list[dict] = []
+
+    def mark_ticket_ready_for_development(
+        self,
+        ticket_record_identifier: str,
+        jira_issue_id: str,
+        jira_issue_url: str | None,
+    ) -> None:
+        self.mark_ready_invocations.append(
+            {
+                "ticket_record_identifier": ticket_record_identifier,
+                "jira_issue_id": jira_issue_id,
+                "jira_issue_url": jira_issue_url,
+            }
+        )
+        if self.should_raise_error:
+            raise ServiceNowApiError("ServiceNow write-back failed")
+
+
+def test_sqlite_checkpointer_round_trips_state_payload():
+    """GIVEN a SQLite-backed store WHEN state is saved THEN the same payload can be reloaded."""
+    with tempfile.TemporaryDirectory() as temporary_directory:
+        database_path = os.path.join(temporary_directory, "workflow_state.sqlite3")
+        state_checkpointer = SQLiteStateCheckpointer(database_path=database_path)
+
+        state_checkpointer.save_state(
+            "run-123",
+            {
+                "workflow_status": "WAITING_PO_INPUT",
+                "jira_issue_id": None,
+                "po_questions": ["Please define acceptance criteria."],
+            },
+        )
+
+        persisted_state = state_checkpointer.load_state("run-123")
+
+        assert persisted_state is not None
+        assert persisted_state["workflow_status"] == "WAITING_PO_INPUT"
+        assert persisted_state["po_questions"] == ["Please define acceptance criteria."]
 
 
 def _build_minimal_jira_content(summary_text: str) -> dict:
@@ -241,6 +289,220 @@ async def test_orchestrator_interrupts_not_ready_path_and_resumes_with_po_input(
         assert first_execution.route_name == "not_ready_path"
         assert resumed_execution.route_name == "ready_path"
         assert resumed_execution.is_interrupted is False
+
+
+def test_sqlite_checkpointer_default_path_is_platform_safe(monkeypatch, tmp_path):
+    """GIVEN the default SQLite checkpointer WHEN state is persisted THEN the database lives under .workflow_state on every platform."""
+    monkeypatch.chdir(tmp_path)
+
+    state_checkpointer = SQLiteStateCheckpointer()
+    state_checkpointer.save_state("run-safe-default", {"status": "saved"})
+
+    expected_database_path = tmp_path / ".workflow_state" / "workflow_state.sqlite3"
+    assert expected_database_path.exists() is True
+
+
+@pytest.mark.asyncio
+async def test_orchestrator_calls_servicenow_writeback_after_jira_success_for_servicenow_ticket():
+    """GIVEN a ready ServiceNow ticket WHEN Jira creation succeeds THEN the orchestrator writes back to ServiceNow."""
+    with tempfile.TemporaryDirectory() as temporary_directory:
+        servicenow_outbound = StaticServiceNowOutboundStub()
+        workflow_orchestrator = LangGraphWorkflowOrchestrator(
+            intake_service=StaticAsyncService(
+                [
+                    {
+                        "success": True,
+                        "normalized_data": {
+                            "title": "Warehouse notification hardening",
+                            "description": "Business value, persona, acceptance criteria, and constraints are explicit.",
+                            "priority": "High",
+                            "category": "operations",
+                            "requester_name": "Taylor Brooks",
+                            "requester_role": "Operations Lead",
+                            "additional_metadata": {
+                                "source": "ServiceNow",
+                                "source_ticket_id": "sys-id-123",
+                                "source_ticket_number": "INC200001",
+                            },
+                        },
+                        "ticket_id": "INC200001",
+                    }
+                ]
+            ),
+            validator_service=StaticAsyncService(
+                [
+                    {
+                        "success": True,
+                        "validation_result": {
+                            "is_ready": True,
+                            "business_value_found": True,
+                            "user_persona_identified": True,
+                            "acceptance_criteria_explicit": True,
+                            "system_constraints_identified": True,
+                            "missing_criteria": [],
+                            "justification": "Ready for development.",
+                            "criteria_details": [],
+                        },
+                    }
+                ]
+            ),
+            gap_service=StaticAsyncService([]),
+            jira_service=StaticAsyncService(
+                [
+                    {
+                        "success": True,
+                        "jira_content": _build_minimal_jira_content("Warehouse notification hardening"),
+                        "jira_issue_id": "SBRO-200",
+                        "jira_issue_url": "https://example.atlassian.net/browse/SBRO-200",
+                    }
+                ]
+            ),
+            state_checkpointer=FileStateCheckpointer(checkpoint_directory=temporary_directory),
+            servicenow_outbound=servicenow_outbound,
+        )
+
+        execution_result = await workflow_orchestrator.run_workflow(ticket_identifier="INC200001")
+
+        assert execution_result.ticket_state.workflow_status == "COMPLETED"
+        assert execution_result.ticket_state.servicenow_writeback_timestamp is not None
+        assert execution_result.ticket_state.servicenow_writeback_error is None
+        assert servicenow_outbound.mark_ready_invocations == [
+            {
+                "ticket_record_identifier": "sys-id-123",
+                "jira_issue_id": "SBRO-200",
+                "jira_issue_url": "https://example.atlassian.net/browse/SBRO-200",
+            }
+        ]
+
+
+@pytest.mark.asyncio
+async def test_orchestrator_skips_servicenow_writeback_for_non_servicenow_ticket():
+    """GIVEN a ready non-ServiceNow ticket WHEN Jira creation succeeds THEN no ServiceNow write-back is attempted."""
+    with tempfile.TemporaryDirectory() as temporary_directory:
+        servicenow_outbound = StaticServiceNowOutboundStub()
+        workflow_orchestrator = LangGraphWorkflowOrchestrator(
+            intake_service=StaticAsyncService(
+                [
+                    {
+                        "success": True,
+                        "normalized_data": {
+                            "title": "Internal roadmap cleanup",
+                            "description": "Business value, persona, acceptance criteria, and constraints are explicit.",
+                            "priority": "Low",
+                            "category": "planning",
+                            "requester_name": "Parker Diaz",
+                            "requester_role": "Product Manager",
+                            "additional_metadata": {
+                                "source": "Manual",
+                                "source_ticket_id": "manual-123",
+                            },
+                        },
+                        "ticket_id": "ROADMAP-1",
+                    }
+                ]
+            ),
+            validator_service=StaticAsyncService(
+                [
+                    {
+                        "success": True,
+                        "validation_result": {
+                            "is_ready": True,
+                            "business_value_found": True,
+                            "user_persona_identified": True,
+                            "acceptance_criteria_explicit": True,
+                            "system_constraints_identified": True,
+                            "missing_criteria": [],
+                            "justification": "Ready for development.",
+                            "criteria_details": [],
+                        },
+                    }
+                ]
+            ),
+            gap_service=StaticAsyncService([]),
+            jira_service=StaticAsyncService(
+                [
+                    {
+                        "success": True,
+                        "jira_content": _build_minimal_jira_content("Internal roadmap cleanup"),
+                        "jira_issue_id": "SBRO-201",
+                        "jira_issue_url": "https://example.atlassian.net/browse/SBRO-201",
+                    }
+                ]
+            ),
+            state_checkpointer=FileStateCheckpointer(checkpoint_directory=temporary_directory),
+            servicenow_outbound=servicenow_outbound,
+        )
+
+        execution_result = await workflow_orchestrator.run_workflow(ticket_identifier="ROADMAP-1")
+
+        assert execution_result.ticket_state.workflow_status == "COMPLETED"
+        assert execution_result.ticket_state.servicenow_writeback_timestamp is None
+        assert servicenow_outbound.mark_ready_invocations == []
+
+
+@pytest.mark.asyncio
+async def test_orchestrator_keeps_completed_status_when_servicenow_writeback_fails():
+    """GIVEN Jira creation succeeds WHEN ServiceNow write-back fails THEN the workflow still completes and records the error."""
+    with tempfile.TemporaryDirectory() as temporary_directory:
+        workflow_orchestrator = LangGraphWorkflowOrchestrator(
+            intake_service=StaticAsyncService(
+                [
+                    {
+                        "success": True,
+                        "normalized_data": {
+                            "title": "Carrier SLA enforcement",
+                            "description": "Business value, persona, acceptance criteria, and constraints are explicit.",
+                            "priority": "High",
+                            "category": "logistics",
+                            "requester_name": "Morgan Reed",
+                            "requester_role": "Support Manager",
+                            "additional_metadata": {
+                                "source": "ServiceNow",
+                                "source_ticket_id": "sys-id-999",
+                            },
+                        },
+                        "ticket_id": "INC200999",
+                    }
+                ]
+            ),
+            validator_service=StaticAsyncService(
+                [
+                    {
+                        "success": True,
+                        "validation_result": {
+                            "is_ready": True,
+                            "business_value_found": True,
+                            "user_persona_identified": True,
+                            "acceptance_criteria_explicit": True,
+                            "system_constraints_identified": True,
+                            "missing_criteria": [],
+                            "justification": "Ready for development.",
+                            "criteria_details": [],
+                        },
+                    }
+                ]
+            ),
+            gap_service=StaticAsyncService([]),
+            jira_service=StaticAsyncService(
+                [
+                    {
+                        "success": True,
+                        "jira_content": _build_minimal_jira_content("Carrier SLA enforcement"),
+                        "jira_issue_id": "SBRO-202",
+                        "jira_issue_url": "https://example.atlassian.net/browse/SBRO-202",
+                    }
+                ]
+            ),
+            state_checkpointer=FileStateCheckpointer(checkpoint_directory=temporary_directory),
+            servicenow_outbound=StaticServiceNowOutboundStub(should_raise_error=True),
+        )
+
+        execution_result = await workflow_orchestrator.run_workflow(ticket_identifier="INC200999")
+
+        assert execution_result.ticket_state.workflow_status == "COMPLETED"
+        assert execution_result.ticket_state.servicenow_writeback_timestamp is None
+        assert execution_result.ticket_state.servicenow_writeback_error == "ServiceNow write-back failed"
+        assert execution_result.ticket_state.jira_issue_id == "SBRO-202"
 
 
 @pytest.mark.asyncio
