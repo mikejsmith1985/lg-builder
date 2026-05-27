@@ -27,6 +27,7 @@ if (-not $stagedFiles) { exit 0 }
 
 $sourceExtensions = @(".go", ".js", ".jsx", ".ts", ".tsx", ".py", ".rs", ".java", ".cs")
 $testPatterns = @("_test.go", ".test.js", ".test.jsx", ".test.ts", ".test.tsx", ".spec.js", ".spec.jsx", ".spec.ts", ".spec.tsx", "_test.py", "_test.rs")
+$pyTestPrefixPattern = "(?:^|/)(test_[^/]+\.py)$"
 $sourceFiles = $stagedFiles | Where-Object {
     $extension = [System.IO.Path]::GetExtension($_)
     $sourceExtensions -contains $extension
@@ -64,6 +65,8 @@ $newSourceFiles = git diff --cached --name-only --diff-filter=A 2>$null | Where-
 # Exclude files that are themselves test files
 $isTestFile = { param($f)
     foreach ($pattern in $testPatterns) { if ($f -like "*$pattern") { return $true } }
+    # Also recognise Python's test_*.py prefix convention (e.g. test_admin_console.py)
+    if ($f -match $pyTestPrefixPattern) { return $true }
     return $false
 }
 foreach ($newFile in $newSourceFiles) {
@@ -75,6 +78,15 @@ foreach ($newFile in $newSourceFiles) {
     if ($extension -eq ".go") {
         $expectedTest = "${baseName}_test.go"
         if (($stagedFiles -contains $expectedTest) -or (Test-Path $expectedTest)) { $hasTest = $true }
+    } elseif ($extension -eq ".py") {
+        # Python uses both prefix convention (test_module.py) and suffix (_test.py).
+        # Check both so hooks work regardless of which convention the project uses.
+        $fileName = [System.IO.Path]::GetFileName($baseName)
+        $dirName = [System.IO.Path]::GetDirectoryName($baseName)
+        $prefixTestPath = if ($dirName) { "$dirName/test_${fileName}.py" } else { "test_${fileName}.py" }
+        $suffixTestPath = "${baseName}_test.py"
+        if (($stagedFiles -contains $prefixTestPath) -or (Test-Path $prefixTestPath) -or
+            ($stagedFiles -contains $suffixTestPath) -or (Test-Path $suffixTestPath)) { $hasTest = $true }
     } else {
         # JS/TS: check for .test and .spec variants
         foreach ($testSuffix in @(".test$extension", ".spec$extension")) {

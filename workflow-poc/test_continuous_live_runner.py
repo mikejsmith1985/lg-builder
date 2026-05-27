@@ -1,0 +1,416 @@
+"""
+Tests for the continuous live runner polling and recovery behavior.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from pathlib import Path
+
+import pytest
+
+from continuous_live_runner import (
+    SQLiteProcessedTicketRegistry,
+    run_continuous_live_runner,
+    run_single_poll_iteration,
+)
+
+
+@dataclass
+class _FakeTicketState:
+    """Fake workflow ticket state for continuous runner tests."""
+
+    po_questions: list[str]
+    jira_issue_id: str | None = None
+    jira_issue_url: str | None = None
+
+
+@dataclass
+class _FakeExecutionResult:
+    """Fake orchestration execution result for continuous runner tests."""
+
+    run_id: str
+    route_name: str
+    is_interrupted: bool
+    ticket_state: _FakeTicketState
+    checkpoint_id: str | None = None
+
+
+class _FakeServiceNowApiClient:
+    """Stub ServiceNow client that returns deterministic recent tickets."""
+
+    def __init__(self, recent_ticket_payloads: list[dict]):
+        self.recent_ticket_payloads = recent_ticket_payloads
+
+    def fetch_recent_tickets(self, limit: int = 10, query: str = "active=true") -> list[dict]:
+        del limit, query
+        return self.recent_ticket_payloads
+
+
+class _FakeWorkflowOrchestrator:
+    """Stub orchestrator that supports run and optional resume behavior."""
+
+    def __init__(self):
+        self.run_invocations: list[str] = []
+        self.resume_invocations: list[str] = []
+
+    async def run_workflow(self, ticket_identifier: str, intake_fetch_raw_data: bool = False):
+        assert intake_fetch_raw_data is True
+        self.run_invocations.append(ticket_identifier)
+        if ticket_identifier == "INC-FAIL":
+            raise RuntimeError("simulated failure")
+        if ticket_identifier == "INC-002":
+            return _FakeExecutionResult(
+                run_id="run-interrupted",
+                route_name="not_ready_path",
+                is_interrupted=True,
+                ticket_state=_FakeTicketState(po_questions=["What is the SLA?"]),
+                checkpoint_id="checkpoint-interrupted",
+            )
+        return _FakeExecutionResult(
+            run_id=f"run-{ticket_identifier}",
+            route_name="ready_path",
+            is_interrupted=False,
+            ticket_state=_FakeTicketState(
+                po_questions=[],
+                jira_issue_id=f"SBRO-{ticket_identifier[-1]}",
+                jira_issue_url=f"https://example.atlassian.net/browse/SBRO-{ticket_identifier[-1]}",
+            ),
+        )
+
+    async def resume_workflow(self, run_id: str, product_owner_response_text: str):
+        self.resume_invocations.append(run_id)
+        assert "Questions addressed:" in product_owner_response_text
+        return _FakeExecutionResult(
+            run_id=run_id,
+            route_name="ready_path",
+            is_interrupted=False,
+            ticket_state=_FakeTicketState(
+                po_questions=[],
+                jira_issue_id="SBRO-22",
+                jira_issue_url="https://example.atlassian.net/browse/SBRO-22",
+            ),
+        )
+
+
+class _FakeWorkflowOrchestratorWithSecondInterrupt(_FakeWorkflowOrchestrator):
+    """Stub orchestrator that interrupts again after the first human resume."""
+
+    async def resume_workflow(self, run_id: str, product_owner_response_text: str):
+        self.resume_invocations.append(run_id)
+        assert "Questions addressed:" in product_owner_response_text
+        if len(self.resume_invocations) == 1:
+            return _FakeExecutionResult(
+                run_id=run_id,
+                route_name="not_ready_path",
+                is_interrupted=True,
+                ticket_state=_FakeTicketState(po_questions=["Which regions are in scope?"]),
+                checkpoint_id="checkpoint-follow-up",
+            )
+        return _FakeExecutionResult(
+            run_id=run_id,
+            route_name="ready_path",
+            is_interrupted=False,
+            ticket_state=_FakeTicketState(
+                po_questions=[],
+                jira_issue_id="SBRO-23",
+                jira_issue_url="https://example.atlassian.net/browse/SBRO-23",
+            ),
+        )
+
+
+@pytest.mark.asyncio
+async def test_single_poll_iteration_processes_only_new_tickets():
+    """GIVEN processed IDs WHEN polling THEN only unseen tickets are executed."""
+    service_now_api_client = _FakeServiceNowApiClient(
+        [
+            {"number": "INC-001"},
+            {"number": "INC-002"},
+            {"number": "INC-001"},
+        ]
+    )
+    orchestrator = _FakeWorkflowOrchestrator()
+    processed_ticket_identifiers = {"INC-003"}
+
+    iteration_outcomes = await run_single_poll_iteration(
+        service_now_api_client=service_now_api_client,
+        workflow_orchestrator=orchestrator,
+        processed_ticket_identifiers=processed_ticket_identifiers,
+        auto_resume_not_ready=True,
+    )
+
+    assert len(iteration_outcomes) == 2
+    assert {outcome.ticket_identifier for outcome in iteration_outcomes} == {"INC-001", "INC-002"}
+    assert processed_ticket_identifiers == {"INC-001", "INC-002", "INC-003"}
+    assert orchestrator.resume_invocations == ["run-interrupted"]
+
+
+@pytest.mark.asyncio
+async def test_single_poll_iteration_leaves_ticket_pending_when_manual_review_has_no_checkpoint_directory():
+    """GIVEN interrupted execution WHEN manual review has no shared checkpoint directory THEN the ticket stays pending."""
+    service_now_api_client = _FakeServiceNowApiClient([{"number": "INC-002"}])
+    orchestrator = _FakeWorkflowOrchestrator()
+    processed_ticket_identifiers: set[str] = set()
+
+    iteration_outcomes = await run_single_poll_iteration(
+        service_now_api_client=service_now_api_client,
+        workflow_orchestrator=orchestrator,
+        processed_ticket_identifiers=processed_ticket_identifiers,
+        auto_resume_not_ready=False,
+    )
+
+    assert iteration_outcomes == []
+    assert orchestrator.resume_invocations == []
+    assert processed_ticket_identifiers == set()
+
+
+@pytest.mark.asyncio
+async def test_single_poll_iteration_waits_for_human_resume_when_auto_resume_disabled(monkeypatch, tmp_path):
+    """GIVEN interrupted execution WHEN a human approves the checkpoint THEN resume is called with human feedback."""
+    service_now_api_client = _FakeServiceNowApiClient([{"number": "INC-002"}])
+    orchestrator = _FakeWorkflowOrchestrator()
+    processed_ticket_identifiers: set[str] = set()
+
+    async def fake_wait_for_checkpoint_resolution(
+        checkpoint_directory: str,
+        checkpoint_id: str,
+        wait_timeout_seconds: float = 300.0,
+        poll_interval_seconds: float = 15.0,
+    ):
+        del checkpoint_directory, checkpoint_id, wait_timeout_seconds, poll_interval_seconds
+        return {
+            "approval_status": "approved",
+            "approval_notes": "Acceptance criteria: keep the SLA under 5 minutes.",
+        }
+
+    monkeypatch.setattr(
+        "continuous_live_runner.wait_for_checkpoint_resolution",
+        fake_wait_for_checkpoint_resolution,
+    )
+
+    iteration_outcomes = await run_single_poll_iteration(
+        service_now_api_client=service_now_api_client,
+        workflow_orchestrator=orchestrator,
+        processed_ticket_identifiers=processed_ticket_identifiers,
+        auto_resume_not_ready=False,
+        checkpoint_directory=str(tmp_path),
+    )
+
+    assert len(iteration_outcomes) == 1
+    assert iteration_outcomes[0].route_name == "ready_path"
+    assert orchestrator.resume_invocations == ["run-interrupted"]
+
+
+@pytest.mark.asyncio
+async def test_single_poll_iteration_keeps_waiting_when_resume_interrupts_again(monkeypatch, tmp_path):
+    """GIVEN a resumed workflow interrupts again WHEN human approval continues THEN the new checkpoint is also resolved."""
+    service_now_api_client = _FakeServiceNowApiClient([{"number": "INC-002"}])
+    workflow_orchestrator = _FakeWorkflowOrchestratorWithSecondInterrupt()
+    processed_ticket_identifiers: set[str] = set()
+    resolved_checkpoint_payloads = iter(
+        [
+            {
+                "approval_status": "approved",
+                "approval_notes": "Acceptance criteria: keep the SLA under 5 minutes.",
+            },
+            {
+                "approval_status": "approved",
+                "approval_notes": "Regions: North America only.",
+            },
+        ]
+    )
+
+    async def fake_wait_for_checkpoint_resolution(
+        checkpoint_directory: str,
+        checkpoint_id: str,
+        wait_timeout_seconds: float = 300.0,
+        poll_interval_seconds: float = 15.0,
+    ):
+        del checkpoint_directory, checkpoint_id, wait_timeout_seconds, poll_interval_seconds
+        return next(resolved_checkpoint_payloads)
+
+    monkeypatch.setattr(
+        "continuous_live_runner.wait_for_checkpoint_resolution",
+        fake_wait_for_checkpoint_resolution,
+    )
+
+    iteration_outcomes = await run_single_poll_iteration(
+        service_now_api_client=service_now_api_client,
+        workflow_orchestrator=workflow_orchestrator,
+        processed_ticket_identifiers=processed_ticket_identifiers,
+        auto_resume_not_ready=False,
+        checkpoint_directory=str(tmp_path),
+    )
+
+    assert len(iteration_outcomes) == 1
+    assert iteration_outcomes[0].route_name == "ready_path"
+    assert iteration_outcomes[0].jira_issue_id == "SBRO-23"
+    assert workflow_orchestrator.resume_invocations == ["run-interrupted", "run-interrupted"]
+    assert processed_ticket_identifiers == {"INC-002"}
+
+
+@pytest.mark.asyncio
+async def test_single_poll_iteration_leaves_ticket_pending_when_follow_up_checkpoint_times_out(monkeypatch, tmp_path):
+    """GIVEN a resumed workflow interrupts again WHEN no second approval arrives THEN the ticket stays eligible for a later retry."""
+    service_now_api_client = _FakeServiceNowApiClient([{"number": "INC-002"}])
+    workflow_orchestrator = _FakeWorkflowOrchestratorWithSecondInterrupt()
+    processed_ticket_identifiers: set[str] = set()
+    resolved_checkpoint_payloads = iter(
+        [
+            {
+                "approval_status": "approved",
+                "approval_notes": "Acceptance criteria: keep the SLA under 5 minutes.",
+            },
+            None,
+        ]
+    )
+
+    async def fake_wait_for_checkpoint_resolution(
+        checkpoint_directory: str,
+        checkpoint_id: str,
+        wait_timeout_seconds: float = 300.0,
+        poll_interval_seconds: float = 15.0,
+    ):
+        del checkpoint_directory, checkpoint_id, wait_timeout_seconds, poll_interval_seconds
+        return next(resolved_checkpoint_payloads)
+
+    monkeypatch.setattr(
+        "continuous_live_runner.wait_for_checkpoint_resolution",
+        fake_wait_for_checkpoint_resolution,
+    )
+
+    iteration_outcomes = await run_single_poll_iteration(
+        service_now_api_client=service_now_api_client,
+        workflow_orchestrator=workflow_orchestrator,
+        processed_ticket_identifiers=processed_ticket_identifiers,
+        auto_resume_not_ready=False,
+        checkpoint_directory=str(tmp_path),
+    )
+
+    assert iteration_outcomes == []
+    assert workflow_orchestrator.resume_invocations == ["run-interrupted"]
+    assert processed_ticket_identifiers == set()
+
+
+@pytest.mark.asyncio
+async def test_single_poll_iteration_does_not_mark_failed_ticket_as_processed():
+    """GIVEN workflow failure WHEN polling THEN ticket is not marked as processed."""
+    service_now_api_client = _FakeServiceNowApiClient([{"number": "INC-FAIL"}])
+    orchestrator = _FakeWorkflowOrchestrator()
+    processed_ticket_identifiers: set[str] = set()
+
+    iteration_outcomes = await run_single_poll_iteration(
+        service_now_api_client=service_now_api_client,
+        workflow_orchestrator=orchestrator,
+        processed_ticket_identifiers=processed_ticket_identifiers,
+        auto_resume_not_ready=True,
+    )
+
+    assert iteration_outcomes == []
+    assert processed_ticket_identifiers == set()
+
+
+@pytest.mark.asyncio
+async def test_single_poll_iteration_skips_ticket_already_persisted_in_registry(tmp_path):
+    """GIVEN a restart-safe processed ticket registry WHEN polling repeats a ticket THEN the runner skips duplicate work."""
+    service_now_api_client = _FakeServiceNowApiClient([{"number": "INC-001"}])
+    orchestrator = _FakeWorkflowOrchestrator()
+    processed_ticket_identifiers: set[str] = set()
+    processed_ticket_registry = SQLiteProcessedTicketRegistry(str(tmp_path / "workflow_state.sqlite3"))
+    processed_ticket_registry.mark_ticket_processed("INC-001", "ready_path", "SBRO-1")
+
+    iteration_outcomes = await run_single_poll_iteration(
+        service_now_api_client=service_now_api_client,
+        workflow_orchestrator=orchestrator,
+        processed_ticket_identifiers=processed_ticket_identifiers,
+        auto_resume_not_ready=True,
+        processed_ticket_registry=processed_ticket_registry,
+    )
+
+    assert iteration_outcomes == []
+    assert orchestrator.run_invocations == []
+    assert processed_ticket_identifiers == {"INC-001"}
+
+
+@pytest.mark.asyncio
+async def test_run_continuous_live_runner_retries_after_poll_failure(monkeypatch, tmp_path, capsys):
+    """GIVEN a transient poll failure WHEN the runner loop continues THEN the next iteration still executes."""
+    iteration_call_count = 0
+
+    def fake_ensure_live_integration_environment():
+        return {
+            "can_use_live_integrations": True,
+            "missing_required_runtime_items": [],
+        }
+
+    class _FakeLiveServiceNowClient:
+        """Placeholder live client so the runner can be constructed in isolation."""
+
+    class _FakeLiveWorkflowOrchestrator:
+        """Placeholder orchestrator so the runner can be constructed in isolation."""
+
+        def __init__(self, *args, **kwargs):
+            del args, kwargs
+
+    async def fake_run_single_poll_iteration(**kwargs):
+        nonlocal iteration_call_count
+        del kwargs
+        iteration_call_count += 1
+        if iteration_call_count == 1:
+            raise RuntimeError("temporary ServiceNow outage")
+        if iteration_call_count == 2:
+            raise KeyboardInterrupt()
+        raise AssertionError("Runner should stop after the second iteration.")
+
+    async def fake_sleep(seconds: float):
+        del seconds
+        return None
+
+    monkeypatch.setattr(
+        "continuous_live_runner.ensure_live_integration_environment",
+        fake_ensure_live_integration_environment,
+    )
+    monkeypatch.setattr("continuous_live_runner._create_live_service", lambda *args, **kwargs: object())
+    monkeypatch.setattr("continuous_live_runner.create_service_now_record_client", lambda: _FakeLiveServiceNowClient())
+    monkeypatch.setattr("continuous_live_runner.ServiceNowOutboundIntegration", lambda: object())
+    monkeypatch.setattr("continuous_live_runner.SQLiteProcessedTicketRegistry", lambda database_path: object())
+    monkeypatch.setattr("continuous_live_runner.LangGraphWorkflowOrchestrator", _FakeLiveWorkflowOrchestrator)
+    monkeypatch.setattr("continuous_live_runner.run_single_poll_iteration", fake_run_single_poll_iteration)
+    monkeypatch.setattr("continuous_live_runner.asyncio.sleep", fake_sleep)
+
+    await run_continuous_live_runner(
+        poll_interval_seconds=1.0,
+        auto_resume_not_ready=False,
+        checkpoint_directory=str(tmp_path),
+    )
+
+    captured_output = capsys.readouterr().out
+    assert iteration_call_count == 2
+    assert "temporary ServiceNow outage" in captured_output
+    assert "Continuous live runner stopped gracefully." in captured_output
+
+
+@pytest.mark.asyncio
+async def test_run_continuous_live_runner_surfaces_mcp_block_reason(monkeypatch, tmp_path):
+    """GIVEN MCP mode is selected without MCP tools WHEN runner starts THEN a capability error is raised."""
+
+    def fake_ensure_live_integration_environment():
+        return {
+            "can_use_live_integrations": False,
+            "missing_required_runtime_items": [],
+            "mcp_mode_warning": (
+                "MCP mode is selected, but the repo-owned Jira and ServiceNow MCP runtime files are not available."
+            ),
+        }
+
+    monkeypatch.setattr(
+        "continuous_live_runner.ensure_live_integration_environment",
+        fake_ensure_live_integration_environment,
+    )
+
+    with pytest.raises(ValueError, match="MCP mode is selected"):
+        await run_continuous_live_runner(
+            poll_interval_seconds=1.0,
+            auto_resume_not_ready=False,
+            checkpoint_directory=str(tmp_path),
+        )

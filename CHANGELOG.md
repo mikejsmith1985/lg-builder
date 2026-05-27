@@ -8,6 +8,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **[POC-12] Multi-platform HITL notification dispatchers** — Real webhook notifiers for Teams, Slack, and Webex alongside extended Discord support, wired to the HITL coordinator at runtime:
+  - **`TeamsWebhookNotifier`**: Posts Teams MessageCard format with checkpoint facts table and an "Open Admin Console" OpenUri action button
+  - **`SlackWebhookNotifier`**: Posts Slack Block Kit format with section fields and a primary-style "Review" button linking to the admin console
+  - **`WebexWebhookNotifier`**: Posts both `text` and `markdown` fields for client compatibility, with an inline admin console link in the markdown variant
+  - **`MultiChannelNotifier`**: Fan-out adapter that dispatches to all configured channels in sequence; individual failures are caught and logged without blocking other channels
+  - **`NotifierFactory`**: Static factory that maps `channel_type` strings (`teams`, `teams_webhook`, `slack`, `slack_webhook`, `webex`, `webex_webhook`, `discord`, `discord_webhook`) to the correct notifier instance
+  - **`DiscordWebhookNotifier`** extended with `notify_checkpoint_created` so it satisfies `HITLNotificationAdapter` in addition to `WorkflowStopNotifier`
+  - **`ConsoleNotifier`** extended with `notify_checkpoint_created` as a zero-dependency fallback
+  - **`continuous_live_runner`** now loads active notification routes from `AdminConsoleStore` at startup and passes a `MultiChannelNotifier` as `notification_adapter` to `HITLCoordinator`; falls back to `ConsoleNotifier` when no routes are configured
+  - **26 new tests** covering all four notifiers, fan-out resilience, per-notifier failure isolation, and factory platform routing
+
 - **[POC-11] Admin Console Web UI** — Full-stack web management interface for workflow, watcher, and notification configuration:
   - **Backend API** (`workflow-poc/admin_console_api.py`): 14 RESTful endpoints for workflows, watchers, notification routes, and stop events; CORS-enabled, dependency injection, structured logging
   - **API Models** (`workflow-poc/admin_console_api_models.py`): Pydantic v2 schemas — `WorkflowRequest/Response`, `WatcherRequest/Response`, `RouteRequest/Response`, `StopEventResponse`, `ApprovalRequest`, `StatusResponse`

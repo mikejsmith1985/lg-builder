@@ -1,0 +1,513 @@
+"""
+Continuous live workflow runner for polling ServiceNow and creating Jira issues.
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+from contextlib import closing
+from dataclasses import dataclass
+from datetime import datetime, timezone
+import json
+import logging
+import os
+import sqlite3
+from typing import Any, Protocol
+
+from admin_console_notifications import ConsoleNotifier, MultiChannelNotifier, NotifierFactory
+from admin_console_store import AdminConsoleStore
+from agent_service import AgentServiceConfig, AgentType
+from agent_services import GapAgentService, IntakeAgentService, JiraAgentService, ValidatorAgentService
+from hitl_coordinator import HITLCoordinator
+from integration_adapters import create_service_now_record_client
+from langgraph_orchestrator import LangGraphWorkflowOrchestrator, SQLiteStateCheckpointer
+from runtime_env_bootstrap import ensure_live_integration_environment
+from servicenow_integration import ServiceNowOutboundIntegration
+
+logger = logging.getLogger(__name__)
+
+
+DEFAULT_POLL_INTERVAL_SECONDS = 15.0
+DEFAULT_POLL_TICKET_LIMIT = 10
+DEFAULT_CHECKPOINT_DIRECTORY = ".hitl_checkpoints"
+HITL_CHECKPOINTS_DIRECTORY_ENV_NAME = "HITL_CHECKPOINTS_DIR"
+WORKFLOW_STATE_DATABASE_FILE_NAME = "workflow_state.sqlite3"
+PROCESSED_TICKETS_TABLE_NAME = "processed_tickets"
+DEFAULT_HUMAN_DECISION_WAIT_SECONDS = 300.0
+MAX_AUTO_RESUME_ATTEMPTS = 3
+
+
+@dataclass(frozen=True)
+class ContinuousRunnerTicketOutcome:
+    """Summarize a single ticket outcome for concise operational logging."""
+
+    ticket_identifier: str
+    route_name: str
+    jira_issue_id: str | None
+    jira_issue_url: str | None
+
+
+class ProcessedTicketRegistry(Protocol):
+    """Persist processed ticket identifiers so restarts do not recreate downstream work."""
+
+    def was_ticket_processed(self, ticket_identifier: str) -> bool:
+        """Return True when a ticket has already completed a runner-managed execution."""
+
+    def mark_ticket_processed(self, ticket_identifier: str, route_name: str, jira_issue_id: str | None) -> None:
+        """Persist a ticket outcome after the runner completes a full execution."""
+
+
+class SQLiteProcessedTicketRegistry:
+    """Store processed ticket identifiers in SQLite so runner restarts remain idempotent."""
+
+    def __init__(self, database_path: str):
+        self.database_path = database_path
+        self._initialize_database()
+
+    def _initialize_database(self) -> None:
+        with closing(sqlite3.connect(self.database_path)) as database_connection:
+            database_connection.execute(
+                f"""
+                CREATE TABLE IF NOT EXISTS {PROCESSED_TICKETS_TABLE_NAME} (
+                    ticket_identifier TEXT PRIMARY KEY,
+                    route_name TEXT NOT NULL,
+                    jira_issue_id TEXT,
+                    processed_timestamp TEXT NOT NULL
+                )
+                """
+            )
+            database_connection.commit()
+
+    def was_ticket_processed(self, ticket_identifier: str) -> bool:
+        with closing(sqlite3.connect(self.database_path)) as database_connection:
+            selected_row = database_connection.execute(
+                f"SELECT 1 FROM {PROCESSED_TICKETS_TABLE_NAME} WHERE ticket_identifier = ?",
+                (ticket_identifier,),
+            ).fetchone()
+        return selected_row is not None
+
+    def mark_ticket_processed(self, ticket_identifier: str, route_name: str, jira_issue_id: str | None) -> None:
+        processed_timestamp = datetime.now(timezone.utc).isoformat()
+        with closing(sqlite3.connect(self.database_path)) as database_connection:
+            database_connection.execute(
+                f"""
+                INSERT INTO {PROCESSED_TICKETS_TABLE_NAME} (ticket_identifier, route_name, jira_issue_id, processed_timestamp)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(ticket_identifier) DO UPDATE SET
+                    route_name = excluded.route_name,
+                    jira_issue_id = excluded.jira_issue_id,
+                    processed_timestamp = excluded.processed_timestamp
+                """,
+                (ticket_identifier, route_name, jira_issue_id, processed_timestamp),
+            )
+            database_connection.commit()
+
+
+def _build_hitl_notification_adapter(checkpoint_directory: str):
+    """Load active notification channels from the admin store and return a fan-out adapter.
+
+    Reads WorkflowNotificationRouteDefinition records from the admin console SQLite store
+    and builds a MultiChannelNotifier so every active channel receives checkpoint alerts.
+
+    Falls back to ConsoleNotifier when:
+      - The store contains no enabled routes (common in dev environments)
+      - The store file does not exist yet (first-run scenario)
+      - Any unexpected error prevents store access
+
+    The checkpoint_directory parameter is accepted to keep the call-site signature
+    consistent with other builder functions in this module, even though the store
+    path is resolved independently from the admin console defaults.
+    """
+    del checkpoint_directory  # reserved for future per-directory store isolation
+    try:
+        admin_store = AdminConsoleStore()
+        active_routes = [route for route in admin_store.list_notification_routes() if route.is_enabled]
+        if not active_routes:
+            logger.info("No active notification routes found in admin store; using console output for HITL checkpoints.")
+            return ConsoleNotifier()
+        channel_notifiers = [
+            NotifierFactory.create_notifier(route.channel_type, route.destination)
+            for route in active_routes
+        ]
+        logger.info("Loaded %d HITL notification channel(s) from admin store.", len(channel_notifiers))
+        return MultiChannelNotifier(channel_notifiers)
+    except Exception as store_load_error:
+        logger.warning(
+            "Failed to load notification channels from admin store; falling back to console output: %s",
+            store_load_error,
+        )
+        return ConsoleNotifier()
+
+
+def _create_live_service(agent_type: AgentType, service_name: str):
+    """Create a real integration service implementation for the selected agent type."""
+    service_config = AgentServiceConfig(
+        service_name=service_name,
+        agent_type=agent_type,
+        version="1.0.0",
+        environment="development",
+    )
+    if agent_type == AgentType.INTAKE:
+        return IntakeAgentService(service_config)
+    if agent_type == AgentType.VALIDATOR:
+        return ValidatorAgentService(service_config)
+    if agent_type == AgentType.GAP:
+        return GapAgentService(service_config)
+    if agent_type == AgentType.JIRA:
+        return JiraAgentService(service_config)
+    raise ValueError(f"Unsupported agent type: {agent_type}")
+
+
+def _build_product_owner_response(gap_questions: list[str]) -> str:
+    """Build a deterministic Product Owner response so interrupted workflows can resume automatically."""
+    question_summary = "; ".join(gap_questions) if gap_questions else "No additional clarifications requested."
+    return (
+        "Acceptance criteria: 1) workflow response is observable; 2) failures retry within 5 minutes; "
+        "3) stakeholder notifications are sent when escalation is required. "
+        "System constraints: follow API rate limits and encryption controls. "
+        f"Questions addressed: {question_summary}"
+    )
+
+
+def _extract_ticket_identifier(raw_ticket_payload: dict[str, Any]) -> str | None:
+    """Extract a stable ticket identifier from ServiceNow payload fields."""
+    identifier_candidates = (
+        raw_ticket_payload.get("number"),
+        raw_ticket_payload.get("sys_id"),
+    )
+    for identifier_candidate in identifier_candidates:
+        if identifier_candidate:
+            return str(identifier_candidate)
+    return None
+
+
+def _create_progress_line(
+    outcome: ContinuousRunnerTicketOutcome,
+    was_auto_resumed: bool,
+) -> str:
+    """Create a compact progress line for terminal operators monitoring live traffic."""
+    now_text = datetime.now(timezone.utc).strftime("%H:%M:%S")
+    auto_resume_text = "auto_resumed=yes" if was_auto_resumed else "auto_resumed=no"
+    return (
+        f"[{now_text}] ticket={outcome.ticket_identifier} route={outcome.route_name} "
+        f"jira_id={outcome.jira_issue_id or '-'} jira_url={outcome.jira_issue_url or '-'} {auto_resume_text}"
+    )
+
+
+def _create_pending_review_line(ticket_identifier: str, checkpoint_id: str | None, pending_reason: str) -> str:
+    """Create a status line when a ticket remains pending human or system follow-up."""
+    now_text = datetime.now(timezone.utc).strftime("%H:%M:%S")
+    return (
+        f"[{now_text}] ticket={ticket_identifier} route=waiting_po_input "
+        f"checkpoint_id={checkpoint_id or '-'} status=pending reason={pending_reason}"
+    )
+
+
+def _create_runner_error_line(polling_error: Exception) -> str:
+    """Create a visible error line when the top-level poll loop hits a transient failure."""
+    now_text = datetime.now(timezone.utc).strftime("%H:%M:%S")
+    return f"[{now_text}] ticket=- route=runner_error error={polling_error}"
+
+
+def resolve_checkpoint_directory(configured_checkpoint_directory: str | None = None) -> str:
+    """Resolve the shared checkpoint directory for the runner and the HITL UI."""
+    if configured_checkpoint_directory:
+        return configured_checkpoint_directory
+    return os.getenv(HITL_CHECKPOINTS_DIRECTORY_ENV_NAME, DEFAULT_CHECKPOINT_DIRECTORY)
+
+
+def _load_checkpoint_payload(checkpoint_directory: str, checkpoint_id: str) -> dict[str, Any] | None:
+    """Load one checkpoint payload written by the HITL coordinator and updated by the TUI."""
+    checkpoint_file_path = os.path.join(checkpoint_directory, f"{checkpoint_id}.json")
+    if not os.path.exists(checkpoint_file_path):
+        return None
+    with open(checkpoint_file_path, "r", encoding="utf-8") as checkpoint_file_handle:
+        return json.load(checkpoint_file_handle)
+
+
+async def wait_for_checkpoint_resolution(
+    checkpoint_directory: str,
+    checkpoint_id: str,
+    wait_timeout_seconds: float = DEFAULT_HUMAN_DECISION_WAIT_SECONDS,
+    poll_interval_seconds: float = DEFAULT_POLL_INTERVAL_SECONDS,
+) -> dict[str, Any] | None:
+    """Wait for a human approval decision to be written back to the checkpoint file."""
+    elapsed_wait_seconds = 0.0
+    effective_poll_interval_seconds = max(0.1, poll_interval_seconds)
+
+    while elapsed_wait_seconds <= wait_timeout_seconds:
+        checkpoint_payload = _load_checkpoint_payload(checkpoint_directory, checkpoint_id)
+        if checkpoint_payload is not None:
+            checkpoint_status = checkpoint_payload.get("approval_status", "pending")
+            if checkpoint_status in {"approved", "modified", "rejected"}:
+                return checkpoint_payload
+        await asyncio.sleep(effective_poll_interval_seconds)
+        elapsed_wait_seconds += effective_poll_interval_seconds
+
+    return None
+
+
+def _build_resume_response_from_checkpoint(
+    checkpoint_payload: dict[str, Any],
+    gap_questions: list[str],
+) -> str | None:
+    """Convert a checkpoint approval payload into resume text for the orchestrator."""
+    checkpoint_status = checkpoint_payload.get("approval_status", "pending")
+    approval_notes = (checkpoint_payload.get("approval_notes") or "").strip()
+    default_resume_response = _build_product_owner_response(gap_questions)
+
+    if checkpoint_status == "rejected":
+        return None
+    if approval_notes:
+        if "Questions addressed:" in approval_notes:
+            return approval_notes
+        question_summary = "; ".join(gap_questions) if gap_questions else "No additional clarifications requested."
+        return f"{approval_notes}\nQuestions addressed: {question_summary}"
+    return default_resume_response
+
+
+async def _resolve_interrupted_execution(
+    ticket_identifier: str,
+    initial_execution: Any,
+    workflow_orchestrator: LangGraphWorkflowOrchestrator,
+    auto_resume_not_ready: bool,
+    checkpoint_directory: str | None,
+    human_decision_wait_seconds: float,
+) -> tuple[Any, bool, bool]:
+    """Resolve repeated interruptions so follow-up checkpoints stay attached to the same ticket."""
+    selected_execution = initial_execution
+    was_auto_resumed = False
+    auto_resume_attempt_count = 0
+
+    while selected_execution.is_interrupted:
+        if auto_resume_not_ready:
+            if auto_resume_attempt_count >= MAX_AUTO_RESUME_ATTEMPTS:
+                print(
+                    _create_pending_review_line(
+                        ticket_identifier=ticket_identifier,
+                        checkpoint_id=selected_execution.checkpoint_id,
+                        pending_reason="auto_resume_limit_reached",
+                    )
+                )
+                return selected_execution, was_auto_resumed, False
+
+            auto_resume_attempt_count += 1
+            selected_execution = await workflow_orchestrator.resume_workflow(
+                run_id=selected_execution.run_id,
+                product_owner_response_text=_build_product_owner_response(selected_execution.ticket_state.po_questions),
+            )
+            was_auto_resumed = True
+            continue
+
+        if not selected_execution.checkpoint_id or not checkpoint_directory:
+            print(
+                _create_pending_review_line(
+                    ticket_identifier=ticket_identifier,
+                    checkpoint_id=selected_execution.checkpoint_id,
+                    pending_reason="checkpoint_unavailable",
+                )
+            )
+            return selected_execution, was_auto_resumed, False
+
+        resolved_checkpoint_payload = await wait_for_checkpoint_resolution(
+            checkpoint_directory=checkpoint_directory,
+            checkpoint_id=selected_execution.checkpoint_id,
+            wait_timeout_seconds=human_decision_wait_seconds,
+            poll_interval_seconds=min(DEFAULT_POLL_INTERVAL_SECONDS, human_decision_wait_seconds),
+        )
+        if resolved_checkpoint_payload is None:
+            print(
+                _create_pending_review_line(
+                    ticket_identifier=ticket_identifier,
+                    checkpoint_id=selected_execution.checkpoint_id,
+                    pending_reason="human_decision_timeout",
+                )
+            )
+            return selected_execution, was_auto_resumed, False
+
+        resume_response_text = _build_resume_response_from_checkpoint(
+            resolved_checkpoint_payload,
+            selected_execution.ticket_state.po_questions,
+        )
+        if resume_response_text is None:
+            print(
+                _create_pending_review_line(
+                    ticket_identifier=ticket_identifier,
+                    checkpoint_id=selected_execution.checkpoint_id,
+                    pending_reason="human_review_rejected",
+                )
+            )
+            return selected_execution, was_auto_resumed, False
+
+        selected_execution = await workflow_orchestrator.resume_workflow(
+            run_id=selected_execution.run_id,
+            product_owner_response_text=resume_response_text,
+        )
+
+    return selected_execution, was_auto_resumed, True
+
+
+async def run_single_poll_iteration(
+    service_now_api_client: Any,
+    workflow_orchestrator: LangGraphWorkflowOrchestrator,
+    processed_ticket_identifiers: set[str],
+    auto_resume_not_ready: bool,
+    processed_ticket_registry: ProcessedTicketRegistry | None = None,
+    checkpoint_directory: str | None = None,
+    poll_ticket_limit: int = DEFAULT_POLL_TICKET_LIMIT,
+    human_decision_wait_seconds: float = DEFAULT_HUMAN_DECISION_WAIT_SECONDS,
+) -> list[ContinuousRunnerTicketOutcome]:
+    """Run one polling iteration so tests and runtime loops share the same behavior."""
+    recent_ticket_payloads = service_now_api_client.fetch_recent_tickets(limit=poll_ticket_limit, query="active=true")
+    iteration_outcomes: list[ContinuousRunnerTicketOutcome] = []
+
+    for raw_ticket_payload in recent_ticket_payloads:
+        ticket_identifier = _extract_ticket_identifier(raw_ticket_payload)
+        if not ticket_identifier or ticket_identifier in processed_ticket_identifiers:
+            continue
+        if processed_ticket_registry and processed_ticket_registry.was_ticket_processed(ticket_identifier):
+            processed_ticket_identifiers.add(ticket_identifier)
+            continue
+
+        try:
+            initial_execution = await workflow_orchestrator.run_workflow(
+                ticket_identifier=ticket_identifier,
+                intake_fetch_raw_data=True,
+            )
+
+            selected_execution = initial_execution
+            was_auto_resumed = False
+            should_mark_ticket_processed = True
+            if initial_execution.is_interrupted:
+                selected_execution, was_auto_resumed, should_mark_ticket_processed = await _resolve_interrupted_execution(
+                    ticket_identifier=ticket_identifier,
+                    initial_execution=initial_execution,
+                    workflow_orchestrator=workflow_orchestrator,
+                    auto_resume_not_ready=auto_resume_not_ready,
+                    checkpoint_directory=checkpoint_directory,
+                    human_decision_wait_seconds=human_decision_wait_seconds,
+                )
+
+            if not should_mark_ticket_processed:
+                continue
+
+            processed_ticket_identifiers.add(ticket_identifier)
+            ticket_outcome = ContinuousRunnerTicketOutcome(
+                ticket_identifier=ticket_identifier,
+                route_name=selected_execution.route_name,
+                jira_issue_id=selected_execution.ticket_state.jira_issue_id,
+                jira_issue_url=selected_execution.ticket_state.jira_issue_url,
+            )
+            if processed_ticket_registry is not None:
+                processed_ticket_registry.mark_ticket_processed(
+                    ticket_identifier=ticket_identifier,
+                    route_name=ticket_outcome.route_name,
+                    jira_issue_id=ticket_outcome.jira_issue_id,
+                )
+            iteration_outcomes.append(ticket_outcome)
+            print(_create_progress_line(ticket_outcome, was_auto_resumed=was_auto_resumed))
+        except Exception as processing_error:
+            print(f"[{datetime.now(timezone.utc).strftime('%H:%M:%S')}] ticket={ticket_identifier} route=error error={processing_error}")
+
+    return iteration_outcomes
+
+
+def _parse_arguments() -> argparse.Namespace:
+    """Parse polling and auto-resume options for the continuous runner."""
+    parser = argparse.ArgumentParser(description="Run continuous live polling and orchestration.")
+    parser.add_argument(
+        "--poll-interval-seconds",
+        type=float,
+        default=DEFAULT_POLL_INTERVAL_SECONDS,
+        help="Seconds between ServiceNow polling cycles.",
+    )
+    parser.add_argument(
+        "--auto-resume-not-ready",
+        dest="auto_resume_not_ready",
+        action="store_true",
+        default=True,
+        help="Automatically resume interrupted workflows after generating Product Owner responses.",
+    )
+    parser.add_argument(
+        "--no-auto-resume-not-ready",
+        dest="auto_resume_not_ready",
+        action="store_false",
+        help="Disable automatic resume when workflow enters WAITING_PO_INPUT.",
+    )
+    parser.add_argument(
+        "--checkpoint-dir",
+        type=str,
+        default=None,
+        help="Directory used for shared workflow checkpoints and HITL pause files.",
+    )
+    return parser.parse_args()
+
+
+async def run_continuous_live_runner(
+    poll_interval_seconds: float,
+    auto_resume_not_ready: bool,
+    checkpoint_directory: str | None = None,
+) -> None:
+    """Run continuous polling loop until interrupted by the operator."""
+    runtime_summary = ensure_live_integration_environment()
+    if not runtime_summary["can_use_live_integrations"]:
+        mcp_mode_warning = runtime_summary.get("mcp_mode_warning")
+        if mcp_mode_warning:
+            raise ValueError(mcp_mode_warning)
+        missing_runtime_items = ", ".join(runtime_summary["missing_required_runtime_items"])
+        raise ValueError(f"Continuous runner requires live integrations. Missing: {missing_runtime_items}.")
+
+    processed_ticket_identifiers: set[str] = set()
+    resolved_checkpoint_directory = resolve_checkpoint_directory(checkpoint_directory)
+    os.makedirs(resolved_checkpoint_directory, exist_ok=True)
+    workflow_state_database_path = os.path.join(resolved_checkpoint_directory, WORKFLOW_STATE_DATABASE_FILE_NAME)
+    processed_ticket_registry = SQLiteProcessedTicketRegistry(database_path=workflow_state_database_path)
+    workflow_orchestrator = LangGraphWorkflowOrchestrator(
+        intake_service=_create_live_service(AgentType.INTAKE, "Intake Agent"),
+        validator_service=_create_live_service(AgentType.VALIDATOR, "Validator Agent"),
+        gap_service=_create_live_service(AgentType.GAP, "Gap Agent"),
+        jira_service=_create_live_service(AgentType.JIRA, "Jira Agent"),
+        state_checkpointer=SQLiteStateCheckpointer(database_path=workflow_state_database_path),
+        hitl_coordinator=HITLCoordinator(
+            checkpoint_directory=resolved_checkpoint_directory,
+            notification_adapter=_build_hitl_notification_adapter(resolved_checkpoint_directory),
+        ),
+        servicenow_outbound=ServiceNowOutboundIntegration(),
+    )
+    service_now_api_client = create_service_now_record_client()
+
+    print(
+        f"Continuous live runner started (poll_interval_seconds={poll_interval_seconds}, "
+        f"auto_resume_not_ready={auto_resume_not_ready}, checkpoint_directory={resolved_checkpoint_directory}). "
+        "Press Ctrl+C to stop."
+    )
+    try:
+        while True:
+            try:
+                await run_single_poll_iteration(
+                    service_now_api_client=service_now_api_client,
+                    workflow_orchestrator=workflow_orchestrator,
+                    processed_ticket_identifiers=processed_ticket_identifiers,
+                    auto_resume_not_ready=auto_resume_not_ready,
+                    processed_ticket_registry=processed_ticket_registry,
+                    checkpoint_directory=resolved_checkpoint_directory,
+                )
+            except KeyboardInterrupt:
+                raise
+            except Exception as polling_error:
+                print(_create_runner_error_line(polling_error))
+            await asyncio.sleep(poll_interval_seconds)
+    except KeyboardInterrupt:
+        print("Continuous live runner stopped gracefully.")
+
+
+if __name__ == "__main__":
+    parsed_arguments = _parse_arguments()
+    asyncio.run(
+        run_continuous_live_runner(
+            poll_interval_seconds=parsed_arguments.poll_interval_seconds,
+            auto_resume_not_ready=parsed_arguments.auto_resume_not_ready,
+            checkpoint_directory=parsed_arguments.checkpoint_dir,
+        )
+    )
