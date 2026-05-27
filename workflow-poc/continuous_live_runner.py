@@ -104,6 +104,34 @@ class SQLiteProcessedTicketRegistry:
             database_connection.commit()
 
 
+def _load_runner_config_from_store() -> tuple[float, float, int]:
+    """Load runtime parameters from the admin console store.
+
+    Returns a tuple of (poll_interval_seconds, human_wait_timeout_seconds,
+    max_auto_resume_attempts). Falls back to compiled defaults when no active
+    config is found so the runner works out-of-the-box without a UI session.
+    """
+    try:
+        active_config = AdminConsoleStore().get_active_config()
+        if active_config and active_config.runner:
+            runner = active_config.runner
+            return (
+                runner.poll_interval_seconds,
+                runner.human_wait_timeout_seconds,
+                runner.max_auto_resume_attempts,
+            )
+    except Exception as load_error:
+        logger.warning(
+            "Could not load runner config from admin store; using compiled defaults: %s",
+            load_error,
+        )
+    return (
+        DEFAULT_POLL_INTERVAL_SECONDS,
+        DEFAULT_HUMAN_DECISION_WAIT_SECONDS,
+        MAX_AUTO_RESUME_ATTEMPTS,
+    )
+
+
 def _build_hitl_notification_adapter(checkpoint_directory: str):
     """Load active notification channels from the admin store and return a fan-out adapter.
 
@@ -274,6 +302,7 @@ async def _resolve_interrupted_execution(
     auto_resume_not_ready: bool,
     checkpoint_directory: str | None,
     human_decision_wait_seconds: float,
+    max_auto_resume_attempts: int = MAX_AUTO_RESUME_ATTEMPTS,
 ) -> tuple[Any, bool, bool]:
     """Resolve repeated interruptions so follow-up checkpoints stay attached to the same ticket."""
     selected_execution = initial_execution
@@ -282,7 +311,7 @@ async def _resolve_interrupted_execution(
 
     while selected_execution.is_interrupted:
         if auto_resume_not_ready:
-            if auto_resume_attempt_count >= MAX_AUTO_RESUME_ATTEMPTS:
+            if auto_resume_attempt_count >= max_auto_resume_attempts:
                 print(
                     _create_pending_review_line(
                         ticket_identifier=ticket_identifier,
@@ -357,6 +386,7 @@ async def run_single_poll_iteration(
     checkpoint_directory: str | None = None,
     poll_ticket_limit: int = DEFAULT_POLL_TICKET_LIMIT,
     human_decision_wait_seconds: float = DEFAULT_HUMAN_DECISION_WAIT_SECONDS,
+    max_auto_resume_attempts: int = MAX_AUTO_RESUME_ATTEMPTS,
 ) -> list[ContinuousRunnerTicketOutcome]:
     """Run one polling iteration so tests and runtime loops share the same behavior."""
     recent_ticket_payloads = service_now_api_client.fetch_recent_tickets(limit=poll_ticket_limit, query="active=true")
@@ -387,6 +417,7 @@ async def run_single_poll_iteration(
                     auto_resume_not_ready=auto_resume_not_ready,
                     checkpoint_directory=checkpoint_directory,
                     human_decision_wait_seconds=human_decision_wait_seconds,
+                    max_auto_resume_attempts=max_auto_resume_attempts,
                 )
 
             if not should_mark_ticket_processed:
@@ -449,7 +480,12 @@ async def run_continuous_live_runner(
     auto_resume_not_ready: bool,
     checkpoint_directory: str | None = None,
 ) -> None:
-    """Run continuous polling loop until interrupted by the operator."""
+    """Run continuous polling loop until interrupted by the operator.
+
+    Runtime parameters (poll interval, HITL timeout, max retries) are loaded from
+    the admin console store so they can be changed via the UI without restarting.
+    CLI arguments override the store values when explicitly provided.
+    """
     runtime_summary = ensure_live_integration_environment()
     if not runtime_summary["can_use_live_integrations"]:
         mcp_mode_warning = runtime_summary.get("mcp_mode_warning")
@@ -457,6 +493,12 @@ async def run_continuous_live_runner(
             raise ValueError(mcp_mode_warning)
         missing_runtime_items = ", ".join(runtime_summary["missing_required_runtime_items"])
         raise ValueError(f"Continuous runner requires live integrations. Missing: {missing_runtime_items}.")
+
+    # Load runtime parameters from the admin store; CLI arg for poll interval wins if provided.
+    store_poll_interval, store_human_timeout, store_max_retries = _load_runner_config_from_store()
+    effective_poll_interval = poll_interval_seconds if poll_interval_seconds != DEFAULT_POLL_INTERVAL_SECONDS else store_poll_interval
+    effective_human_timeout = store_human_timeout
+    effective_max_retries = store_max_retries
 
     processed_ticket_identifiers: set[str] = set()
     resolved_checkpoint_directory = resolve_checkpoint_directory(checkpoint_directory)
@@ -478,7 +520,9 @@ async def run_continuous_live_runner(
     service_now_api_client = create_service_now_record_client()
 
     print(
-        f"Continuous live runner started (poll_interval_seconds={poll_interval_seconds}, "
+        f"Continuous live runner started (poll_interval_seconds={effective_poll_interval}, "
+        f"human_wait_timeout_seconds={effective_human_timeout}, "
+        f"max_auto_resume_attempts={effective_max_retries}, "
         f"auto_resume_not_ready={auto_resume_not_ready}, checkpoint_directory={resolved_checkpoint_directory}). "
         "Press Ctrl+C to stop."
     )
@@ -492,12 +536,14 @@ async def run_continuous_live_runner(
                     auto_resume_not_ready=auto_resume_not_ready,
                     processed_ticket_registry=processed_ticket_registry,
                     checkpoint_directory=resolved_checkpoint_directory,
+                    human_decision_wait_seconds=effective_human_timeout,
+                    max_auto_resume_attempts=effective_max_retries,
                 )
             except KeyboardInterrupt:
                 raise
             except Exception as polling_error:
                 print(_create_runner_error_line(polling_error))
-            await asyncio.sleep(poll_interval_seconds)
+            await asyncio.sleep(effective_poll_interval)
     except KeyboardInterrupt:
         print("Continuous live runner stopped gracefully.")
 
