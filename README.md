@@ -17,19 +17,19 @@ The end goal is faster delivery, higher code consistency, fewer production issue
 
 ## Repository Structure
 
-- `/diagrams` - Architecture diagrams (Mermaid)
-- `/workflow-poc` - Proof of concept implementation (CrewAI)
-- `VISION.md` - Full vision document
-- `GOVERNANCE.md` - Governance and security policies
-- `IMPLEMENTATION.md` - Phased rollout plan
-- `ROI.md` - Cost, benefits, and metrics
-- `AI-WORKFLOW.md` - Framework research and comparison
-- `POC-SETUP.md` - Setup guide for proof of concept
+- [`/diagrams`](./diagrams/) - Architecture diagrams (Mermaid)
+- [`/workflow-poc`](./workflow-poc/) - Proof of concept implementation (CrewAI)
+- [`VISION.md`](./VISION.md) - Full vision document
+- [`GOVERNANCE.md`](./GOVERNANCE.md) - Governance and security policies
+- [`IMPLEMENTATION.md`](./IMPLEMENTATION.md) - Phased rollout plan
+- [`ROI.md`](./ROI.md) - Cost, benefits, and metrics
+- [`AI-WORKFLOW.md`](./AI-WORKFLOW.md) - Framework research and comparison
+- [`POC-SETUP.md`](./POC-SETUP.md) - Setup guide for proof of concept
 
 ## Getting Started
 
 ### Research Phase
-See `AI-WORKFLOW.md` for detailed comparison of AI agent frameworks (CrewAI, LangChain, LlamaIndex, AutoGen).
+See [`AI-WORKFLOW.md`](./AI-WORKFLOW.md) for detailed comparison of AI agent frameworks (CrewAI, LangChain, LlamaIndex, AutoGen).
 
 ### Proof of Concept
 Try the working POC in `/workflow-poc` directory:
@@ -41,6 +41,6 @@ cp .env.example .env
 python main.py
 ```
 
-See `POC-SETUP.md` for detailed setup instructions.
+See [`POC-SETUP.md`](./POC-SETUP.md) for detailed setup instructions.
 
 This is a living document. All diagrams are built with Mermaid for easy collaboration and version control.
