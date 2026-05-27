@@ -95,4 +95,6 @@ flowchart LR
 
 ## On the human checkpoints
 
-The three human gates shown (intake triage & prioritization, PR review, production verification) reflect the long-term vision. PR review is the load-bearing gate — the place where humans confirm AI-generated code is fit to merge — and even that may eventually relax (sampling, auto-approve below complexity thresholds, scope to higher-risk change classes) as AI confidence and governance maturity grow. A separate **early-adoption** diagram (forthcoming) shows the same flow with additional HITL gates (e.g., an AI planning step + pre-build plan approval, more checkpoints in intake) for a practical phased rollout where confidence is still being built.
+The three human gates shown (intake triage & prioritization, PR review, production verification) reflect the long-term vision. PR review is the load-bearing gate — the place where humans confirm AI-generated code is fit to merge — and even that may eventually relax (sampling, auto-approve below complexity thresholds, scope to higher-risk change classes) as AI confidence and governance maturity grow.
+
+For the practical starting posture, see the companion [early-adoption diagram](./lifecycle-early-adoption.md) — same Intake and Production phases, but Build has the developer as the primary implementer collaborating with AI coding tools (Claude Code, Copilot, Cursor) and PR rejection is human-routed. That file also contains a **Phased Rollout Roadmap** mapping the path from Phase 1 (early adoption) through Phase 4 (this vision).
