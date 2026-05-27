@@ -20,7 +20,8 @@
       "Bash(git remote *)",
       "Bash(where.exe mmdc *)",
       "Bash(where.exe npx *)",
-      "WebFetch(domain:marketplace.visualstudio.com)"
+      "WebFetch(domain:marketplace.visualstudio.com)",
+      "Bash(grep -E '\\\\.md$|^d')"
     ]
   }
 }
