@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **[POC-11]** React/Vite/TypeScript admin console web UI (`admin-console-ui/`) — 5 pages (Dashboard, WorkflowEditor, WatcherManager, NotificationRoutes, StopEventQueue), shared Layout with responsive sidebar, Axios API client with mock-data fallback, TailwindCSS professional styling, and 12 Playwright E2E tests; app starts with `npm run dev` on port 5173 and proxies `/api` to FastAPI backend
 - **[POC-10]** FastAPI admin console REST API (`workflow-poc/admin_console_api.py`) — 14 endpoints for managing workflows, watchers, notification routes, and stop events with CORS, dependency injection, and structured logging
 - `workflow-poc/admin_console_api_models.py` — Pydantic v2 request/response models: `WorkflowRequest/Response`, `WatcherRequest/Response`, `RouteRequest/Response`, `StopEventResponse`, `ApprovalRequest`, `StatusResponse`
 - `workflow-poc/test_admin_console_api.py` — 32 pytest tests covering all 14 endpoints including happy path, 404, 400, and 422 error cases

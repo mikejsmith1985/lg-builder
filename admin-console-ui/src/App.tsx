@@ -1,0 +1,24 @@
+// Root application component — configures client-side routing for all pages
+import { BrowserRouter, Routes, Route } from 'react-router-dom';
+import Layout from './components/Layout';
+import Dashboard from './pages/Dashboard';
+import WorkflowEditor from './pages/WorkflowEditor';
+import WatcherManager from './pages/WatcherManager';
+import NotificationRoutes from './pages/NotificationRoutes';
+import StopEventQueue from './pages/StopEventQueue';
+
+export default function App() {
+  return (
+    <BrowserRouter>
+      <Layout>
+        <Routes>
+          <Route path="/" element={<Dashboard />} />
+          <Route path="/rules" element={<WorkflowEditor />} />
+          <Route path="/watchers" element={<WatcherManager />} />
+          <Route path="/routes" element={<NotificationRoutes />} />
+          <Route path="/approvals" element={<StopEventQueue />} />
+        </Routes>
+      </Layout>
+    </BrowserRouter>
+  );
+}
