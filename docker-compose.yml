@@ -1,44 +1,46 @@
-version: '3.9'
-
 services:
-  hitl-poc:
-    # Image from GitHub Container Registry (pushed by CI)
-    image: ghcr.io/smithbros/ai-transformation-vision:poc-9-team-docker
-    
-    # Forge Vault credentials (team provides token in local environment)
+  # Admin console FastAPI backend — REST API for the admin console UI
+  admin-api:
+    build:
+      context: .
+      dockerfile: Dockerfile.admin-api
+    container_name: admin-api
+    ports:
+      - "8000:8000"
     environment:
-      FORGE_VAULT_URL: ${FORGE_VAULT_URL:-http://host.docker.internal:3005}
-      FORGE_VAULT_TOKEN: ${FORGE_VAULT_TOKEN}
-      # Optional: customize poll interval for checkpoint monitoring
-      POLL_INTERVAL: ${POLL_INTERVAL:-2}
-    
-    # Persistent storage for checkpoints and audit trail
+      CORS_ALLOWED_ORIGINS: http://localhost:3000,http://admin-ui:3000
+      ADMIN_CONSOLE_DB_PATH: /app/admin.sqlite3
     volumes:
-      # Named volume for checkpoints (survives container restart)
-      - hitl_checkpoints:/app/.hitl_checkpoints
-      # Named volume for audit trail logs
-      - hitl_audit_trail:/app/.hitl_audit_trail
-      # Optional: local directory for easy inspection (uncomment to enable)
-      # - ./local_checkpoints:/app/.hitl_checkpoints
-    
-    # Container settings
+      # Persist SQLite database between restarts
+      - admin_db:/app
     restart: unless-stopped
-    stdin_open: true  # Required for interactive TUI
-    tty: true         # Required for interactive TUI
-    
-    # Resource limits (adjust as needed for your environment)
-    deploy:
-      resources:
-        limits:
-          cpus: '2'
-          memory: 1G
-        reservations:
-          cpus: '1'
-          memory: 512M
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://localhost:8000/api/status')\" || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+  # Admin console React frontend — served by nginx with SPA routing
+  admin-ui:
+    build:
+      context: .
+      dockerfile: Dockerfile.admin-ui
+    container_name: admin-ui
+    ports:
+      - "3000:3000"
+    depends_on:
+      admin-api:
+        condition: service_healthy
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "wget", "--quiet", "--tries=1", "--spider", "http://127.0.0.1:3000/"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
 
 # Named volumes for persistent data
 volumes:
-  hitl_checkpoints:
-    driver: local
-  hitl_audit_trail:
+  admin_db:
     driver: local
