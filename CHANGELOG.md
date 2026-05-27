@@ -8,19 +8,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
-- **[POC-11]** React/Vite/TypeScript admin console web UI (`admin-console-ui/`) — 5 pages (Dashboard, WorkflowEditor, WatcherManager, NotificationRoutes, StopEventQueue), shared Layout with responsive sidebar, Axios API client with mock-data fallback, TailwindCSS professional styling, and 12 Playwright E2E tests; app starts with `npm run dev` on port 5173 and proxies `/api` to FastAPI backend
-- **[POC-10]** FastAPI admin console REST API (`workflow-poc/admin_console_api.py`) — 14 endpoints for managing workflows, watchers, notification routes, and stop events with CORS, dependency injection, and structured logging
-- `workflow-poc/admin_console_api_models.py` — Pydantic v2 request/response models: `WorkflowRequest/Response`, `WatcherRequest/Response`, `RouteRequest/Response`, `StopEventResponse`, `ApprovalRequest`, `StatusResponse`
-- `workflow-poc/test_admin_console_api.py` — 32 pytest tests covering all 14 endpoints including happy path, 404, 400, and 422 error cases
-- `workflow-poc/test_admin_console_integration.py` — 15 comprehensive integration tests verifying FastAPI backend wired to SQLite store: end-to-end workflow persistence, stop event approval workflows, Discord route management, multi-watcher scenarios, and error handling (404/422/400)
-- Extended `AdminConsoleStore` with delete methods (`delete_workflow_definition`, `delete_watcher`, `delete_notification_route`) and stop-event helpers (`get_stop_event`, `list_all_stop_events`, `list_resolved_stop_events`, `resolve_stop_event`)
+- **[POC-11] Admin Console Web UI** — Full-stack web management interface for workflow, watcher, and notification configuration:
+  - **Backend API** (`workflow-poc/admin_console_api.py`): 14 RESTful endpoints for workflows, watchers, notification routes, and stop events; CORS-enabled, dependency injection, structured logging
+  - **API Models** (`workflow-poc/admin_console_api_models.py`): Pydantic v2 schemas — `WorkflowRequest/Response`, `WatcherRequest/Response`, `RouteRequest/Response`, `StopEventResponse`, `ApprovalRequest`, `StatusResponse`
+  - **React UI** (`admin-console-ui/`): React 19 + Vite + TypeScript with TailwindCSS; 5 pages — Dashboard (overview + status), Workflow Editor (create/edit workflows), Watcher Manager (configure resource watchers), Notification Routes (Discord/Slack integrations), Stop Event Queue (approval workflow dashboard); responsive Layout with sidebar navigation; Axios client with mock-data fallback for standalone dev
+  - **Docker Support**: Both backend and frontend containerized; compose orchestration with backend on port 8000, frontend on port 5173, web UI accessible at http://localhost:3000 when running via `docker-compose up`
+  - **Testing Suite**: 47 API unit tests + 15 integration tests (SQLite persistence, error handling) + 36 UI unit tests + 12 E2E Playwright tests = 110 tests total
+  - **Store Extensions**: `AdminConsoleStore` enhanced with delete methods (`delete_workflow_definition`, `delete_watcher`, `delete_notification_route`) and stop-event helpers (`get_stop_event`, `list_all_stop_events`, `list_resolved_stop_events`, `resolve_stop_event`)
+  - **Deprecation Notice**: Admin console CLI replaced by web UI; CLI commands remain for compatibility but web UI is the recommended interface
 
 ### Changed
 - `workflow-poc` now treats integration mode as an explicit runtime boundary: Docker can run with `INTEGRATION_MODE=mcp`, the workflow calls repo-owned local Jira and ServiceNow MCP servers through the Python MCP SDK, and direct REST clients still fail fast if they are invoked directly during MCP-mode runs.
 - `workflow-poc` validator and gap services can now load rule thresholds and question templates from admin-console workflow definitions, and HITL checkpoints can emit optional notifications through a pluggable adapter.
-
-### Added
 - `workflow-poc` now includes a Python admin console control plane with a SQLite-backed configuration store, workflow configuration models, notification adapters, Discord webhook support, and a CLI runner for seeding, listing, editing, and recording stop/response events.
+
+### Added (Historical)
 - Forge Workflow initialized with Forge Terminal Workflow Architect
 - Added AI/Agentic Coding Pitfalls and Forge Terminal Mitigations document
 - **[POC-9.1]** Comprehensive Pydantic schemas for SDLC Intake & Validation workflow

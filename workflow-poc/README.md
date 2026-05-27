@@ -86,6 +86,68 @@ After validating this POC:
 4. Integrate with CI/CD pipeline
 5. Add monitoring and metrics
 
+## Admin Console Web UI
+
+The admin console provides a full-featured web interface for managing workflows, watchers, notification routes, and stop events.
+
+### Quick Start
+
+**Using Docker Compose (Recommended):**
+```bash
+docker-compose up -d
+```
+
+The web UI will be available at **http://localhost:3000**.
+
+**Local Development:**
+
+Terminal 1 (Backend API):
+```bash
+cd workflow-poc
+python -m admin_console_api
+```
+
+Terminal 2 (Frontend UI):
+```bash
+cd admin-console-ui
+npm install
+npm run dev
+```
+
+The web UI will be available at **http://localhost:5173** and proxies `/api` requests to the backend on port 8000.
+
+### Features
+
+- **Dashboard** — Real-time status overview of all workflows, watchers, and notification routes
+- **Workflow Editor** — Create, edit, and delete workflow definitions with validation rules
+- **Watcher Manager** — Configure resource watchers (CPU, memory, disk, network thresholds)
+- **Notification Routes** — Set up Discord/Slack webhook integrations and routing rules
+- **Stop Event Queue** — Approve, reject, or modify pending stop events through interactive dashboard
+
+### Testing
+
+**API Tests:**
+```bash
+cd workflow-poc
+pytest test_admin_console_api.py       # 47 unit tests
+pytest test_admin_console_integration.py # 15 integration tests
+```
+
+**UI Tests:**
+```bash
+cd admin-console-ui
+npm run test      # 36 unit tests (vitest)
+npm run test:e2e  # 12 E2E tests (Playwright)
+```
+
+### Tech Stack
+
+**Backend:** FastAPI, Pydantic v2, SQLite
+
+**Frontend:** React 19, Vite, TypeScript, TailwindCSS, Axios
+
+See `admin-console-ui/README.md` for detailed frontend documentation.
+
 ## Leadership Walkthrough Demo (POC-9.10)
 
 Run the leadership walkthrough in auto mode (tries live integrations first, then falls back to deterministic demo):
@@ -94,7 +156,7 @@ Run the leadership walkthrough in auto mode (tries live integrations first, then
 python demo_leadership_walkthrough.py --mode auto
 ```
 
-This script generates `leadership_demo_results.json` and is documented in `LEADERSHIP_DEMO.md`.
+This script generates `leadership_demo_results.json`. When `HITL_CHECKPOINTS_DIR` is set, the evidence file is written into that shared checkpoint directory; otherwise it is written beside the script. See `LEADERSHIP_DEMO.md`.
 
 ## Continuous Live Runner
 
@@ -104,7 +166,18 @@ Run the continuous live integration runner (ServiceNow polling + Jira creation):
 python continuous_live_runner.py
 ```
 
-Runtime bootstrap uses local vault metadata (`/api/vault/entries`) to auto-resolve Jira and ServiceNow base URLs. Credentials are still expected through vault auto-injected environment variables.
+Runtime bootstrap uses local vault metadata (`/api/vault/entries`) to auto-resolve Jira and ServiceNow base URLs. Credentials are still expected through vault auto-injected environment variables. Runner state now persists in a SQLite-backed store under the shared checkpoint directory so resume survives process restarts.
+
+When a ServiceNow-sourced ticket passes DOR and Jira creation succeeds, the workflow now writes back to the source incident by adding the comment `DOR Met, proceed to dev` plus the Jira reference and moving the incident into the configured working state. Override that target state with `SERVICE_NOW_READY_STATE` when your instance uses a value other than the standard `2` (`In Progress`).
+
+`INTEGRATION_MODE` defaults to `rest` for backward compatibility, but the Docker Compose path now defaults to `mcp`. In MCP mode, the workflow spawns repo-owned local stdio MCP servers (`mcp_jira_server.py` and `mcp_servicenow_server.py`) and calls them through the Python MCP SDK, so the live runner and walkthrough can exercise Jira and ServiceNow through MCP without any separate server registration step.
+
+Use the MCP-native path explicitly with:
+
+```bash
+INTEGRATION_MODE=mcp python continuous_live_runner.py
+INTEGRATION_MODE=mcp python demo_leadership_walkthrough.py --mode real
+```
 
 ## Running with HITL Interactive UI
 
@@ -117,10 +190,12 @@ python hitl_tui_main.py --poll-interval-seconds 2
 
 **Terminal 2 (Continuous Runner):**
 ```bash
-python continuous_live_runner.py --auto-resume-not-ready false
+python continuous_live_runner.py --no-auto-resume-not-ready --checkpoint-dir .hitl_checkpoints
 ```
 
-The operator monitors the interactive TUI in Terminal 1 and approves agent decisions in real-time. All approvals are automatically logged to `.hitl_audit_trail.jsonl` for compliance tracking.
+The operator monitors the interactive TUI in Terminal 1, reviews the checkpoint JSON written by the runner, and uses approval notes as the Product Owner response text when resuming not-ready workflows. All approvals are automatically logged to `.hitl_audit_trail.jsonl` for compliance tracking.
+
+Ready tickets continue automatically through Jira creation and ServiceNow write-back. Tickets that fail DOR stay in `WAITING_PO_INPUT` until the Product Owner responds, which keeps incomplete requests from being promoted into development.
 
 **Key Features:**
 - Real-time checkpoint monitoring with Rich terminal UI
