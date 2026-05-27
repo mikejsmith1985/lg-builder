@@ -7,7 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- `workflow-poc` now treats integration mode as an explicit runtime boundary: Docker can run with `INTEGRATION_MODE=mcp`, the workflow calls repo-owned local Jira and ServiceNow MCP servers through the Python MCP SDK, and direct REST clients still fail fast if they are invoked directly during MCP-mode runs.
+
 ### Added
+- `workflow-poc` now includes a Python admin console control plane with a SQLite-backed configuration store, workflow configuration models, notification adapters, Discord webhook support, and a CLI runner for seeding, listing, editing, and recording stop/response events.
 - Forge Workflow initialized with Forge Terminal Workflow Architect
 - Added AI/Agentic Coding Pitfalls and Forge Terminal Mitigations document
 - **[POC-9.1]** Comprehensive Pydantic schemas for SDLC Intake & Validation workflow
@@ -164,6 +168,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - All credentials fetched from Forge Vault at runtime (never committed to git or stored in image)
 
 ### Changed
+- **[POC-9.15]** HITL runtime and proof-path hardening for issue #9 closure
+  - Fixed the HITL terminal UI to use the real approval contract, submit enum-backed decisions, and stay interactive instead of exiting after a single render
+  - Fixed the HITL launcher to construct the server correctly and log real approvals into the audit trail during interactive sessions
+  - Added Vault/bootstrap seam tests and now hydrate `JIRA_USERNAME` so live Jira creation can pass runtime bootstrap validation
+  - Moved the leadership demo evidence path to prefer `HITL_CHECKPOINTS_DIR` so repo-contained and Docker proof runs persist artifacts in the shared checkpoint directory
+  - Upgraded the continuous live runner to use a SQLite-backed workflow state store and shared checkpoint directory instead of temp-only state
+  - Added a human-driven resume path so `--no-auto-resume-not-ready` can wait for TUI approval notes and resume the orchestrator with operator-provided Product Owner context
+  - Kept interrupted tickets attached to follow-up checkpoints so a second not-ready pause is not orphaned after the first human resume
+  - Made the runner recover from top-level polling failures instead of dying silently in combined `RUNNER_MODE=full` sessions
+  - Normalized the SQLite state checkpointer default path so it creates `.workflow_state/workflow_state.sqlite3` on both Windows and Linux
+  - Normalized `entrypoint.sh` line endings during image build so Docker containers started from Windows checkouts boot correctly on the Linux engine
+  - Added ServiceNow write-back after successful DOR validation and Jira creation so ready incidents receive the comment `DOR Met, proceed to dev` and move into the configured working state
+  - Made the ServiceNow write-back atomic by sending the DOR comment and state transition in one PATCH request, preventing partial success from leaving tickets in a contradictory state
+  - Normalized unsupported workflow priorities such as `Planning` into Jira-safe priorities so live Jira creation succeeds against standard cloud projects
+  - Updated the Docker image, entrypoint, compose settings, and team setup guides to support `demo`, `runner`, `full`, and `tui` startup modes
 
 ### Fixed
 
