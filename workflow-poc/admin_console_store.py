@@ -333,3 +333,96 @@ class AdminConsoleStore:
         if table_name == "notification_routes":
             return "route_name"
         raise ValueError(f"Unsupported table for named record storage: {table_name}")
+
+    # ── Delete helpers ────────────────────────────────────────────────────────
+
+    def delete_workflow_definition(self, workflow_name: str) -> bool:
+        """Remove a workflow definition by name. Returns True if a row was deleted."""
+        with closing(sqlite3.connect(self.database_path)) as database_connection:
+            cursor = database_connection.execute(
+                "DELETE FROM workflow_definitions WHERE workflow_name = ?",
+                (workflow_name,),
+            )
+            database_connection.commit()
+        return cursor.rowcount > 0
+
+    def delete_watcher(self, watcher_name: str) -> bool:
+        """Remove a watcher by name. Returns True if a row was deleted."""
+        with closing(sqlite3.connect(self.database_path)) as database_connection:
+            cursor = database_connection.execute(
+                "DELETE FROM watchers WHERE watcher_name = ?",
+                (watcher_name,),
+            )
+            database_connection.commit()
+        return cursor.rowcount > 0
+
+    def delete_notification_route(self, route_name: str) -> bool:
+        """Remove a notification route by name. Returns True if a row was deleted."""
+        with closing(sqlite3.connect(self.database_path)) as database_connection:
+            cursor = database_connection.execute(
+                "DELETE FROM notification_routes WHERE route_name = ?",
+                (route_name,),
+            )
+            database_connection.commit()
+        return cursor.rowcount > 0
+
+    # ── Stop event query helpers ──────────────────────────────────────────────
+
+    def get_stop_event(self, stop_event_id: str) -> WorkflowStopEvent | None:
+        """Load one stop event by ID. Returns None if not found."""
+        with closing(sqlite3.connect(self.database_path)) as database_connection:
+            selected_row = database_connection.execute(
+                "SELECT payload_json FROM workflow_stop_events WHERE stop_event_id = ?",
+                (stop_event_id,),
+            ).fetchone()
+        if selected_row is None:
+            return None
+        return WorkflowStopEvent(**json.loads(selected_row[0]))
+
+    def list_all_stop_events(self) -> list[WorkflowStopEvent]:
+        """Return all stop events regardless of resolution status, newest first."""
+        with closing(sqlite3.connect(self.database_path)) as database_connection:
+            selected_rows = database_connection.execute(
+                "SELECT payload_json FROM workflow_stop_events ORDER BY created_at DESC"
+            ).fetchall()
+        return [WorkflowStopEvent(**json.loads(selected_row[0])) for selected_row in selected_rows]
+
+    def list_resolved_stop_events(self) -> list[WorkflowStopEvent]:
+        """Return stop events that have already been approved or rejected, newest first."""
+        with closing(sqlite3.connect(self.database_path)) as database_connection:
+            selected_rows = database_connection.execute(
+                """
+                SELECT payload_json
+                FROM workflow_stop_events
+                WHERE requires_response = 0
+                ORDER BY created_at DESC
+                """
+            ).fetchall()
+        return [WorkflowStopEvent(**json.loads(selected_row[0])) for selected_row in selected_rows]
+
+    def resolve_stop_event(self, stop_event_id: str) -> bool:
+        """
+        Mark a stop event as resolved so the workflow runner knows a decision was made.
+
+        Updates both the requires_response column (used for fast filtering) and the
+        payload_json blob (used when loading the full object) so they stay in sync.
+        Returns True if a row was updated.
+        """
+        existing_stop_event = self.get_stop_event(stop_event_id)
+        if existing_stop_event is None:
+            return False
+        now_iso = datetime.now(timezone.utc).isoformat()
+        resolved_payload = existing_stop_event.to_dict()
+        resolved_payload["requires_response"] = False
+        serialized_payload = json.dumps(resolved_payload, indent=2, sort_keys=True)
+        with closing(sqlite3.connect(self.database_path)) as database_connection:
+            cursor = database_connection.execute(
+                """
+                UPDATE workflow_stop_events
+                SET requires_response = 0, payload_json = ?, updated_at = ?
+                WHERE stop_event_id = ?
+                """,
+                (serialized_payload, now_iso, stop_event_id),
+            )
+            database_connection.commit()
+        return cursor.rowcount > 0

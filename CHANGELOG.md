@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **[POC-10]** FastAPI admin console REST API (`workflow-poc/admin_console_api.py`) — 14 endpoints for managing workflows, watchers, notification routes, and stop events with CORS, dependency injection, and structured logging
+- `workflow-poc/admin_console_api_models.py` — Pydantic v2 request/response models: `WorkflowRequest/Response`, `WatcherRequest/Response`, `RouteRequest/Response`, `StopEventResponse`, `ApprovalRequest`, `StatusResponse`
+- `workflow-poc/test_admin_console_api.py` — 32 pytest tests covering all 14 endpoints including happy path, 404, 400, and 422 error cases
+- Extended `AdminConsoleStore` with delete methods (`delete_workflow_definition`, `delete_watcher`, `delete_notification_route`) and stop-event helpers (`get_stop_event`, `list_all_stop_events`, `list_resolved_stop_events`, `resolve_stop_event`)
+
 ### Changed
 - `workflow-poc` now treats integration mode as an explicit runtime boundary: Docker can run with `INTEGRATION_MODE=mcp`, the workflow calls repo-owned local Jira and ServiceNow MCP servers through the Python MCP SDK, and direct REST clients still fail fast if they are invoked directly during MCP-mode runs.
 - `workflow-poc` validator and gap services can now load rule thresholds and question templates from admin-console workflow definitions, and HITL checkpoints can emit optional notifications through a pluggable adapter.
