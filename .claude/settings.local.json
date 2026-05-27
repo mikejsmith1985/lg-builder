@@ -14,7 +14,13 @@
       "Bash(git fetch *)",
       "Bash(git pull *)",
       "Bash(git add *)",
-      "Bash(git commit -m ' *)"
+      "Bash(git commit -m ' *)",
+      "Bash(git push *)",
+      "Bash(git merge *)",
+      "Bash(git remote *)",
+      "Bash(where.exe mmdc *)",
+      "Bash(where.exe npx *)",
+      "WebFetch(domain:marketplace.visualstudio.com)"
     ]
   }
 }
