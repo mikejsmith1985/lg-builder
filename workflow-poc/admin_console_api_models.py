@@ -7,7 +7,7 @@ the HTTP layer decoupled from the domain dataclasses in admin_console_models.
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -130,3 +130,247 @@ class StatusResponse(BaseModel):
     active_watchers_count: int
     total_workflows_count: int
     total_routes_count: int
+
+
+# ── Supported notification platforms ─────────────────────────────────────────
+
+# Restricts notification channel creation to messaging platforms that the runner
+# actively supports — prevents silent misconfiguration with unsupported webhook formats.
+NotificationPlatform = Literal["discord", "teams", "slack", "webex"]
+
+
+# ── ServiceNow request / response models ──────────────────────────────────────
+
+
+class ServiceNowConfigRequest(BaseModel):
+    """Inbound payload for saving ServiceNow connection and field-mapping settings."""
+
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    instance_url: str = Field(
+        ..., min_length=8, description="ServiceNow instance URL, e.g. https://mycompany.service-now.com"
+    )
+    username: str = Field(..., min_length=1, description="ServiceNow username for API access.")
+    password: str = Field(..., min_length=1, description="ServiceNow password or API key.")
+    table_name: str = Field("incident", description="ServiceNow table to poll for intake tickets.")
+    poll_query_filter: str = Field("active=true", description="Query filter applied to each poll request.")
+    poll_ticket_limit: int = Field(10, ge=1, le=100, description="Maximum tickets fetched per poll cycle.")
+    request_timeout_seconds: int = Field(20, ge=1, le=120, description="HTTP request timeout in seconds.")
+    field_title: str = Field("short_description", description="ServiceNow field that maps to the ticket title.")
+    field_description: str = Field("description", description="ServiceNow field that maps to the description body.")
+    field_requester_role: str = Field(
+        "u_requester_role", description="ServiceNow field that holds the requester's role."
+    )
+    writeback_ready_comment: str = Field(
+        "DOR Met, proceed to dev", description="Comment posted back to the ticket when DOR is satisfied."
+    )
+    writeback_ready_state: str = Field("2", description="ServiceNow state code written when DOR is met.")
+    webhook_secret: str = Field("", description="Shared secret for validating inbound webhook signatures.")
+
+
+class ServiceNowConfigResponse(BaseModel):
+    """ServiceNow configuration returned by the API — sensitive fields are always masked."""
+
+    instance_url: str
+    username: str
+    # Password is masked in every response so credentials never appear in logs or browser history.
+    password: str
+    table_name: str
+    poll_query_filter: str
+    poll_ticket_limit: int
+    request_timeout_seconds: int
+    field_title: str
+    field_description: str
+    field_requester_role: str
+    writeback_ready_comment: str
+    writeback_ready_state: str
+    webhook_secret: str
+
+
+# ── Jira request / response models ────────────────────────────────────────────
+
+
+class JiraConfigRequest(BaseModel):
+    """Inbound payload for saving Jira project integration settings."""
+
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    base_url: str = Field(
+        ..., min_length=8, description="Jira base URL, e.g. https://mycompany.atlassian.net"
+    )
+    username: str = Field(..., min_length=1, description="Jira account email or username.")
+    api_token: str = Field(..., min_length=1, description="Jira API token (not a password).")
+    project_key: str = Field("SDLC", description="Jira project key for new issues.")
+    default_issue_type: str = Field("Story", description="Issue type applied when creating new issues.")
+    default_priority: str = Field("Medium", description="Default priority assigned to new Jira issues.")
+    api_version: str = Field(
+        "2",
+        pattern=r"^[23]$",
+        description="Jira REST API version: '2' for Jira Server/Cloud v2, '3' for Jira Cloud v3.",
+    )
+    auto_labels: list[str] = Field(
+        default_factory=lambda: ["dbai-poc"],
+        description="Labels automatically applied to every issue the workflow creates.",
+    )
+
+
+class JiraConfigResponse(BaseModel):
+    """Jira configuration returned by the API — the API token is always masked."""
+
+    base_url: str
+    username: str
+    # API token masked in every response so credentials never appear in logs or browser history.
+    api_token: str
+    project_key: str
+    default_issue_type: str
+    default_priority: str
+    api_version: str
+    auto_labels: list[str]
+
+
+# ── Runner request / response models ──────────────────────────────────────────
+
+
+class RunnerConfigRequest(BaseModel):
+    """Inbound payload for saving workflow runner timing and checkpoint settings."""
+
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    poll_interval_seconds: float = Field(
+        15.0,
+        ge=5.0,
+        description="Seconds between each poll cycle — minimum 5.0 to avoid rate-limiting source systems.",
+    )
+    human_wait_timeout_seconds: float = Field(
+        300.0,
+        ge=30.0,
+        le=86400.0,
+        description="Seconds the runner waits for human review before auto-escalating.",
+    )
+    max_auto_resume_attempts: int = Field(
+        3,
+        ge=0,
+        le=10,
+        description="Times the runner retries automatically before requiring manual intervention.",
+    )
+    checkpoint_directory: str = Field(
+        ".hitl_checkpoints",
+        min_length=1,
+        description="Directory where HITL checkpoint files are written for crash recovery.",
+    )
+    environment_label: str = Field(
+        "development",
+        description="Label identifying the runtime environment (development, staging, production).",
+    )
+
+
+class RunnerConfigResponse(BaseModel):
+    """Runner timing and checkpoint configuration returned by the API."""
+
+    poll_interval_seconds: float
+    human_wait_timeout_seconds: float
+    max_auto_resume_attempts: int
+    checkpoint_directory: str
+    environment_label: str
+
+
+# ── Validation keyword request / response models ───────────────────────────────
+
+
+class ValidationConfigRequest(BaseModel):
+    """Inbound payload for saving DOR keyword lists and validation thresholds."""
+
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    business_value_keywords: list[str] = Field(
+        default_factory=lambda: ["business value", "roi", "impact", "revenue", "cost", "savings"],
+        description="Keywords that signal business value is described in the ticket.",
+    )
+    user_persona_keywords: list[str] = Field(
+        default_factory=lambda: ["as a ", "as an ", "persona", "stakeholder"],
+        description="Keywords that signal a user persona is defined.",
+    )
+    acceptance_criteria_keywords: list[str] = Field(
+        default_factory=lambda: ["acceptance criteria", "shall", "must", "given", "when", "then"],
+        description="Keywords that signal acceptance criteria are present.",
+    )
+    min_words_for_llm: int = Field(
+        20, ge=5, le=500, description="Minimum word count before the LLM validation step is invoked."
+    )
+    max_gap_questions: int = Field(
+        4, ge=1, le=10, description="Maximum number of gap-fill questions generated per ticket."
+    )
+
+
+class ValidationConfigResponse(BaseModel):
+    """DOR keyword lists and thresholds returned by the API."""
+
+    business_value_keywords: list[str]
+    user_persona_keywords: list[str]
+    acceptance_criteria_keywords: list[str]
+    min_words_for_llm: int
+    max_gap_questions: int
+
+
+# ── Notification channel request / response models ─────────────────────────────
+
+
+class NotificationChannelRequest(BaseModel):
+    """Inbound payload for adding a notification channel to the active configuration."""
+
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    channel_name: str = Field(
+        ..., min_length=1, description="Unique display name for this notification channel."
+    )
+    platform: NotificationPlatform = Field(
+        ..., description="Messaging platform: discord, teams, slack, or webex."
+    )
+    webhook_url: str = Field(
+        ..., min_length=10, description="Incoming webhook URL provided by the messaging platform."
+    )
+    is_enabled: bool = Field(True, description="Whether this channel should receive notifications.")
+    notify_on_stop: bool = Field(True, description="Send a notification when the workflow stops for human review.")
+    notify_on_complete: bool = Field(False, description="Send a notification when a workflow run completes.")
+    notify_on_error: bool = Field(True, description="Send a notification when an unexpected error occurs.")
+
+
+class NotificationChannelResponse(BaseModel):
+    """Notification channel configuration returned by the API."""
+
+    channel_name: str
+    platform: str
+    webhook_url: str
+    is_enabled: bool
+    notify_on_stop: bool
+    notify_on_complete: bool
+    notify_on_error: bool
+
+
+# ── Full config response model ────────────────────────────────────────────────
+
+
+class FullConfigResponse(BaseModel):
+    """Complete workflow configuration bundling all sub-sections returned by GET /api/config."""
+
+    config_id: str
+    config_name: str
+    is_active: bool
+    servicenow: ServiceNowConfigResponse | None
+    jira: JiraConfigResponse | None
+    runner: RunnerConfigResponse
+    validation: ValidationConfigResponse
+    notification_channels: list[NotificationChannelResponse]
+
+
+# ── Connection test response model ────────────────────────────────────────────
+
+
+class ConnectionTestResponse(BaseModel):
+    """Result of a connectivity test to an external service."""
+
+    is_reachable: bool = Field(..., description="True if the server responded to an HTTP request.")
+    status_message: str = Field(..., description="Human-readable description of the test outcome.")
+    http_status_code: int | None = Field(
+        None, description="HTTP status code returned by the server, or null if no connection was made."
+    )

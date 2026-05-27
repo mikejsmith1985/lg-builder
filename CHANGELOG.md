@@ -8,7 +8,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
-- **[POC-12] Multi-platform HITL notification dispatchers** — Real webhook notifiers for Teams, Slack, and Webex alongside extended Discord support, wired to the HITL coordinator at runtime:
+- **[POC-13] Typed admin console config API** — Extends the control-plane with real, structured configuration endpoints covering every configurable parameter in the POC workflow:
+  - **`ServiceNowConnectionConfig`**: Typed dataclass capturing instance URL, credentials, table name, poll filter, ticket limit, timeout, field mappings, writeback comment/state, and webhook secret
+  - **`JiraConnectionConfig`**: Typed dataclass capturing base URL, credentials, project key, issue type, priority, API version (`"2"` or `"3"`), and auto-labels
+  - **`NotificationChannelConfig`**: Per-channel settings with platform enum (`discord`, `teams`, `slack`, `webex`), webhook URL, and per-event enable flags
+  - **`RunnerConfig`**: Typed dataclass for poll interval, human wait timeout, max auto-resume attempts, checkpoint directory, and environment label
+  - **`ValidationKeywordConfig`**: Typed dataclass for all three keyword lists and the `min_words_for_llm` / `max_gap_questions` thresholds
+  - **`AdminConsoleConfig`**: Top-level config bundle combining all sub-configs; stored atomically in a new `full_config` SQLite table
+  - **`GET /api/config`**: Returns the active full configuration (auto-seeds a default on first call)
+  - **`PUT /api/config/servicenow`**: Saves ServiceNow connection settings; password and webhook secret are masked as `***` in all responses
+  - **`PUT /api/config/jira`**: Saves Jira settings; API token is masked as `***` in all responses; `api_version` validated to `"2"` or `"3"` only
+  - **`PUT /api/config/runner`**: Saves runner timing settings; `poll_interval_seconds` enforced ≥ 5.0 to prevent source-system rate-limiting
+  - **`PUT /api/config/validation`**: Saves DOR keyword lists and thresholds
+  - **`POST /api/config/channels`**: Adds a notification channel; platform enum validated; returns 400 on duplicate name
+  - **`DELETE /api/config/channels/{channel_name}`**: Removes a channel by name; returns 404 if not found
+  - **`POST /api/config/test-servicenow`**: Pings the configured ServiceNow instance URL; HTTP 4xx/5xx responses count as reachable
+  - **`POST /api/config/test-jira`**: Pings the configured Jira base URL
+  - **`POST /api/config/test-notification/{channel_name}`**: Pings the configured channel webhook URL
+  - **25 new tests** covering all new endpoints, secret masking, platform enum validation, duplicate-channel guard, and connectivity test response structure (57 tests total in `test_admin_console_api.py`)
+
+ — Real webhook notifiers for Teams, Slack, and Webex alongside extended Discord support, wired to the HITL coordinator at runtime:
   - **`TeamsWebhookNotifier`**: Posts Teams MessageCard format with checkpoint facts table and an "Open Admin Console" OpenUri action button
   - **`SlackWebhookNotifier`**: Posts Slack Block Kit format with section fields and a primary-style "Review" button linking to the admin console
   - **`WebexWebhookNotifier`**: Posts both `text` and `markdown` fields for client compatibility, with an inline admin console link in the markdown variant

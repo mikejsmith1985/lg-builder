@@ -10,7 +10,7 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from enum import Enum
-from typing import Any
+from typing import Any, Optional
 from uuid import uuid4
 
 
@@ -382,3 +382,226 @@ class WorkflowStopResponse:
         response_payload = asdict(self)
         response_payload["action"] = self.action.value
         return response_payload
+
+
+# ── Infrastructure connection configuration models ────────────────────────────
+
+
+@dataclass(frozen=True)
+class ServiceNowConnectionConfig:
+    """Full connection and field-mapping settings for a ServiceNow integration."""
+
+    instance_url: str
+    username: str
+    password: str
+    table_name: str = "incident"
+    poll_query_filter: str = "active=true"
+    poll_ticket_limit: int = 10
+    request_timeout_seconds: int = 20
+    field_title: str = "short_description"
+    field_description: str = "description"
+    field_requester_role: str = "u_requester_role"
+    writeback_ready_comment: str = "DOR Met, proceed to dev"
+    writeback_ready_state: str = "2"
+    webhook_secret: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize ServiceNow connection settings to JSON-friendly data."""
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, payload: dict[str, Any]) -> ServiceNowConnectionConfig:
+        """Rehydrate ServiceNow connection settings from a JSON-compatible payload."""
+        return cls(
+            instance_url=str(payload["instance_url"]),
+            username=str(payload["username"]),
+            password=str(payload["password"]),
+            table_name=str(payload.get("table_name", "incident")),
+            poll_query_filter=str(payload.get("poll_query_filter", "active=true")),
+            poll_ticket_limit=int(payload.get("poll_ticket_limit", 10)),
+            request_timeout_seconds=int(payload.get("request_timeout_seconds", 20)),
+            field_title=str(payload.get("field_title", "short_description")),
+            field_description=str(payload.get("field_description", "description")),
+            field_requester_role=str(payload.get("field_requester_role", "u_requester_role")),
+            writeback_ready_comment=str(payload.get("writeback_ready_comment", "DOR Met, proceed to dev")),
+            writeback_ready_state=str(payload.get("writeback_ready_state", "2")),
+            webhook_secret=str(payload.get("webhook_secret", "")),
+        )
+
+
+@dataclass(frozen=True)
+class JiraConnectionConfig:
+    """Full connection settings for a Jira project integration."""
+
+    base_url: str
+    username: str
+    api_token: str
+    project_key: str = "SDLC"
+    default_issue_type: str = "Story"
+    default_priority: str = "Medium"
+    api_version: str = "2"
+    auto_labels: list = field(default_factory=lambda: ["dbai-poc"])
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize Jira connection settings to JSON-friendly data."""
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, payload: dict[str, Any]) -> JiraConnectionConfig:
+        """Rehydrate Jira connection settings from a JSON-compatible payload."""
+        return cls(
+            base_url=str(payload["base_url"]),
+            username=str(payload["username"]),
+            api_token=str(payload["api_token"]),
+            project_key=str(payload.get("project_key", "SDLC")),
+            default_issue_type=str(payload.get("default_issue_type", "Story")),
+            default_priority=str(payload.get("default_priority", "Medium")),
+            api_version=str(payload.get("api_version", "2")),
+            auto_labels=list(payload.get("auto_labels", ["dbai-poc"])),
+        )
+
+
+@dataclass(frozen=True)
+class NotificationChannelConfig:
+    """Settings for a single notification channel such as Discord, Teams, or Slack."""
+
+    channel_name: str
+    platform: str
+    webhook_url: str
+    is_enabled: bool = True
+    notify_on_stop: bool = True
+    notify_on_complete: bool = False
+    notify_on_error: bool = True
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize notification channel settings to JSON-friendly data."""
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, payload: dict[str, Any]) -> NotificationChannelConfig:
+        """Rehydrate a notification channel config from a JSON-compatible payload."""
+        return cls(
+            channel_name=str(payload["channel_name"]),
+            platform=str(payload["platform"]),
+            webhook_url=str(payload["webhook_url"]),
+            is_enabled=bool(payload.get("is_enabled", True)),
+            notify_on_stop=bool(payload.get("notify_on_stop", True)),
+            notify_on_complete=bool(payload.get("notify_on_complete", False)),
+            notify_on_error=bool(payload.get("notify_on_error", True)),
+        )
+
+
+@dataclass(frozen=True)
+class RunnerConfig:
+    """Timing and checkpoint settings for the continuous workflow runner."""
+
+    poll_interval_seconds: float = 15.0
+    human_wait_timeout_seconds: float = 300.0
+    max_auto_resume_attempts: int = 3
+    checkpoint_directory: str = ".hitl_checkpoints"
+    environment_label: str = "development"
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize runner timing settings to JSON-friendly data."""
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, payload: dict[str, Any]) -> RunnerConfig:
+        """Rehydrate runner settings from a JSON-compatible payload, using defaults for missing keys."""
+        return cls(
+            poll_interval_seconds=float(payload.get("poll_interval_seconds", 15.0)),
+            human_wait_timeout_seconds=float(payload.get("human_wait_timeout_seconds", 300.0)),
+            max_auto_resume_attempts=int(payload.get("max_auto_resume_attempts", 3)),
+            checkpoint_directory=str(payload.get("checkpoint_directory", ".hitl_checkpoints")),
+            environment_label=str(payload.get("environment_label", "development")),
+        )
+
+
+@dataclass(frozen=True)
+class ValidationKeywordConfig:
+    """Keyword lists and thresholds used by the DOR (Definition of Ready) validator."""
+
+    business_value_keywords: list = field(
+        default_factory=lambda: ["business value", "roi", "impact", "revenue", "cost", "savings"]
+    )
+    user_persona_keywords: list = field(
+        default_factory=lambda: ["as a ", "as an ", "persona", "stakeholder"]
+    )
+    acceptance_criteria_keywords: list = field(
+        default_factory=lambda: ["acceptance criteria", "shall", "must", "given", "when", "then"]
+    )
+    min_words_for_llm: int = 20
+    max_gap_questions: int = 4
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize validation keyword settings to JSON-friendly data."""
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, payload: dict[str, Any]) -> ValidationKeywordConfig:
+        """Rehydrate validation settings from a JSON-compatible payload, using defaults for missing keys."""
+        return cls(
+            business_value_keywords=list(
+                payload.get("business_value_keywords", ["business value", "roi", "impact"])
+            ),
+            user_persona_keywords=list(
+                payload.get("user_persona_keywords", ["as a ", "as an ", "persona", "stakeholder"])
+            ),
+            acceptance_criteria_keywords=list(
+                payload.get(
+                    "acceptance_criteria_keywords",
+                    ["acceptance criteria", "shall", "must", "given", "when", "then"],
+                )
+            ),
+            min_words_for_llm=int(payload.get("min_words_for_llm", 20)),
+            max_gap_questions=int(payload.get("max_gap_questions", 4)),
+        )
+
+
+@dataclass(frozen=True)
+class AdminConsoleConfig:
+    """
+    Top-level config object combining all sub-configs for the workflow.
+
+    This is the single source of truth for a deployment's connection settings,
+    runner tuning, and notification routing — stored as one bundle so the entire
+    configuration can be version-controlled, audited, and swapped atomically.
+    """
+
+    config_id: str
+    config_name: str
+    is_active: bool = True
+    servicenow: Optional[ServiceNowConnectionConfig] = None
+    jira: Optional[JiraConnectionConfig] = None
+    runner: RunnerConfig = field(default_factory=RunnerConfig)
+    validation: ValidationKeywordConfig = field(default_factory=ValidationKeywordConfig)
+    # Typed as plain list so JSON round-trips remain simple; elements are NotificationChannelConfig.
+    notification_channels: list = field(default_factory=list)
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize the full admin config to a JSON-friendly dictionary."""
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, payload: dict[str, Any]) -> AdminConsoleConfig:
+        """Rehydrate a full admin config from a JSON-compatible payload."""
+        servicenow_data = payload.get("servicenow")
+        jira_data = payload.get("jira")
+        servicenow = ServiceNowConnectionConfig.from_dict(servicenow_data) if servicenow_data else None
+        jira = JiraConnectionConfig.from_dict(jira_data) if jira_data else None
+        runner = RunnerConfig.from_dict(payload.get("runner") or {})
+        validation = ValidationKeywordConfig.from_dict(payload.get("validation") or {})
+        channels = [
+            NotificationChannelConfig.from_dict(channel_data)
+            for channel_data in payload.get("notification_channels", [])
+        ]
+        return cls(
+            config_id=str(payload["config_id"]),
+            config_name=str(payload["config_name"]),
+            is_active=bool(payload.get("is_active", True)),
+            servicenow=servicenow,
+            jira=jira,
+            runner=runner,
+            validation=validation,
+            notification_channels=channels,
+        )

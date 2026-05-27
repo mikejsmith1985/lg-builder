@@ -8,6 +8,7 @@ human responses in one place so the control plane can survive process restarts.
 from __future__ import annotations
 
 from contextlib import closing
+from dataclasses import asdict
 from datetime import datetime, timezone
 import json
 import os
@@ -15,7 +16,13 @@ import sqlite3
 from typing import Any
 
 from admin_console_models import (
+    AdminConsoleConfig,
     DEFAULT_STORAGE_FILE_NAME,
+    JiraConnectionConfig,
+    NotificationChannelConfig,
+    RunnerConfig,
+    ServiceNowConnectionConfig,
+    ValidationKeywordConfig,
     WorkflowDefinition,
     WorkflowNotificationRouteDefinition,
     WorkflowResponseAction,
@@ -99,6 +106,22 @@ class AdminConsoleStore:
                     action TEXT NOT NULL,
                     payload_json TEXT NOT NULL,
                     created_at TEXT NOT NULL
+                )
+                """
+            )
+            database_connection.execute(
+                """
+                CREATE TABLE IF NOT EXISTS full_config (
+                    config_id TEXT PRIMARY KEY,
+                    config_name TEXT NOT NULL,
+                    is_active INTEGER NOT NULL,
+                    servicenow_json TEXT,
+                    jira_json TEXT,
+                    runner_json TEXT NOT NULL,
+                    validation_json TEXT NOT NULL,
+                    channels_json TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
                 )
                 """
             )
@@ -426,3 +449,119 @@ class AdminConsoleStore:
             )
             database_connection.commit()
         return cursor.rowcount > 0
+
+    # ── Full configuration bundle methods ─────────────────────────────────────
+
+    def upsert_full_config(self, config: AdminConsoleConfig) -> None:
+        """
+        Store or replace a full workflow configuration bundle.
+
+        Serialises each sub-config section to its own JSON column so individual sections
+        can be updated without touching unrelated data.  The created_at timestamp is
+        preserved on conflict to maintain a reliable audit trail.
+        """
+        now_iso = datetime.now(timezone.utc).isoformat()
+        servicenow_json = json.dumps(asdict(config.servicenow)) if config.servicenow else None
+        jira_json = json.dumps(asdict(config.jira)) if config.jira else None
+        runner_json = json.dumps(asdict(config.runner))
+        validation_json = json.dumps(asdict(config.validation))
+        channels_json = json.dumps([asdict(channel) for channel in config.notification_channels])
+        with closing(sqlite3.connect(self.database_path)) as database_connection:
+            database_connection.execute(
+                """
+                INSERT INTO full_config (
+                    config_id, config_name, is_active,
+                    servicenow_json, jira_json, runner_json,
+                    validation_json, channels_json,
+                    created_at, updated_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(config_id) DO UPDATE SET
+                    config_name = excluded.config_name,
+                    is_active = excluded.is_active,
+                    servicenow_json = excluded.servicenow_json,
+                    jira_json = excluded.jira_json,
+                    runner_json = excluded.runner_json,
+                    validation_json = excluded.validation_json,
+                    channels_json = excluded.channels_json,
+                    updated_at = excluded.updated_at
+                """,
+                (
+                    config.config_id,
+                    config.config_name,
+                    int(config.is_active),
+                    servicenow_json,
+                    jira_json,
+                    runner_json,
+                    validation_json,
+                    channels_json,
+                    now_iso,
+                    now_iso,
+                ),
+            )
+            database_connection.commit()
+
+    def get_active_config(self) -> AdminConsoleConfig | None:
+        """Load the currently active full workflow configuration, newest-updated first."""
+        with closing(sqlite3.connect(self.database_path)) as database_connection:
+            selected_row = database_connection.execute(
+                """
+                SELECT config_id, config_name, is_active,
+                       servicenow_json, jira_json, runner_json,
+                       validation_json, channels_json
+                FROM full_config
+                WHERE is_active = 1
+                ORDER BY updated_at DESC
+                LIMIT 1
+                """
+            ).fetchone()
+        if selected_row is None:
+            return None
+        return self._deserialize_full_config_row(selected_row)
+
+    def list_configs(self) -> list[AdminConsoleConfig]:
+        """Return all full workflow configuration bundles, newest-updated first."""
+        with closing(sqlite3.connect(self.database_path)) as database_connection:
+            selected_rows = database_connection.execute(
+                """
+                SELECT config_id, config_name, is_active,
+                       servicenow_json, jira_json, runner_json,
+                       validation_json, channels_json
+                FROM full_config
+                ORDER BY updated_at DESC
+                """
+            ).fetchall()
+        return [self._deserialize_full_config_row(row) for row in selected_rows]
+
+    def _deserialize_full_config_row(self, row: tuple) -> AdminConsoleConfig:
+        """Convert a full_config database row into an AdminConsoleConfig domain object."""
+        (
+            config_id,
+            config_name,
+            is_active_int,
+            servicenow_json,
+            jira_json,
+            runner_json,
+            validation_json,
+            channels_json,
+        ) = row
+        servicenow = (
+            ServiceNowConnectionConfig.from_dict(json.loads(servicenow_json)) if servicenow_json else None
+        )
+        jira = JiraConnectionConfig.from_dict(json.loads(jira_json)) if jira_json else None
+        runner = RunnerConfig.from_dict(json.loads(runner_json))
+        validation = ValidationKeywordConfig.from_dict(json.loads(validation_json))
+        channels = [
+            NotificationChannelConfig.from_dict(channel_payload)
+            for channel_payload in json.loads(channels_json)
+        ]
+        return AdminConsoleConfig(
+            config_id=config_id,
+            config_name=config_name,
+            is_active=bool(is_active_int),
+            servicenow=servicenow,
+            jira=jira,
+            runner=runner,
+            validation=validation,
+            notification_channels=channels,
+        )

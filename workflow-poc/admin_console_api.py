@@ -8,8 +8,11 @@ Run with: uvicorn admin_console_api:app --reload
 
 from __future__ import annotations
 
+import dataclasses
 import logging
 import os
+import urllib.error
+import urllib.request
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from typing import Annotated
@@ -19,16 +22,34 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from admin_console_api_models import (
     ApprovalRequest,
+    ConnectionTestResponse,
+    FullConfigResponse,
+    JiraConfigRequest,
+    JiraConfigResponse,
+    NotificationChannelRequest,
+    NotificationChannelResponse,
     RouteRequest,
     RouteResponse,
+    RunnerConfigRequest,
+    RunnerConfigResponse,
+    ServiceNowConfigRequest,
+    ServiceNowConfigResponse,
     StatusResponse,
     StopEventResponse,
+    ValidationConfigRequest,
+    ValidationConfigResponse,
     WatcherRequest,
     WatcherResponse,
     WorkflowRequest,
     WorkflowResponse,
 )
 from admin_console_models import (
+    AdminConsoleConfig,
+    JiraConnectionConfig,
+    NotificationChannelConfig,
+    RunnerConfig,
+    ServiceNowConnectionConfig,
+    ValidationKeywordConfig,
     WorkflowDefinition,
     WorkflowNotificationRouteDefinition,
     WorkflowResponseAction,
@@ -50,6 +71,16 @@ CORS_DEV_ORIGIN = "http://localhost:5173"
 STOP_STATUS_PENDING = "pending"
 STOP_STATUS_RESOLVED = "resolved"
 VALID_STOP_STATUS_VALUES = frozenset({STOP_STATUS_PENDING, STOP_STATUS_RESOLVED})
+
+# Returned in place of any password or token field — credentials must never appear in API responses.
+MASKED_SECRET_SENTINEL = "***"
+
+# Stable ID used for the default full configuration bundle that is auto-created on first use.
+DEFAULT_FULL_CONFIG_ID = "default"
+DEFAULT_FULL_CONFIG_NAME = "Default Workflow Configuration"
+
+# Short timeout for connectivity test pings — we only need to know if the host is reachable.
+CONNECTIVITY_TEST_TIMEOUT_SECONDS = 5
 
 logger = logging.getLogger(__name__)
 logging.basicConfig(level=logging.INFO)
@@ -198,6 +229,134 @@ def _workflow_request_to_definition(
         "updated_at": now_iso,
     }
     return WorkflowDefinition.from_dict(raw_payload)
+
+
+# ── Full-config domain → response conversion helpers ──────────────────────────
+
+
+def _servicenow_to_response(config: ServiceNowConnectionConfig) -> ServiceNowConfigResponse:
+    """Convert ServiceNow domain config to API response, masking the password and webhook secret."""
+    return ServiceNowConfigResponse(
+        instance_url=config.instance_url,
+        username=config.username,
+        password=MASKED_SECRET_SENTINEL,
+        table_name=config.table_name,
+        poll_query_filter=config.poll_query_filter,
+        poll_ticket_limit=config.poll_ticket_limit,
+        request_timeout_seconds=config.request_timeout_seconds,
+        field_title=config.field_title,
+        field_description=config.field_description,
+        field_requester_role=config.field_requester_role,
+        writeback_ready_comment=config.writeback_ready_comment,
+        writeback_ready_state=config.writeback_ready_state,
+        webhook_secret=MASKED_SECRET_SENTINEL if config.webhook_secret else "",
+    )
+
+
+def _jira_to_response(config: JiraConnectionConfig) -> JiraConfigResponse:
+    """Convert Jira domain config to API response, masking the API token."""
+    return JiraConfigResponse(
+        base_url=config.base_url,
+        username=config.username,
+        api_token=MASKED_SECRET_SENTINEL,
+        project_key=config.project_key,
+        default_issue_type=config.default_issue_type,
+        default_priority=config.default_priority,
+        api_version=config.api_version,
+        auto_labels=list(config.auto_labels),
+    )
+
+
+def _runner_to_response(config: RunnerConfig) -> RunnerConfigResponse:
+    """Convert runner domain config to its API response shape."""
+    return RunnerConfigResponse(
+        poll_interval_seconds=config.poll_interval_seconds,
+        human_wait_timeout_seconds=config.human_wait_timeout_seconds,
+        max_auto_resume_attempts=config.max_auto_resume_attempts,
+        checkpoint_directory=config.checkpoint_directory,
+        environment_label=config.environment_label,
+    )
+
+
+def _validation_to_response(config: ValidationKeywordConfig) -> ValidationConfigResponse:
+    """Convert validation domain config to its API response shape."""
+    return ValidationConfigResponse(
+        business_value_keywords=list(config.business_value_keywords),
+        user_persona_keywords=list(config.user_persona_keywords),
+        acceptance_criteria_keywords=list(config.acceptance_criteria_keywords),
+        min_words_for_llm=config.min_words_for_llm,
+        max_gap_questions=config.max_gap_questions,
+    )
+
+
+def _channel_to_response(config: NotificationChannelConfig) -> NotificationChannelResponse:
+    """Convert a notification channel domain config to its API response shape."""
+    return NotificationChannelResponse(
+        channel_name=config.channel_name,
+        platform=config.platform,
+        webhook_url=config.webhook_url,
+        is_enabled=config.is_enabled,
+        notify_on_stop=config.notify_on_stop,
+        notify_on_complete=config.notify_on_complete,
+        notify_on_error=config.notify_on_error,
+    )
+
+
+def _full_config_to_response(config: AdminConsoleConfig) -> FullConfigResponse:
+    """Convert a full AdminConsoleConfig domain object to its API response shape."""
+    return FullConfigResponse(
+        config_id=config.config_id,
+        config_name=config.config_name,
+        is_active=config.is_active,
+        servicenow=_servicenow_to_response(config.servicenow) if config.servicenow else None,
+        jira=_jira_to_response(config.jira) if config.jira else None,
+        runner=_runner_to_response(config.runner),
+        validation=_validation_to_response(config.validation),
+        notification_channels=[_channel_to_response(ch) for ch in config.notification_channels],
+    )
+
+
+# ── Full-config store helpers ──────────────────────────────────────────────────
+
+
+def _get_or_create_default_full_config(store: AdminConsoleStore) -> AdminConsoleConfig:
+    """
+    Return the active full config, auto-creating a bare default if none exists yet.
+
+    This ensures every PUT endpoint has a config bundle to update without requiring
+    operators to explicitly initialise the config before making their first change.
+    """
+    existing_config = store.get_active_config()
+    if existing_config is not None:
+        return existing_config
+    default_config = AdminConsoleConfig(
+        config_id=DEFAULT_FULL_CONFIG_ID,
+        config_name=DEFAULT_FULL_CONFIG_NAME,
+    )
+    store.upsert_full_config(default_config)
+    return default_config
+
+
+# ── Connectivity test helper ───────────────────────────────────────────────────
+
+
+def _ping_url(
+    target_url: str, timeout_seconds: int = CONNECTIVITY_TEST_TIMEOUT_SECONDS
+) -> tuple[bool, str, int | None]:
+    """
+    Attempt a lightweight HTTP GET to target_url to verify network reachability.
+
+    HTTP error responses (4xx / 5xx) count as reachable — they prove the server is up
+    and likely needs authentication.  Only a complete connection failure means unreachable.
+    Returns (is_reachable, status_message, http_status_code).
+    """
+    try:
+        with urllib.request.urlopen(target_url, timeout=timeout_seconds) as http_response:
+            return True, f"Connected successfully (HTTP {http_response.status}).", http_response.status
+    except urllib.error.HTTPError as http_error:
+        return True, f"Server reachable (HTTP {http_error.code}).", http_error.code
+    except Exception as connectivity_error:
+        return False, f"Connection failed: {type(connectivity_error).__name__}: {connectivity_error}", None
 
 
 # ── Workflow endpoints ─────────────────────────────────────────────────────────
@@ -463,4 +622,234 @@ async def get_status(store: StoreDep) -> StatusResponse:
         active_watchers_count=active_watcher_count,
         total_workflows_count=len(all_workflows),
         total_routes_count=len(all_routes),
+    )
+
+
+# ── Full configuration endpoints ───────────────────────────────────────────────
+
+
+@app.get("/api/config", response_model=FullConfigResponse)
+async def get_full_config(store: StoreDep) -> FullConfigResponse:
+    """
+    Return the active full workflow configuration.
+
+    Auto-creates and persists a bare default configuration if none exists yet,
+    so the UI always has something to render without a separate initialisation step.
+    """
+    logger.info("GET /api/config")
+    active_config = _get_or_create_default_full_config(store)
+    return _full_config_to_response(active_config)
+
+
+@app.put("/api/config/servicenow", response_model=ServiceNowConfigResponse)
+async def update_servicenow_config(
+    servicenow_request: ServiceNowConfigRequest, store: StoreDep
+) -> ServiceNowConfigResponse:
+    """Save ServiceNow connection and field-mapping settings to the active configuration."""
+    logger.info("PUT /api/config/servicenow — instance=%s", servicenow_request.instance_url)
+    active_config = _get_or_create_default_full_config(store)
+    new_servicenow = ServiceNowConnectionConfig(
+        instance_url=servicenow_request.instance_url,
+        username=servicenow_request.username,
+        password=servicenow_request.password,
+        table_name=servicenow_request.table_name,
+        poll_query_filter=servicenow_request.poll_query_filter,
+        poll_ticket_limit=servicenow_request.poll_ticket_limit,
+        request_timeout_seconds=servicenow_request.request_timeout_seconds,
+        field_title=servicenow_request.field_title,
+        field_description=servicenow_request.field_description,
+        field_requester_role=servicenow_request.field_requester_role,
+        writeback_ready_comment=servicenow_request.writeback_ready_comment,
+        writeback_ready_state=servicenow_request.writeback_ready_state,
+        webhook_secret=servicenow_request.webhook_secret,
+    )
+    updated_config = dataclasses.replace(active_config, servicenow=new_servicenow)
+    store.upsert_full_config(updated_config)
+    return _servicenow_to_response(new_servicenow)
+
+
+@app.put("/api/config/jira", response_model=JiraConfigResponse)
+async def update_jira_config(
+    jira_request: JiraConfigRequest, store: StoreDep
+) -> JiraConfigResponse:
+    """Save Jira project integration settings to the active configuration."""
+    logger.info("PUT /api/config/jira — base_url=%s", jira_request.base_url)
+    active_config = _get_or_create_default_full_config(store)
+    new_jira = JiraConnectionConfig(
+        base_url=jira_request.base_url,
+        username=jira_request.username,
+        api_token=jira_request.api_token,
+        project_key=jira_request.project_key,
+        default_issue_type=jira_request.default_issue_type,
+        default_priority=jira_request.default_priority,
+        api_version=jira_request.api_version,
+        auto_labels=list(jira_request.auto_labels),
+    )
+    updated_config = dataclasses.replace(active_config, jira=new_jira)
+    store.upsert_full_config(updated_config)
+    return _jira_to_response(new_jira)
+
+
+@app.put("/api/config/runner", response_model=RunnerConfigResponse)
+async def update_runner_config(
+    runner_request: RunnerConfigRequest, store: StoreDep
+) -> RunnerConfigResponse:
+    """Save workflow runner timing and checkpoint settings to the active configuration."""
+    logger.info("PUT /api/config/runner — poll_interval=%.1f", runner_request.poll_interval_seconds)
+    active_config = _get_or_create_default_full_config(store)
+    new_runner = RunnerConfig(
+        poll_interval_seconds=runner_request.poll_interval_seconds,
+        human_wait_timeout_seconds=runner_request.human_wait_timeout_seconds,
+        max_auto_resume_attempts=runner_request.max_auto_resume_attempts,
+        checkpoint_directory=runner_request.checkpoint_directory,
+        environment_label=runner_request.environment_label,
+    )
+    updated_config = dataclasses.replace(active_config, runner=new_runner)
+    store.upsert_full_config(updated_config)
+    return _runner_to_response(new_runner)
+
+
+@app.put("/api/config/validation", response_model=ValidationConfigResponse)
+async def update_validation_config(
+    validation_request: ValidationConfigRequest, store: StoreDep
+) -> ValidationConfigResponse:
+    """Save DOR validation keyword lists and thresholds to the active configuration."""
+    logger.info("PUT /api/config/validation")
+    active_config = _get_or_create_default_full_config(store)
+    new_validation = ValidationKeywordConfig(
+        business_value_keywords=list(validation_request.business_value_keywords),
+        user_persona_keywords=list(validation_request.user_persona_keywords),
+        acceptance_criteria_keywords=list(validation_request.acceptance_criteria_keywords),
+        min_words_for_llm=validation_request.min_words_for_llm,
+        max_gap_questions=validation_request.max_gap_questions,
+    )
+    updated_config = dataclasses.replace(active_config, validation=new_validation)
+    store.upsert_full_config(updated_config)
+    return _validation_to_response(new_validation)
+
+
+@app.post("/api/config/channels", response_model=NotificationChannelResponse, status_code=201)
+async def add_notification_channel(
+    channel_request: NotificationChannelRequest, store: StoreDep
+) -> NotificationChannelResponse:
+    """
+    Add a new notification channel to the active configuration.
+
+    Returns 400 if a channel with the same name already exists — use DELETE first to replace.
+    """
+    logger.info(
+        "POST /api/config/channels — name=%s platform=%s",
+        channel_request.channel_name,
+        channel_request.platform,
+    )
+    active_config = _get_or_create_default_full_config(store)
+    is_duplicate = any(
+        ch.channel_name == channel_request.channel_name
+        for ch in active_config.notification_channels
+    )
+    if is_duplicate:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Channel '{channel_request.channel_name}' already exists. Delete it first to replace.",
+        )
+    new_channel = NotificationChannelConfig(
+        channel_name=channel_request.channel_name,
+        platform=channel_request.platform,
+        webhook_url=channel_request.webhook_url,
+        is_enabled=channel_request.is_enabled,
+        notify_on_stop=channel_request.notify_on_stop,
+        notify_on_complete=channel_request.notify_on_complete,
+        notify_on_error=channel_request.notify_on_error,
+    )
+    updated_channels = list(active_config.notification_channels) + [new_channel]
+    updated_config = dataclasses.replace(active_config, notification_channels=updated_channels)
+    store.upsert_full_config(updated_config)
+    return _channel_to_response(new_channel)
+
+
+@app.delete("/api/config/channels/{channel_name}", status_code=204)
+async def remove_notification_channel(channel_name: str, store: StoreDep) -> None:
+    """Remove a notification channel from the active configuration by name. Returns 404 if not found."""
+    logger.info("DELETE /api/config/channels/%s", channel_name)
+    active_config = _get_or_create_default_full_config(store)
+    filtered_channels = [
+        ch for ch in active_config.notification_channels if ch.channel_name != channel_name
+    ]
+    if len(filtered_channels) == len(active_config.notification_channels):
+        raise HTTPException(status_code=404, detail=f"Channel '{channel_name}' not found.")
+    updated_config = dataclasses.replace(active_config, notification_channels=filtered_channels)
+    store.upsert_full_config(updated_config)
+
+
+# ── Connection test endpoints ──────────────────────────────────────────────────
+
+
+@app.post("/api/config/test-servicenow", response_model=ConnectionTestResponse)
+async def test_servicenow_connection(store: StoreDep) -> ConnectionTestResponse:
+    """
+    Ping the configured ServiceNow instance URL to verify network connectivity.
+
+    Returns 400 if ServiceNow settings have not been saved yet.
+    HTTP error codes (e.g. 401 Unauthorized) still count as reachable — the server responded.
+    """
+    logger.info("POST /api/config/test-servicenow")
+    active_config = store.get_active_config()
+    if active_config is None or active_config.servicenow is None:
+        raise HTTPException(
+            status_code=400,
+            detail="No ServiceNow configuration found. Save ServiceNow settings first.",
+        )
+    is_reachable, status_message, http_status_code = _ping_url(active_config.servicenow.instance_url)
+    return ConnectionTestResponse(
+        is_reachable=is_reachable,
+        status_message=status_message,
+        http_status_code=http_status_code,
+    )
+
+
+@app.post("/api/config/test-jira", response_model=ConnectionTestResponse)
+async def test_jira_connection(store: StoreDep) -> ConnectionTestResponse:
+    """
+    Ping the configured Jira base URL to verify network connectivity.
+
+    Returns 400 if Jira settings have not been saved yet.
+    HTTP error codes still count as reachable — the server responded.
+    """
+    logger.info("POST /api/config/test-jira")
+    active_config = store.get_active_config()
+    if active_config is None or active_config.jira is None:
+        raise HTTPException(
+            status_code=400,
+            detail="No Jira configuration found. Save Jira settings first.",
+        )
+    is_reachable, status_message, http_status_code = _ping_url(active_config.jira.base_url)
+    return ConnectionTestResponse(
+        is_reachable=is_reachable,
+        status_message=status_message,
+        http_status_code=http_status_code,
+    )
+
+
+@app.post("/api/config/test-notification/{channel_name}", response_model=ConnectionTestResponse)
+async def test_notification_channel(channel_name: str, store: StoreDep) -> ConnectionTestResponse:
+    """
+    Send a test HTTP ping to a configured notification channel webhook URL.
+
+    Returns 400 if no active configuration exists, or 404 if the named channel is not configured.
+    """
+    logger.info("POST /api/config/test-notification/%s", channel_name)
+    active_config = store.get_active_config()
+    if active_config is None:
+        raise HTTPException(status_code=400, detail="No active configuration found.")
+    target_channel = next(
+        (ch for ch in active_config.notification_channels if ch.channel_name == channel_name),
+        None,
+    )
+    if target_channel is None:
+        raise HTTPException(status_code=404, detail=f"Channel '{channel_name}' not found.")
+    is_reachable, status_message, http_status_code = _ping_url(target_channel.webhook_url)
+    return ConnectionTestResponse(
+        is_reachable=is_reachable,
+        status_message=status_message,
+        http_status_code=http_status_code,
     )

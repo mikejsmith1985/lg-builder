@@ -417,3 +417,330 @@ def test_status_endpoint_reflects_resolved_stop_events(test_client_and_store):
     response = api_client.get("/api/status")
     assert response.status_code == 200
     assert response.json()["pending_stop_events_count"] == 0
+
+
+# ── Full config endpoint tests ─────────────────────────────────────────────────
+
+
+def _build_servicenow_payload(**overrides) -> dict:
+    """Build a valid ServiceNow configuration request payload."""
+    payload = {
+        "instance_url": "https://test.service-now.invalid",
+        "username": "svc_workflow",
+        "password": "s3cr3t",
+        "table_name": "incident",
+        "poll_query_filter": "active=true",
+        "poll_ticket_limit": 10,
+        "request_timeout_seconds": 20,
+        "field_title": "short_description",
+        "field_description": "description",
+        "field_requester_role": "u_requester_role",
+        "writeback_ready_comment": "DOR Met, proceed to dev",
+        "writeback_ready_state": "2",
+        "webhook_secret": "",
+    }
+    payload.update(overrides)
+    return payload
+
+
+def _build_jira_payload(**overrides) -> dict:
+    """Build a valid Jira configuration request payload."""
+    payload = {
+        "base_url": "https://test.atlassian.invalid",
+        "username": "admin@example.invalid",
+        "api_token": "jira-secret-token",
+        "project_key": "SDLC",
+        "default_issue_type": "Story",
+        "default_priority": "Medium",
+        "api_version": "2",
+        "auto_labels": ["dbai-poc"],
+    }
+    payload.update(overrides)
+    return payload
+
+
+def _build_runner_payload(**overrides) -> dict:
+    """Build a valid runner configuration request payload."""
+    payload = {
+        "poll_interval_seconds": 30.0,
+        "human_wait_timeout_seconds": 600.0,
+        "max_auto_resume_attempts": 3,
+        "checkpoint_directory": ".hitl_checkpoints",
+        "environment_label": "staging",
+    }
+    payload.update(overrides)
+    return payload
+
+
+def _build_validation_payload(**overrides) -> dict:
+    """Build a valid validation configuration request payload."""
+    payload = {
+        "business_value_keywords": ["roi", "impact"],
+        "user_persona_keywords": ["as a ", "stakeholder"],
+        "acceptance_criteria_keywords": ["given", "when", "then"],
+        "min_words_for_llm": 25,
+        "max_gap_questions": 3,
+    }
+    payload.update(overrides)
+    return payload
+
+
+def _build_channel_payload(channel_name: str = "test-discord", **overrides) -> dict:
+    """Build a valid notification channel request payload."""
+    payload = {
+        "channel_name": channel_name,
+        "platform": "discord",
+        "webhook_url": "https://discord.com/api/webhooks/test/test",
+        "is_enabled": True,
+        "notify_on_stop": True,
+        "notify_on_complete": False,
+        "notify_on_error": True,
+    }
+    payload.update(overrides)
+    return payload
+
+
+def test_get_config_returns_default_when_no_config_exists(test_client_and_store):
+    """GIVEN an empty store WHEN getting full config THEN a default config is auto-created and returned."""
+    api_client, _ = test_client_and_store
+    response = api_client.get("/api/config")
+    assert response.status_code == 200
+    config_data = response.json()
+    assert config_data["config_id"] == "default"
+    assert config_data["is_active"] is True
+    assert config_data["servicenow"] is None
+    assert config_data["jira"] is None
+    assert isinstance(config_data["runner"], dict)
+    assert isinstance(config_data["validation"], dict)
+
+
+def test_put_servicenow_config_saves_settings_and_returns_200(test_client_and_store):
+    """GIVEN a valid ServiceNow payload WHEN saving THEN 200 is returned with the saved settings."""
+    api_client, _ = test_client_and_store
+    response = api_client.put("/api/config/servicenow", json=_build_servicenow_payload())
+    assert response.status_code == 200
+    saved_config = response.json()
+    assert saved_config["instance_url"] == "https://test.service-now.invalid"
+    assert saved_config["username"] == "svc_workflow"
+    assert saved_config["table_name"] == "incident"
+
+
+def test_put_servicenow_config_masks_password_in_response(test_client_and_store):
+    """GIVEN a ServiceNow payload with a real password WHEN saving THEN the response masks it as '***'."""
+    api_client, _ = test_client_and_store
+    response = api_client.put(
+        "/api/config/servicenow", json=_build_servicenow_payload(password="super-secret-password")
+    )
+    assert response.status_code == 200
+    assert response.json()["password"] == "***"
+
+
+def test_put_servicenow_config_masks_webhook_secret_when_set(test_client_and_store):
+    """GIVEN a ServiceNow payload with a webhook_secret WHEN saving THEN the secret is masked as '***'."""
+    api_client, _ = test_client_and_store
+    response = api_client.put(
+        "/api/config/servicenow", json=_build_servicenow_payload(webhook_secret="my-webhook-secret")
+    )
+    assert response.status_code == 200
+    assert response.json()["webhook_secret"] == "***"
+
+
+def test_put_servicenow_config_with_missing_instance_url_returns_422(test_client_and_store):
+    """GIVEN a ServiceNow payload missing instance_url WHEN saving THEN 422 is returned."""
+    api_client, _ = test_client_and_store
+    invalid_payload = {k: v for k, v in _build_servicenow_payload().items() if k != "instance_url"}
+    response = api_client.put("/api/config/servicenow", json=invalid_payload)
+    assert response.status_code == 422
+
+
+def test_get_config_shows_servicenow_section_after_saving(test_client_and_store):
+    """GIVEN a saved ServiceNow config WHEN fetching full config THEN the servicenow section is present."""
+    api_client, _ = test_client_and_store
+    api_client.put("/api/config/servicenow", json=_build_servicenow_payload())
+    response = api_client.get("/api/config")
+    assert response.status_code == 200
+    assert response.json()["servicenow"] is not None
+    assert response.json()["servicenow"]["instance_url"] == "https://test.service-now.invalid"
+
+
+def test_put_jira_config_saves_settings_and_returns_200(test_client_and_store):
+    """GIVEN a valid Jira payload WHEN saving THEN 200 is returned with the saved settings."""
+    api_client, _ = test_client_and_store
+    response = api_client.put("/api/config/jira", json=_build_jira_payload())
+    assert response.status_code == 200
+    saved_config = response.json()
+    assert saved_config["base_url"] == "https://test.atlassian.invalid"
+    assert saved_config["project_key"] == "SDLC"
+
+
+def test_put_jira_config_masks_api_token_in_response(test_client_and_store):
+    """GIVEN a Jira payload with a real API token WHEN saving THEN the response masks it as '***'."""
+    api_client, _ = test_client_and_store
+    response = api_client.put(
+        "/api/config/jira", json=_build_jira_payload(api_token="real-secret-jira-token")
+    )
+    assert response.status_code == 200
+    assert response.json()["api_token"] == "***"
+
+
+def test_put_jira_config_with_invalid_api_version_returns_422(test_client_and_store):
+    """GIVEN a Jira payload with api_version '4' (unsupported) WHEN saving THEN 422 is returned."""
+    api_client, _ = test_client_and_store
+    response = api_client.put("/api/config/jira", json=_build_jira_payload(api_version="4"))
+    assert response.status_code == 422
+
+
+def test_put_runner_config_saves_new_poll_interval(test_client_and_store):
+    """GIVEN a runner payload with poll_interval_seconds=60 WHEN saving THEN 200 is returned with that value."""
+    api_client, _ = test_client_and_store
+    response = api_client.put(
+        "/api/config/runner", json=_build_runner_payload(poll_interval_seconds=60.0)
+    )
+    assert response.status_code == 200
+    assert response.json()["poll_interval_seconds"] == 60.0
+
+
+def test_put_runner_config_with_poll_interval_below_minimum_returns_422(test_client_and_store):
+    """GIVEN a runner payload with poll_interval_seconds=2.0 (< 5.0 minimum) WHEN saving THEN 422 is returned."""
+    api_client, _ = test_client_and_store
+    response = api_client.put(
+        "/api/config/runner", json=_build_runner_payload(poll_interval_seconds=2.0)
+    )
+    assert response.status_code == 422
+
+
+def test_put_validation_config_saves_keyword_lists(test_client_and_store):
+    """GIVEN a validation payload with custom keyword lists WHEN saving THEN they are returned correctly."""
+    api_client, _ = test_client_and_store
+    response = api_client.put(
+        "/api/config/validation",
+        json=_build_validation_payload(business_value_keywords=["profit", "efficiency", "growth"]),
+    )
+    assert response.status_code == 200
+    assert "profit" in response.json()["business_value_keywords"]
+
+
+def test_put_validation_config_with_zero_max_gap_questions_returns_422(test_client_and_store):
+    """GIVEN a validation payload with max_gap_questions=0 (< minimum 1) WHEN saving THEN 422 is returned."""
+    api_client, _ = test_client_and_store
+    response = api_client.put(
+        "/api/config/validation", json=_build_validation_payload(max_gap_questions=0)
+    )
+    assert response.status_code == 422
+
+
+def test_post_channel_creates_discord_channel_and_returns_201(test_client_and_store):
+    """GIVEN a valid Discord channel payload WHEN posting THEN 201 is returned with the saved channel."""
+    api_client, _ = test_client_and_store
+    response = api_client.post("/api/config/channels", json=_build_channel_payload("discord-alerts"))
+    assert response.status_code == 201
+    channel_data = response.json()
+    assert channel_data["channel_name"] == "discord-alerts"
+    assert channel_data["platform"] == "discord"
+
+
+def test_post_channel_with_invalid_platform_returns_422(test_client_and_store):
+    """GIVEN a channel payload with platform='telegram' (unsupported) WHEN posting THEN 422 is returned."""
+    api_client, _ = test_client_and_store
+    response = api_client.post(
+        "/api/config/channels",
+        json=_build_channel_payload(platform="telegram"),
+    )
+    assert response.status_code == 422
+
+
+def test_post_duplicate_channel_returns_400(test_client_and_store):
+    """GIVEN an existing channel WHEN posting again with the same name THEN 400 is returned."""
+    api_client, _ = test_client_and_store
+    api_client.post("/api/config/channels", json=_build_channel_payload("repeated-channel"))
+    duplicate_response = api_client.post(
+        "/api/config/channels", json=_build_channel_payload("repeated-channel")
+    )
+    assert duplicate_response.status_code == 400
+    assert "already exists" in duplicate_response.json()["detail"]
+
+
+def test_get_config_shows_channel_after_adding(test_client_and_store):
+    """GIVEN a saved channel WHEN fetching full config THEN the channel appears in the list."""
+    api_client, _ = test_client_and_store
+    api_client.post("/api/config/channels", json=_build_channel_payload("teams-ops"))
+    response = api_client.get("/api/config")
+    assert response.status_code == 200
+    channel_names = [ch["channel_name"] for ch in response.json()["notification_channels"]]
+    assert "teams-ops" in channel_names
+
+
+def test_delete_channel_removes_it_and_returns_204(test_client_and_store):
+    """GIVEN an existing channel WHEN deleting it THEN 204 is returned and it no longer appears in config."""
+    api_client, _ = test_client_and_store
+    api_client.post("/api/config/channels", json=_build_channel_payload("slack-dev"))
+    delete_response = api_client.delete("/api/config/channels/slack-dev")
+    assert delete_response.status_code == 204
+    config_response = api_client.get("/api/config")
+    channel_names = [ch["channel_name"] for ch in config_response.json()["notification_channels"]]
+    assert "slack-dev" not in channel_names
+
+
+def test_delete_nonexistent_channel_returns_404(test_client_and_store):
+    """GIVEN no matching channel WHEN deleting THEN 404 is returned."""
+    api_client, _ = test_client_and_store
+    response = api_client.delete("/api/config/channels/does-not-exist")
+    assert response.status_code == 404
+
+
+def test_test_servicenow_without_saved_config_returns_400(test_client_and_store):
+    """GIVEN no ServiceNow config saved WHEN testing connection THEN 400 is returned."""
+    api_client, _ = test_client_and_store
+    response = api_client.post("/api/config/test-servicenow")
+    assert response.status_code == 400
+    assert "ServiceNow" in response.json()["detail"]
+
+
+def test_test_servicenow_with_saved_config_returns_connection_result(test_client_and_store):
+    """GIVEN a saved ServiceNow config WHEN testing connection THEN 200 is returned with connection fields."""
+    api_client, _ = test_client_and_store
+    api_client.put("/api/config/servicenow", json=_build_servicenow_payload())
+    response = api_client.post("/api/config/test-servicenow")
+    assert response.status_code == 200
+    result = response.json()
+    assert "is_reachable" in result
+    assert "status_message" in result
+
+
+def test_test_jira_without_saved_config_returns_400(test_client_and_store):
+    """GIVEN no Jira config saved WHEN testing connection THEN 400 is returned."""
+    api_client, _ = test_client_and_store
+    response = api_client.post("/api/config/test-jira")
+    assert response.status_code == 400
+    assert "Jira" in response.json()["detail"]
+
+
+def test_test_jira_with_saved_config_returns_connection_result(test_client_and_store):
+    """GIVEN a saved Jira config WHEN testing connection THEN 200 is returned with connection fields."""
+    api_client, _ = test_client_and_store
+    api_client.put("/api/config/jira", json=_build_jira_payload())
+    response = api_client.post("/api/config/test-jira")
+    assert response.status_code == 200
+    result = response.json()
+    assert "is_reachable" in result
+    assert "status_message" in result
+
+
+def test_test_notification_for_nonexistent_channel_returns_404(test_client_and_store):
+    """GIVEN no channel with the given name WHEN testing notification THEN 404 is returned."""
+    api_client, _ = test_client_and_store
+    # Ensure a config bundle exists so the 404 is about the missing channel, not missing config.
+    api_client.get("/api/config")
+    response = api_client.post("/api/config/test-notification/nonexistent-channel")
+    assert response.status_code == 404
+
+
+def test_test_notification_channel_returns_connection_result(test_client_and_store):
+    """GIVEN a saved channel WHEN testing it THEN 200 is returned with is_reachable and status_message."""
+    api_client, _ = test_client_and_store
+    api_client.post("/api/config/channels", json=_build_channel_payload("webex-ops", platform="webex"))
+    response = api_client.post("/api/config/test-notification/webex-ops")
+    assert response.status_code == 200
+    result = response.json()
+    assert "is_reachable" in result
+    assert "status_message" in result
