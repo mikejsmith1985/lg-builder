@@ -22,8 +22,9 @@ from agent_services import GapAgentService, IntakeAgentService, JiraAgentService
 from discord_reply_bridge import build_discord_reply_bridge_from_environment
 from hitl_coordinator import HITLCoordinator
 from integration_adapters import create_service_now_record_client
-from langgraph_orchestrator import LangGraphWorkflowOrchestrator, SQLiteStateCheckpointer
+from langgraph_orchestrator import LangGraphWorkflowOrchestrator, SQLiteStateCheckpointer, WorkflowExecutionResult
 from runtime_env_bootstrap import ensure_live_integration_environment
+from schemas import TicketState
 from servicenow_integration import ServiceNowOutboundIntegration
 
 logger = logging.getLogger(__name__)
@@ -35,8 +36,9 @@ DEFAULT_CHECKPOINT_DIRECTORY = ".hitl_checkpoints"
 HITL_CHECKPOINTS_DIRECTORY_ENV_NAME = "HITL_CHECKPOINTS_DIR"
 WORKFLOW_STATE_DATABASE_FILE_NAME = "workflow_state.sqlite3"
 PROCESSED_TICKETS_TABLE_NAME = "processed_tickets"
-DEFAULT_HUMAN_DECISION_WAIT_SECONDS = 300.0
-MAX_AUTO_RESUME_ATTEMPTS = 3
+ACTIVE_WORKFLOW_RUNS_TABLE_NAME = "active_workflow_runs"
+DEFAULT_HUMAN_DECISION_WAIT_SECONDS = 0.0
+MAX_AUTO_RESUME_ATTEMPTS = 0
 
 
 @dataclass(frozen=True)
@@ -49,6 +51,17 @@ class ContinuousRunnerTicketOutcome:
     jira_issue_url: str | None
 
 
+@dataclass(frozen=True)
+class ActiveWorkflowRunRecord:
+    """Describe one interrupted workflow that should be resumed after a restart."""
+
+    ticket_identifier: str
+    run_id: str
+    checkpoint_id: str
+    route_name: str
+    updated_timestamp: str
+
+
 class ProcessedTicketRegistry(Protocol):
     """Persist processed ticket identifiers so restarts do not recreate downstream work."""
 
@@ -57,6 +70,25 @@ class ProcessedTicketRegistry(Protocol):
 
     def mark_ticket_processed(self, ticket_identifier: str, route_name: str, jira_issue_id: str | None) -> None:
         """Persist a ticket outcome after the runner completes a full execution."""
+
+
+class ActiveWorkflowRunRegistry(Protocol):
+    """Persist interrupted workflow runs so the runner can resume after restarts."""
+
+    def list_active_runs(self) -> list[ActiveWorkflowRunRecord]:
+        """Return all active workflow runs that still need human review."""
+
+    def upsert_active_run(
+        self,
+        ticket_identifier: str,
+        run_id: str,
+        checkpoint_id: str,
+        route_name: str,
+    ) -> None:
+        """Persist or refresh one interrupted workflow run."""
+
+    def delete_active_run(self, ticket_identifier: str) -> None:
+        """Remove an active run after it completes or is discarded."""
 
 
 class SQLiteProcessedTicketRegistry:
@@ -105,12 +137,87 @@ class SQLiteProcessedTicketRegistry:
             database_connection.commit()
 
 
-def _load_runner_config_from_store() -> tuple[float, float, int]:
+class SQLiteActiveWorkflowRunRegistry:
+    """Store interrupted workflow runs in SQLite so restarts can resume the same checkpoint."""
+
+    def __init__(self, database_path: str):
+        self.database_path = database_path
+        self._initialize_database()
+
+    def _initialize_database(self) -> None:
+        with closing(sqlite3.connect(self.database_path)) as database_connection:
+            database_connection.execute(
+                f"""
+                CREATE TABLE IF NOT EXISTS {ACTIVE_WORKFLOW_RUNS_TABLE_NAME} (
+                    ticket_identifier TEXT PRIMARY KEY,
+                    run_id TEXT NOT NULL,
+                    checkpoint_id TEXT NOT NULL,
+                    route_name TEXT NOT NULL,
+                    updated_timestamp TEXT NOT NULL
+                )
+                """
+            )
+            database_connection.commit()
+
+    def list_active_runs(self) -> list[ActiveWorkflowRunRecord]:
+        with closing(sqlite3.connect(self.database_path)) as database_connection:
+            selected_rows = database_connection.execute(
+                f"""
+                SELECT ticket_identifier, run_id, checkpoint_id, route_name, updated_timestamp
+                FROM {ACTIVE_WORKFLOW_RUNS_TABLE_NAME}
+                ORDER BY updated_timestamp
+                """
+            ).fetchall()
+        return [
+            ActiveWorkflowRunRecord(
+                ticket_identifier=selected_row[0],
+                run_id=selected_row[1],
+                checkpoint_id=selected_row[2],
+                route_name=selected_row[3],
+                updated_timestamp=selected_row[4],
+            )
+            for selected_row in selected_rows
+        ]
+
+    def upsert_active_run(self, ticket_identifier: str, run_id: str, checkpoint_id: str, route_name: str) -> None:
+        updated_timestamp = datetime.now(timezone.utc).isoformat()
+        with closing(sqlite3.connect(self.database_path)) as database_connection:
+            database_connection.execute(
+                f"""
+                INSERT INTO {ACTIVE_WORKFLOW_RUNS_TABLE_NAME} (
+                    ticket_identifier,
+                    run_id,
+                    checkpoint_id,
+                    route_name,
+                    updated_timestamp
+                )
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(ticket_identifier) DO UPDATE SET
+                    run_id = excluded.run_id,
+                    checkpoint_id = excluded.checkpoint_id,
+                    route_name = excluded.route_name,
+                    updated_timestamp = excluded.updated_timestamp
+                """,
+                (ticket_identifier, run_id, checkpoint_id, route_name, updated_timestamp),
+            )
+            database_connection.commit()
+
+    def delete_active_run(self, ticket_identifier: str) -> None:
+        with closing(sqlite3.connect(self.database_path)) as database_connection:
+            database_connection.execute(
+                f"DELETE FROM {ACTIVE_WORKFLOW_RUNS_TABLE_NAME} WHERE ticket_identifier = ?",
+                (ticket_identifier,),
+            )
+            database_connection.commit()
+
+
+def _load_runner_config_from_store() -> tuple[float, float, int, bool]:
     """Load runtime parameters from the admin console store.
 
     Returns a tuple of (poll_interval_seconds, human_wait_timeout_seconds,
-    max_auto_resume_attempts). Falls back to compiled defaults when no active
-    config is found so the runner works out-of-the-box without a UI session.
+    max_auto_resume_attempts, is_auto_reject_enabled). Falls back to compiled
+    defaults when no active config is found so the runner works out-of-the-box
+    without a UI session.
     """
     try:
         active_config = AdminConsoleStore().get_active_config()
@@ -120,6 +227,7 @@ def _load_runner_config_from_store() -> tuple[float, float, int]:
                 runner.poll_interval_seconds,
                 runner.human_wait_timeout_seconds,
                 runner.max_auto_resume_attempts,
+                bool(active_config.runtime.conversation_policy.is_auto_reject_enabled),
             )
     except Exception as load_error:
         logger.warning(
@@ -130,6 +238,7 @@ def _load_runner_config_from_store() -> tuple[float, float, int]:
         DEFAULT_POLL_INTERVAL_SECONDS,
         DEFAULT_HUMAN_DECISION_WAIT_SECONDS,
         MAX_AUTO_RESUME_ATTEMPTS,
+        True,
     )
 
 
@@ -255,6 +364,13 @@ def _load_checkpoint_payload(checkpoint_directory: str, checkpoint_id: str) -> d
         return json.load(checkpoint_file_handle)
 
 
+def _write_checkpoint_payload(checkpoint_directory: str, checkpoint_id: str, checkpoint_payload: dict[str, Any]) -> None:
+    """Persist checkpoint payload updates so timeout/review decisions can resume deterministically."""
+    checkpoint_file_path = os.path.join(checkpoint_directory, f"{checkpoint_id}.json")
+    with open(checkpoint_file_path, "w", encoding="utf-8") as checkpoint_file_handle:
+        json.dump(checkpoint_payload, checkpoint_file_handle, ensure_ascii=False, indent=2, sort_keys=True)
+
+
 async def wait_for_checkpoint_resolution(
     checkpoint_directory: str,
     checkpoint_id: str,
@@ -263,10 +379,11 @@ async def wait_for_checkpoint_resolution(
     external_resolution_refresh: Callable[[str, str], bool] | None = None,
 ) -> dict[str, Any] | None:
     """Wait for a human approval decision to be written back to the checkpoint file."""
-    elapsed_wait_seconds = 0.0
     effective_poll_interval_seconds = max(0.1, poll_interval_seconds)
+    is_wait_forever = wait_timeout_seconds <= 0
+    elapsed_wait_seconds = 0.0
 
-    while elapsed_wait_seconds <= wait_timeout_seconds:
+    while is_wait_forever or elapsed_wait_seconds <= wait_timeout_seconds:
         if external_resolution_refresh is not None:
             await asyncio.to_thread(external_resolution_refresh, checkpoint_directory, checkpoint_id)
         checkpoint_payload = _load_checkpoint_payload(checkpoint_directory, checkpoint_id)
@@ -278,6 +395,22 @@ async def wait_for_checkpoint_resolution(
         elapsed_wait_seconds += effective_poll_interval_seconds
 
     return None
+
+
+def _create_execution_result_from_state(
+    run_id: str,
+    route_name: str,
+    checkpoint_id: str,
+    ticket_state: TicketState,
+) -> WorkflowExecutionResult:
+    """Rebuild a workflow result from persisted state so restart recovery can reuse one path."""
+    return WorkflowExecutionResult(
+        run_id=run_id,
+        route_name=route_name,
+        is_interrupted=True,
+        checkpoint_id=checkpoint_id,
+        ticket_state=ticket_state,
+    )
 
 
 def _build_resume_response_from_checkpoint(
@@ -307,7 +440,9 @@ async def _resolve_interrupted_execution(
     checkpoint_directory: str | None,
     human_decision_wait_seconds: float,
     max_auto_resume_attempts: int = MAX_AUTO_RESUME_ATTEMPTS,
+    is_auto_reject_enabled: bool = True,
     external_resolution_refresh: Callable[[str, str], bool] | None = None,
+    active_workflow_run_registry: ActiveWorkflowRunRegistry | None = None,
 ) -> tuple[Any, bool, bool]:
     """Resolve repeated interruptions so follow-up checkpoints stay attached to the same ticket."""
     selected_execution = initial_execution
@@ -324,15 +459,15 @@ async def _resolve_interrupted_execution(
                         pending_reason="auto_resume_limit_reached",
                     )
                 )
-                return selected_execution, was_auto_resumed, False
-
-            auto_resume_attempt_count += 1
-            selected_execution = await workflow_orchestrator.resume_workflow(
-                run_id=selected_execution.run_id,
-                product_owner_response_text=_build_product_owner_response(selected_execution.ticket_state.po_questions),
-            )
-            was_auto_resumed = True
-            continue
+                auto_resume_not_ready = False
+            else:
+                auto_resume_attempt_count += 1
+                selected_execution = await workflow_orchestrator.resume_workflow(
+                    run_id=selected_execution.run_id,
+                    product_owner_response_text=_build_product_owner_response(selected_execution.ticket_state.po_questions),
+                )
+                was_auto_resumed = True
+                continue
 
         if not selected_execution.checkpoint_id or not checkpoint_directory:
             print(
@@ -344,6 +479,14 @@ async def _resolve_interrupted_execution(
             )
             return selected_execution, was_auto_resumed, False
 
+        if active_workflow_run_registry is not None:
+            active_workflow_run_registry.upsert_active_run(
+                ticket_identifier=ticket_identifier,
+                run_id=selected_execution.run_id,
+                checkpoint_id=selected_execution.checkpoint_id,
+                route_name=selected_execution.route_name,
+            )
+
         resolved_checkpoint_payload = await wait_for_checkpoint_resolution(
             checkpoint_directory=checkpoint_directory,
             checkpoint_id=selected_execution.checkpoint_id,
@@ -351,6 +494,36 @@ async def _resolve_interrupted_execution(
             poll_interval_seconds=min(DEFAULT_POLL_INTERVAL_SECONDS, human_decision_wait_seconds),
             external_resolution_refresh=external_resolution_refresh,
         )
+        if resolved_checkpoint_payload is None:
+            if is_auto_reject_enabled:
+                auto_reject_timestamp = datetime.now(timezone.utc).isoformat()
+                resolved_checkpoint_payload = {
+                    "approval_status": "rejected",
+                    "approval_notes": (
+                        "Auto-rejected by runtime after Product Owner response window elapsed without a decision."
+                    ),
+                    "approval_source": "runner_timeout",
+                    "approval_responder_name": "workflow_runner",
+                    "approval_updated_at": auto_reject_timestamp,
+                    "po_response_timestamp": auto_reject_timestamp,
+                    "conversation_status": "rejected",
+                    "escalation_state": "timed_out",
+                }
+                if checkpoint_directory and selected_execution.checkpoint_id:
+                    _write_checkpoint_payload(
+                        checkpoint_directory=checkpoint_directory,
+                        checkpoint_id=selected_execution.checkpoint_id,
+                        checkpoint_payload=resolved_checkpoint_payload,
+                    )
+            else:
+                print(
+                    _create_pending_review_line(
+                        ticket_identifier=ticket_identifier,
+                        checkpoint_id=selected_execution.checkpoint_id,
+                        pending_reason="human_decision_timeout",
+                    )
+                )
+                return selected_execution, was_auto_resumed, False
         if resolved_checkpoint_payload is None:
             print(
                 _create_pending_review_line(
@@ -373,14 +546,55 @@ async def _resolve_interrupted_execution(
                     pending_reason="human_review_rejected",
                 )
             )
-            return selected_execution, was_auto_resumed, False
+            if active_workflow_run_registry is not None:
+                active_workflow_run_registry.delete_active_run(ticket_identifier)
+            return selected_execution, was_auto_resumed, True
 
         selected_execution = await workflow_orchestrator.resume_workflow(
             run_id=selected_execution.run_id,
             product_owner_response_text=resume_response_text,
         )
+        if active_workflow_run_registry is not None and selected_execution.is_interrupted and selected_execution.checkpoint_id:
+            active_workflow_run_registry.upsert_active_run(
+                ticket_identifier=ticket_identifier,
+                run_id=selected_execution.run_id,
+                checkpoint_id=selected_execution.checkpoint_id,
+                route_name=selected_execution.route_name,
+            )
 
+    if active_workflow_run_registry is not None:
+        active_workflow_run_registry.delete_active_run(ticket_identifier)
     return selected_execution, was_auto_resumed, True
+
+
+def _record_ticket_completion(
+    ticket_identifier: str,
+    selected_execution: WorkflowExecutionResult,
+    was_auto_resumed: bool,
+    should_mark_ticket_processed: bool,
+    processed_ticket_identifiers: set[str],
+    processed_ticket_registry: ProcessedTicketRegistry | None,
+    iteration_outcomes: list[ContinuousRunnerTicketOutcome],
+) -> None:
+    """Persist a successful ticket outcome and print the operational progress line."""
+    if not should_mark_ticket_processed:
+        return
+
+    processed_ticket_identifiers.add(ticket_identifier)
+    ticket_outcome = ContinuousRunnerTicketOutcome(
+        ticket_identifier=ticket_identifier,
+        route_name=selected_execution.route_name,
+        jira_issue_id=selected_execution.ticket_state.jira_issue_id,
+        jira_issue_url=selected_execution.ticket_state.jira_issue_url,
+    )
+    if processed_ticket_registry is not None:
+        processed_ticket_registry.mark_ticket_processed(
+            ticket_identifier=ticket_identifier,
+            route_name=ticket_outcome.route_name,
+            jira_issue_id=ticket_outcome.jira_issue_id,
+        )
+    iteration_outcomes.append(ticket_outcome)
+    print(_create_progress_line(ticket_outcome, was_auto_resumed=was_auto_resumed))
 
 
 async def run_single_poll_iteration(
@@ -389,15 +603,68 @@ async def run_single_poll_iteration(
     processed_ticket_identifiers: set[str],
     auto_resume_not_ready: bool,
     processed_ticket_registry: ProcessedTicketRegistry | None = None,
+    active_workflow_run_registry: ActiveWorkflowRunRegistry | None = None,
     checkpoint_directory: str | None = None,
     poll_ticket_limit: int = DEFAULT_POLL_TICKET_LIMIT,
     human_decision_wait_seconds: float = DEFAULT_HUMAN_DECISION_WAIT_SECONDS,
     max_auto_resume_attempts: int = MAX_AUTO_RESUME_ATTEMPTS,
+    is_auto_reject_enabled: bool = True,
     external_resolution_refresh: Callable[[str, str], bool] | None = None,
 ) -> list[ContinuousRunnerTicketOutcome]:
     """Run one polling iteration so tests and runtime loops share the same behavior."""
-    recent_ticket_payloads = service_now_api_client.fetch_recent_tickets(limit=poll_ticket_limit, query="active=true")
     iteration_outcomes: list[ContinuousRunnerTicketOutcome] = []
+
+    if active_workflow_run_registry is not None:
+        active_run_records = active_workflow_run_registry.list_active_runs()
+        if active_run_records:
+            active_run_record = active_run_records[0]
+            # Resume the last interrupted run before polling for fresh tickets so the
+            # workflow keeps its place after a restart instead of creating a duplicate run.
+            if processed_ticket_registry and processed_ticket_registry.was_ticket_processed(active_run_record.ticket_identifier):
+                processed_ticket_identifiers.add(active_run_record.ticket_identifier)
+                active_workflow_run_registry.delete_active_run(active_run_record.ticket_identifier)
+            else:
+                persisted_state_payload = workflow_orchestrator.state_checkpointer.load_state(active_run_record.run_id)
+                if persisted_state_payload is None:
+                    logger.warning(
+                        "Active workflow run %s for ticket %s has no persisted state; clearing stale registry entry.",
+                        active_run_record.run_id,
+                        active_run_record.ticket_identifier,
+                    )
+                    active_workflow_run_registry.delete_active_run(active_run_record.ticket_identifier)
+                else:
+                    persisted_ticket_state = TicketState.model_validate(persisted_state_payload)
+                    persisted_execution = _create_execution_result_from_state(
+                        run_id=active_run_record.run_id,
+                        route_name=active_run_record.route_name,
+                        checkpoint_id=active_run_record.checkpoint_id,
+                        ticket_state=persisted_ticket_state,
+                    )
+                    selected_execution, was_auto_resumed, should_mark_ticket_processed = await _resolve_interrupted_execution(
+                        ticket_identifier=active_run_record.ticket_identifier,
+                        initial_execution=persisted_execution,
+                        workflow_orchestrator=workflow_orchestrator,
+                        auto_resume_not_ready=auto_resume_not_ready,
+                        checkpoint_directory=checkpoint_directory,
+                        human_decision_wait_seconds=human_decision_wait_seconds,
+                        max_auto_resume_attempts=max_auto_resume_attempts,
+                        is_auto_reject_enabled=is_auto_reject_enabled,
+                        external_resolution_refresh=external_resolution_refresh,
+                        active_workflow_run_registry=active_workflow_run_registry,
+                    )
+                    _record_ticket_completion(
+                        ticket_identifier=active_run_record.ticket_identifier,
+                        selected_execution=selected_execution,
+                        was_auto_resumed=was_auto_resumed,
+                        should_mark_ticket_processed=should_mark_ticket_processed,
+                        processed_ticket_identifiers=processed_ticket_identifiers,
+                        processed_ticket_registry=processed_ticket_registry,
+                        iteration_outcomes=iteration_outcomes,
+                    )
+                    if not should_mark_ticket_processed:
+                        return iteration_outcomes
+
+    recent_ticket_payloads = service_now_api_client.fetch_recent_tickets(limit=poll_ticket_limit, query="active=true")
 
     for raw_ticket_payload in recent_ticket_payloads:
         ticket_identifier = _extract_ticket_identifier(raw_ticket_payload)
@@ -425,27 +692,20 @@ async def run_single_poll_iteration(
                     checkpoint_directory=checkpoint_directory,
                     human_decision_wait_seconds=human_decision_wait_seconds,
                     max_auto_resume_attempts=max_auto_resume_attempts,
+                    is_auto_reject_enabled=is_auto_reject_enabled,
                     external_resolution_refresh=external_resolution_refresh,
+                    active_workflow_run_registry=active_workflow_run_registry,
                 )
 
-            if not should_mark_ticket_processed:
-                continue
-
-            processed_ticket_identifiers.add(ticket_identifier)
-            ticket_outcome = ContinuousRunnerTicketOutcome(
+            _record_ticket_completion(
                 ticket_identifier=ticket_identifier,
-                route_name=selected_execution.route_name,
-                jira_issue_id=selected_execution.ticket_state.jira_issue_id,
-                jira_issue_url=selected_execution.ticket_state.jira_issue_url,
+                selected_execution=selected_execution,
+                was_auto_resumed=was_auto_resumed,
+                should_mark_ticket_processed=should_mark_ticket_processed,
+                processed_ticket_identifiers=processed_ticket_identifiers,
+                processed_ticket_registry=processed_ticket_registry,
+                iteration_outcomes=iteration_outcomes,
             )
-            if processed_ticket_registry is not None:
-                processed_ticket_registry.mark_ticket_processed(
-                    ticket_identifier=ticket_identifier,
-                    route_name=ticket_outcome.route_name,
-                    jira_issue_id=ticket_outcome.jira_issue_id,
-                )
-            iteration_outcomes.append(ticket_outcome)
-            print(_create_progress_line(ticket_outcome, was_auto_resumed=was_auto_resumed))
         except Exception as processing_error:
             print(f"[{datetime.now(timezone.utc).strftime('%H:%M:%S')}] ticket={ticket_identifier} route=error error={processing_error}")
 
@@ -465,14 +725,14 @@ def _parse_arguments() -> argparse.Namespace:
         "--auto-resume-not-ready",
         dest="auto_resume_not_ready",
         action="store_true",
-        default=True,
-        help="Automatically resume interrupted workflows after generating Product Owner responses.",
+        default=False,
+        help="Explicit exception path: automatically resume interrupted workflows after generating Product Owner responses.",
     )
     parser.add_argument(
         "--no-auto-resume-not-ready",
         dest="auto_resume_not_ready",
         action="store_false",
-        help="Disable automatic resume when workflow enters WAITING_PO_INPUT.",
+        help="Keep interrupted workflows waiting for human response instead of auto-resuming.",
     )
     parser.add_argument(
         "--checkpoint-dir",
@@ -503,7 +763,9 @@ async def run_continuous_live_runner(
         raise ValueError(f"Continuous runner requires live integrations. Missing: {missing_runtime_items}.")
 
     # Load runtime parameters from the admin store; CLI arg for poll interval wins if provided.
-    store_poll_interval, store_human_timeout, store_max_retries = _load_runner_config_from_store()
+    store_poll_interval, store_human_timeout, store_max_retries, store_is_auto_reject_enabled = (
+        _load_runner_config_from_store()
+    )
     effective_poll_interval = poll_interval_seconds if poll_interval_seconds != DEFAULT_POLL_INTERVAL_SECONDS else store_poll_interval
     effective_human_timeout = store_human_timeout
     effective_max_retries = store_max_retries
@@ -514,6 +776,7 @@ async def run_continuous_live_runner(
     discord_reply_bridge = build_discord_reply_bridge_from_environment()
     workflow_state_database_path = os.path.join(resolved_checkpoint_directory, WORKFLOW_STATE_DATABASE_FILE_NAME)
     processed_ticket_registry = SQLiteProcessedTicketRegistry(database_path=workflow_state_database_path)
+    active_workflow_run_registry = SQLiteActiveWorkflowRunRegistry(database_path=workflow_state_database_path)
     workflow_orchestrator = LangGraphWorkflowOrchestrator(
         intake_service=_create_live_service(AgentType.INTAKE, "Intake Agent"),
         validator_service=_create_live_service(AgentType.VALIDATOR, "Validator Agent"),
@@ -532,6 +795,7 @@ async def run_continuous_live_runner(
         f"Continuous live runner started (poll_interval_seconds={effective_poll_interval}, "
         f"human_wait_timeout_seconds={effective_human_timeout}, "
         f"max_auto_resume_attempts={effective_max_retries}, "
+        f"is_auto_reject_enabled={store_is_auto_reject_enabled}, "
         f"auto_resume_not_ready={auto_resume_not_ready}, checkpoint_directory={resolved_checkpoint_directory}). "
         "Press Ctrl+C to stop."
     )
@@ -544,9 +808,11 @@ async def run_continuous_live_runner(
                     processed_ticket_identifiers=processed_ticket_identifiers,
                     auto_resume_not_ready=auto_resume_not_ready,
                     processed_ticket_registry=processed_ticket_registry,
+                    active_workflow_run_registry=active_workflow_run_registry,
                     checkpoint_directory=resolved_checkpoint_directory,
                     human_decision_wait_seconds=effective_human_timeout,
                     max_auto_resume_attempts=effective_max_retries,
+                    is_auto_reject_enabled=store_is_auto_reject_enabled,
                     external_resolution_refresh=(
                         discord_reply_bridge.refresh_checkpoint_resolution if discord_reply_bridge is not None else None
                     ),

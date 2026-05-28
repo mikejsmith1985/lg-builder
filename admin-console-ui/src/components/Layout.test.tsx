@@ -14,7 +14,7 @@ describe('Layout component', () => {
     expect(screen.getByText('Workflow Admin Console')).toBeInTheDocument();
   });
 
-  it('renders all 5 sidebar navigation links', () => {
+  it('renders all sidebar navigation links', () => {
     render(
       <MemoryRouter>
         <Layout><div /></Layout>
@@ -25,6 +25,7 @@ describe('Layout component', () => {
     expect(screen.getByRole('link', { name: /watchers/i })).toBeInTheDocument();
     expect(screen.getByRole('link', { name: /routes/i })).toBeInTheDocument();
     expect(screen.getByRole('link', { name: /approvals/i })).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: /runtime/i })).toBeInTheDocument();
   });
 
   it('renders child content in the main area', () => {

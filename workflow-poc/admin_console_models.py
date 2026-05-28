@@ -21,6 +21,8 @@ DEFAULT_GAP_FALLBACK_QUESTION = (
     "to make this request implementation-ready?"
 )
 DEFAULT_CHECKPOINT_DIRECTORY = ".hitl_checkpoints"
+LEGACY_HUMAN_WAIT_TIMEOUT_SECONDS = 300.0
+LEGACY_MAX_AUTO_RESUME_ATTEMPTS = 3
 DEFAULT_STORAGE_FILE_NAME = "admin_console.sqlite3"
 
 
@@ -173,8 +175,8 @@ class WorkflowRuleSetDefinition:
             intake_default_requester_name="Unknown Requester",
             intake_default_requester_role="Unspecified",
             runner_poll_interval_seconds=15.0,
-            runner_human_wait_timeout_seconds=300.0,
-            runner_max_auto_resume_attempts=3,
+            runner_human_wait_timeout_seconds=0.0,
+            runner_max_auto_resume_attempts=0,
             checkpoint_directory=DEFAULT_CHECKPOINT_DIRECTORY,
             writeback_ready_comment="DOR Met, proceed to dev",
             writeback_ready_state="2",
@@ -204,6 +206,14 @@ class WorkflowRuleSetDefinition:
             )
             for template_payload in payload.get("gap_question_templates", [])
         )
+        runner_human_wait_timeout_seconds = float(payload.get("runner_human_wait_timeout_seconds", 0.0))
+        runner_max_auto_resume_attempts = int(payload.get("runner_max_auto_resume_attempts", 0))
+        if (
+            runner_human_wait_timeout_seconds == LEGACY_HUMAN_WAIT_TIMEOUT_SECONDS
+            and runner_max_auto_resume_attempts == LEGACY_MAX_AUTO_RESUME_ATTEMPTS
+        ):
+            runner_human_wait_timeout_seconds = 0.0
+            runner_max_auto_resume_attempts = 0
         return cls(
             validation_min_llm_words=int(payload.get("validation_min_llm_words", 20)),
             validation_business_value_keywords=tuple(payload.get("validation_business_value_keywords", ())),
@@ -222,10 +232,8 @@ class WorkflowRuleSetDefinition:
             intake_default_requester_name=str(payload.get("intake_default_requester_name", "Unknown Requester")),
             intake_default_requester_role=str(payload.get("intake_default_requester_role", "Unspecified")),
             runner_poll_interval_seconds=float(payload.get("runner_poll_interval_seconds", 15.0)),
-            runner_human_wait_timeout_seconds=float(
-                payload.get("runner_human_wait_timeout_seconds", 300.0)
-            ),
-            runner_max_auto_resume_attempts=int(payload.get("runner_max_auto_resume_attempts", 3)),
+            runner_human_wait_timeout_seconds=runner_human_wait_timeout_seconds,
+            runner_max_auto_resume_attempts=runner_max_auto_resume_attempts,
             checkpoint_directory=str(payload.get("checkpoint_directory", DEFAULT_CHECKPOINT_DIRECTORY)),
             writeback_ready_comment=str(payload.get("writeback_ready_comment", "DOR Met, proceed to dev")),
             writeback_ready_state=str(payload.get("writeback_ready_state", "2")),
@@ -496,8 +504,8 @@ class RunnerConfig:
     """Timing and checkpoint settings for the continuous workflow runner."""
 
     poll_interval_seconds: float = 15.0
-    human_wait_timeout_seconds: float = 300.0
-    max_auto_resume_attempts: int = 3
+    human_wait_timeout_seconds: float = 0.0
+    max_auto_resume_attempts: int = 0
     checkpoint_directory: str = ".hitl_checkpoints"
     environment_label: str = "development"
 
@@ -508,10 +516,19 @@ class RunnerConfig:
     @classmethod
     def from_dict(cls, payload: dict[str, Any]) -> RunnerConfig:
         """Rehydrate runner settings from a JSON-compatible payload, using defaults for missing keys."""
+        human_wait_timeout_seconds = float(payload.get("human_wait_timeout_seconds", 0.0))
+        max_auto_resume_attempts = int(payload.get("max_auto_resume_attempts", 0))
+        # Legacy configurations used the default pair 300/3; map to the new default pair 0/0.
+        if (
+            human_wait_timeout_seconds == LEGACY_HUMAN_WAIT_TIMEOUT_SECONDS
+            and max_auto_resume_attempts == LEGACY_MAX_AUTO_RESUME_ATTEMPTS
+        ):
+            human_wait_timeout_seconds = 0.0
+            max_auto_resume_attempts = 0
         return cls(
             poll_interval_seconds=float(payload.get("poll_interval_seconds", 15.0)),
-            human_wait_timeout_seconds=float(payload.get("human_wait_timeout_seconds", 300.0)),
-            max_auto_resume_attempts=int(payload.get("max_auto_resume_attempts", 3)),
+            human_wait_timeout_seconds=human_wait_timeout_seconds,
+            max_auto_resume_attempts=max_auto_resume_attempts,
             checkpoint_directory=str(payload.get("checkpoint_directory", ".hitl_checkpoints")),
             environment_label=str(payload.get("environment_label", "development")),
         )
@@ -559,6 +576,96 @@ class ValidationKeywordConfig:
 
 
 @dataclass(frozen=True)
+class ConversationPolicyConfig:
+    """Human-conversation policy that controls escalation and closure behavior for PO clarifications."""
+
+    primary_channel_platform: str = "discord"
+    response_sla_minutes: int = 60
+    escalation_sla_minutes: int = 240
+    is_auto_reject_enabled: bool = True
+    is_reopen_allowed: bool = True
+    plain_language_guidance: str = (
+        "Ask one clear question at a time in plain language and wait for the Product Owner response."
+    )
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize conversation-policy settings to JSON-friendly data."""
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, payload: dict[str, Any]) -> ConversationPolicyConfig:
+        """Rehydrate conversation-policy settings from a JSON-compatible payload."""
+        return cls(
+            primary_channel_platform=str(payload.get("primary_channel_platform", "discord")),
+            response_sla_minutes=int(payload.get("response_sla_minutes", 60)),
+            escalation_sla_minutes=int(payload.get("escalation_sla_minutes", 240)),
+            is_auto_reject_enabled=bool(payload.get("is_auto_reject_enabled", True)),
+            is_reopen_allowed=bool(payload.get("is_reopen_allowed", True)),
+            plain_language_guidance=str(
+                payload.get(
+                    "plain_language_guidance",
+                    "Ask one clear question at a time in plain language and wait for the Product Owner response.",
+                )
+            ),
+        )
+
+
+@dataclass(frozen=True)
+class AIRuntimeConfig:
+    """Runtime controls that define how the workflow invokes AI and integration adapters."""
+
+    integration_mode: str = "mcp"
+    ai_provider: str = "anthropic"
+    model_name: str = "claude-sonnet-4.5"
+    credential_reference: str = ""
+    system_prompt: str = "Validate readiness, ask clarifying questions, and keep explanations business-friendly."
+    temperature: float = 0.2
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize AI runtime settings to JSON-friendly data."""
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, payload: dict[str, Any]) -> AIRuntimeConfig:
+        """Rehydrate AI runtime settings from a JSON-compatible payload."""
+        return cls(
+            integration_mode=str(payload.get("integration_mode", "mcp")),
+            ai_provider=str(payload.get("ai_provider", "anthropic")),
+            model_name=str(payload.get("model_name", "claude-sonnet-4.5")),
+            credential_reference=str(payload.get("credential_reference", "")),
+            system_prompt=str(
+                payload.get(
+                    "system_prompt",
+                    "Validate readiness, ask clarifying questions, and keep explanations business-friendly.",
+                )
+            ),
+            temperature=float(payload.get("temperature", 0.2)),
+        )
+
+
+@dataclass(frozen=True)
+class RuntimeExperienceConfig:
+    """PO-facing runtime bundle for conversation policy and AI invocation defaults."""
+
+    is_enabled: bool = True
+    conversation_policy: ConversationPolicyConfig = field(default_factory=ConversationPolicyConfig)
+    ai_runtime: AIRuntimeConfig = field(default_factory=AIRuntimeConfig)
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize runtime experience settings to JSON-friendly data."""
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, payload: dict[str, Any]) -> RuntimeExperienceConfig:
+        """Rehydrate runtime experience settings from a JSON-compatible payload."""
+        return cls(
+            is_enabled=bool(payload.get("is_enabled", True)),
+            conversation_policy=ConversationPolicyConfig.from_dict(payload.get("conversation_policy") or {}),
+            ai_runtime=AIRuntimeConfig.from_dict(payload.get("ai_runtime") or {}),
+        )
+
+
+@dataclass(frozen=True)
 class AdminConsoleConfig:
     """
     Top-level config object combining all sub-configs for the workflow.
@@ -575,6 +682,7 @@ class AdminConsoleConfig:
     jira: Optional[JiraConnectionConfig] = None
     runner: RunnerConfig = field(default_factory=RunnerConfig)
     validation: ValidationKeywordConfig = field(default_factory=ValidationKeywordConfig)
+    runtime: RuntimeExperienceConfig = field(default_factory=RuntimeExperienceConfig)
     # Typed as plain list so JSON round-trips remain simple; elements are NotificationChannelConfig.
     notification_channels: list = field(default_factory=list)
 
@@ -591,6 +699,7 @@ class AdminConsoleConfig:
         jira = JiraConnectionConfig.from_dict(jira_data) if jira_data else None
         runner = RunnerConfig.from_dict(payload.get("runner") or {})
         validation = ValidationKeywordConfig.from_dict(payload.get("validation") or {})
+        runtime = RuntimeExperienceConfig.from_dict(payload.get("runtime") or {})
         channels = [
             NotificationChannelConfig.from_dict(channel_data)
             for channel_data in payload.get("notification_channels", [])
@@ -603,5 +712,6 @@ class AdminConsoleConfig:
             jira=jira,
             runner=runner,
             validation=validation,
+            runtime=runtime,
             notification_channels=channels,
         )

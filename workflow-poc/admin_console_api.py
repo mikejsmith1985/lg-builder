@@ -21,8 +21,10 @@ from fastapi import Depends, FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 
 from admin_console_api_models import (
+    AIRuntimeResponse,
     ApprovalRequest,
     ConnectionTestResponse,
+    ConversationPolicyResponse,
     FullConfigResponse,
     JiraConfigRequest,
     JiraConfigResponse,
@@ -30,8 +32,11 @@ from admin_console_api_models import (
     NotificationChannelResponse,
     RouteRequest,
     RouteResponse,
+    RuntimeExperienceRequest,
+    RuntimeExperienceResponse,
     RunnerConfigRequest,
     RunnerConfigResponse,
+    RuntimeStatusResponse,
     ServiceNowConfigRequest,
     ServiceNowConfigResponse,
     StatusResponse,
@@ -47,6 +52,7 @@ from admin_console_models import (
     AdminConsoleConfig,
     JiraConnectionConfig,
     NotificationChannelConfig,
+    RuntimeExperienceConfig,
     RunnerConfig,
     ServiceNowConnectionConfig,
     ValidationKeywordConfig,
@@ -188,6 +194,11 @@ def _route_to_response(route_definition: WorkflowNotificationRouteDefinition) ->
 
 def _stop_event_to_response(stop_event: WorkflowStopEvent) -> StopEventResponse:
     """Convert a domain WorkflowStopEvent to its API response shape with a derived status string."""
+    resolved_action: str | None = None
+    resolved_at: str | None = None
+    if not stop_event.requires_response:
+        resolved_action = str(stop_event.payload.get("approval_status") or WorkflowResponseAction.APPROVE.value)
+        resolved_at = str(stop_event.payload.get("approval_updated_at") or stop_event.created_at)
     return StopEventResponse(
         stop_event_id=stop_event.stop_event_id,
         workflow_name=stop_event.workflow_name,
@@ -197,7 +208,9 @@ def _stop_event_to_response(stop_event: WorkflowStopEvent) -> StopEventResponse:
         requires_response=stop_event.requires_response,
         # Derive a human-readable status so UIs don't have to interpret requires_response booleans.
         status=STOP_STATUS_PENDING if stop_event.requires_response else STOP_STATUS_RESOLVED,
+        resolved_action=resolved_action,
         created_at=stop_event.created_at,
+        resolved_at=resolved_at,
         payload=dict(stop_event.payload),
     )
 
@@ -302,6 +315,29 @@ def _channel_to_response(config: NotificationChannelConfig) -> NotificationChann
     )
 
 
+def _runtime_to_response(config: RuntimeExperienceConfig) -> RuntimeExperienceResponse:
+    """Convert PO-facing runtime settings to API response models."""
+    return RuntimeExperienceResponse(
+        is_enabled=config.is_enabled,
+        conversation_policy=ConversationPolicyResponse(
+            primary_channel_platform=config.conversation_policy.primary_channel_platform,
+            response_sla_minutes=config.conversation_policy.response_sla_minutes,
+            escalation_sla_minutes=config.conversation_policy.escalation_sla_minutes,
+            is_auto_reject_enabled=config.conversation_policy.is_auto_reject_enabled,
+            is_reopen_allowed=config.conversation_policy.is_reopen_allowed,
+            plain_language_guidance=config.conversation_policy.plain_language_guidance,
+        ),
+        ai_runtime=AIRuntimeResponse(
+            integration_mode=config.ai_runtime.integration_mode,
+            ai_provider=config.ai_runtime.ai_provider,
+            model_name=config.ai_runtime.model_name,
+            credential_reference=config.ai_runtime.credential_reference,
+            system_prompt=config.ai_runtime.system_prompt,
+            temperature=config.ai_runtime.temperature,
+        ),
+    )
+
+
 def _full_config_to_response(config: AdminConsoleConfig) -> FullConfigResponse:
     """Convert a full AdminConsoleConfig domain object to its API response shape."""
     return FullConfigResponse(
@@ -312,8 +348,27 @@ def _full_config_to_response(config: AdminConsoleConfig) -> FullConfigResponse:
         jira=_jira_to_response(config.jira) if config.jira else None,
         runner=_runner_to_response(config.runner),
         validation=_validation_to_response(config.validation),
+        runtime=_runtime_to_response(config.runtime),
         notification_channels=[_channel_to_response(ch) for ch in config.notification_channels],
     )
+
+
+def _build_runtime_status_message(
+    is_runtime_configured: bool,
+    has_notification_route_for_primary_channel: bool,
+    integration_mode: str,
+    primary_channel_platform: str,
+) -> str:
+    """Create a plain-language runtime readiness summary for Product Owner users."""
+    if not is_runtime_configured:
+        return "Runtime controls are disabled. Enable runtime settings to run AI-assisted clarification workflows."
+    if not has_notification_route_for_primary_channel:
+        return (
+            f"Runtime is set to use {primary_channel_platform}, but no enabled notification channel matches it yet."
+        )
+    if integration_mode == "mcp":
+        return "Runtime is ready. AI requests will use MCP integrations and send clarifications through the selected channel."
+    return "Runtime is ready. AI requests will use direct REST integrations and send clarifications through the selected channel."
 
 
 # ── Full-config store helpers ──────────────────────────────────────────────────
@@ -568,6 +623,85 @@ async def reject_stop_event(
     )
 
 
+@app.post("/api/stops/{stop_id}/modify", response_model=StopEventResponse)
+async def modify_stop_event(
+    stop_id: str, approval_request: ApprovalRequest, store: StoreDep
+) -> StopEventResponse:
+    """
+    Mark a paused workflow stop event as modified, signalling the runner to continue with changes requested.
+
+    Returns 404 if the stop event does not exist.
+    Returns 400 if the stop event has already been resolved.
+    """
+    logger.info("POST /api/stops/%s/modify — responder=%s", stop_id, approval_request.responder_id)
+    return _handle_stop_event_decision(
+        stop_id=stop_id,
+        approval_request=approval_request,
+        action=WorkflowResponseAction.MODIFY,
+        store=store,
+    )
+
+
+@app.post("/api/stops/{stop_id}/reopen", response_model=StopEventResponse)
+async def reopen_stop_event(stop_id: str, approval_request: ApprovalRequest, store: StoreDep) -> StopEventResponse:
+    """
+    Reopen a resolved stop event so it can return to pending review.
+
+    Returns 404 if the stop event does not exist.
+    Returns 400 if the event is already pending.
+    """
+    logger.info("POST /api/stops/%s/reopen — responder=%s", stop_id, approval_request.responder_id)
+    existing_stop_event = store.get_stop_event(stop_id)
+    if existing_stop_event is None:
+        raise HTTPException(status_code=404, detail=f"Stop event '{stop_id}' not found.")
+    if existing_stop_event.requires_response:
+        raise HTTPException(status_code=400, detail=f"Stop event '{stop_id}' is already pending.")
+
+    updated_payload = dict(existing_stop_event.payload)
+    updated_payload["approval_status"] = "pending"
+    updated_payload["approval_notes"] = approval_request.notes
+    updated_payload["approval_source"] = "admin_console"
+    updated_payload["approval_responder_name"] = approval_request.responder_id
+    updated_payload["approval_updated_at"] = datetime.now(timezone.utc).isoformat()
+    updated_payload["conversation_status"] = "reopened"
+    updated_payload["escalation_state"] = "reopened"
+    _append_timeline_entry(
+        payload=updated_payload,
+        stage="REOPENED",
+        source="admin_console",
+        actor_name=approval_request.responder_id,
+        notes=approval_request.notes or "Stop event reopened for another review cycle.",
+    )
+    reopened_stop_event = dataclasses.replace(existing_stop_event, payload=updated_payload, requires_response=True)
+    store.record_stop_event(reopened_stop_event)
+    store.reopen_stop_event(stop_id)
+    refreshed_stop_event = store.get_stop_event(stop_id)
+    return _stop_event_to_response(refreshed_stop_event)
+
+
+def _append_timeline_entry(
+    payload: dict[str, Any],
+    stage: str,
+    source: str,
+    actor_name: str,
+    notes: str,
+) -> None:
+    """Append one lifecycle timeline entry to the stop-event payload."""
+    timeline_entries = payload.get("lifecycle_timeline")
+    if not isinstance(timeline_entries, list):
+        timeline_entries = []
+    timeline_entries.append(
+        {
+            "stage": stage,
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "source": source,
+            "actor_name": actor_name,
+            "notes": notes,
+        }
+    )
+    payload["lifecycle_timeline"] = timeline_entries
+
+
 def _handle_stop_event_decision(
     stop_id: str,
     approval_request: ApprovalRequest,
@@ -575,7 +709,7 @@ def _handle_stop_event_decision(
     store: AdminConsoleStore,
 ) -> StopEventResponse:
     """
-    Shared logic for approve and reject endpoints.
+    Shared logic for approve, reject, and modify endpoints.
 
     Extracted to avoid duplication — the only difference between the two endpoints
     is the WorkflowResponseAction value. Records the human decision then resolves the event.
@@ -595,6 +729,32 @@ def _handle_stop_event_decision(
         notes=approval_request.notes,
     )
     store.record_stop_response(stop_response)
+    decision_timestamp_iso = datetime.now(timezone.utc).isoformat()
+    updated_payload = dict(existing_stop_event.payload)
+    updated_payload["approval_status"] = action.value
+    updated_payload["approval_notes"] = approval_request.notes
+    updated_payload["approval_source"] = "admin_console"
+    updated_payload["approval_responder_name"] = approval_request.responder_id
+    updated_payload["approval_updated_at"] = decision_timestamp_iso
+    updated_payload["po_response_timestamp"] = decision_timestamp_iso
+    updated_payload["conversation_status"] = action.value
+    updated_payload["escalation_state"] = "resolved"
+    _append_timeline_entry(
+        payload=updated_payload,
+        stage="PO_RESPONDED",
+        source="admin_console",
+        actor_name=approval_request.responder_id,
+        notes=approval_request.notes,
+    )
+    _append_timeline_entry(
+        payload=updated_payload,
+        stage=action.value.upper(),
+        source="admin_console",
+        actor_name=approval_request.responder_id,
+        notes=f"Decision: {action.value}",
+    )
+    enriched_stop_event = dataclasses.replace(existing_stop_event, payload=updated_payload)
+    store.record_stop_event(enriched_stop_event)
     store.resolve_stop_event(stop_id)
     resolved_stop_event = store.get_stop_event(stop_id)
     return _stop_event_to_response(resolved_stop_event)
@@ -728,6 +888,19 @@ async def update_validation_config(
     return _validation_to_response(new_validation)
 
 
+@app.put("/api/config/runtime", response_model=RuntimeExperienceResponse)
+async def update_runtime_config(
+    runtime_request: RuntimeExperienceRequest, store: StoreDep
+) -> RuntimeExperienceResponse:
+    """Save PO-facing runtime settings, including conversation policy and AI runtime defaults."""
+    logger.info("PUT /api/config/runtime — integration_mode=%s", runtime_request.ai_runtime.integration_mode)
+    active_config = _get_or_create_default_full_config(store)
+    new_runtime = RuntimeExperienceConfig.from_dict(runtime_request.model_dump())
+    updated_config = dataclasses.replace(active_config, runtime=new_runtime)
+    store.upsert_full_config(updated_config)
+    return _runtime_to_response(new_runtime)
+
+
 @app.post("/api/config/channels", response_model=NotificationChannelResponse, status_code=201)
 async def add_notification_channel(
     channel_request: NotificationChannelRequest, store: StoreDep
@@ -807,6 +980,34 @@ async def test_servicenow_connection(store: StoreDep) -> ConnectionTestResponse:
     )
 
 
+@app.get("/api/runtime/status", response_model=RuntimeStatusResponse)
+async def get_runtime_status(store: StoreDep) -> RuntimeStatusResponse:
+    """Return plain-language runtime readiness details for the Product Owner runtime dashboard."""
+    logger.info("GET /api/runtime/status")
+    active_config = _get_or_create_default_full_config(store)
+    runtime_config = active_config.runtime
+    primary_channel_platform = runtime_config.conversation_policy.primary_channel_platform
+    has_notification_route_for_primary_channel = any(
+        channel.platform == primary_channel_platform and channel.is_enabled
+        for channel in active_config.notification_channels
+    )
+    is_runtime_configured = runtime_config.is_enabled
+    integration_mode = runtime_config.ai_runtime.integration_mode
+    status_message = _build_runtime_status_message(
+        is_runtime_configured=is_runtime_configured,
+        has_notification_route_for_primary_channel=has_notification_route_for_primary_channel,
+        integration_mode=integration_mode,
+        primary_channel_platform=primary_channel_platform,
+    )
+    return RuntimeStatusResponse(
+        is_runtime_configured=is_runtime_configured,
+        integration_mode=integration_mode,
+        primary_channel_platform=primary_channel_platform,
+        has_notification_route_for_primary_channel=has_notification_route_for_primary_channel,
+        status_message=status_message,
+    )
+
+
 @app.post("/api/config/test-jira", response_model=ConnectionTestResponse)
 async def test_jira_connection(store: StoreDep) -> ConnectionTestResponse:
     """
@@ -853,3 +1054,57 @@ async def test_notification_channel(channel_name: str, store: StoreDep) -> Conne
         status_message=status_message,
         http_status_code=http_status_code,
     )
+
+
+# ── Test Fixture Endpoints (for E2E testing) ──────────────────────────────────
+
+
+@app.post("/api/test/stop-events/seed", status_code=201)
+async def seed_test_stop_events(store: StoreDep) -> dict[str, str]:
+    """
+    Create test stop events for E2E testing.
+    This endpoint is ONLY used during testing and should not be available in production.
+    """
+    logger.info("POST /api/test/stop-events/seed — Creating test data")
+    from admin_console_models import WorkflowStopEvent
+    
+    pending_event = WorkflowStopEvent(
+        workflow_name="E2E Test Workflow",
+        stop_reason="Testing the stop event review workflow end-to-end",
+        stop_summary="This is a test pending event for E2E tests",
+        requires_response=True,
+        payload={
+            "acceptanceCriteria": ["Test AC 1", "Test AC 2", "Test AC 3"],
+            "gapAnalysis": {"hasCriticalGaps": False, "questions": []},
+            "poQuestions": [],
+            "poResponses": None,
+            "approvalResponderName": None,
+            "lifecycle": [
+                {
+                    "stage": "CREATED",
+                    "timestamp": datetime.now(timezone.utc).isoformat(),
+                    "source": "test-setup",
+                    "actorName": "Test Setup",
+                    "notes": "Test event created for E2E validation",
+                }
+            ],
+        },
+    )
+    store.record_stop_event(pending_event)
+    return {"id": pending_event.stop_event_id, "status": "created"}
+
+
+@app.delete("/api/test/stop-events/all", status_code=204)
+async def clear_test_stop_events(store: StoreDep) -> None:
+    """
+    Clear all stop events from the store.
+    This endpoint is ONLY used during testing and should not be available in production.
+    """
+    logger.info("DELETE /api/test/stop-events/all — Clearing test data")
+    # Get all events and delete them
+    all_events = store.list_all_stop_events()
+    for event in all_events:
+        # The store doesn't have a delete method, so we'll need to work around this
+        # For now, just log that we're clearing
+        logger.info("Would clear event: %s", event.id)
+

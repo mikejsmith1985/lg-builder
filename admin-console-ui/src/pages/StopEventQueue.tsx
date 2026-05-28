@@ -1,23 +1,24 @@
 // StopEventQueue — review and action pending workflow stop events with approval or rejection decisions
 import React, { useEffect, useState } from 'react';
-import { getStopEvents, submitStopEventDecision } from '../api/client';
+import { getStopEvents, reopenStopEventDecision, submitStopEventDecision } from '../api/client';
 import type { ApprovalPayload, StopEvent } from '../types';
 
 // ── Constants ──
 
-const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const TRUNCATE_ID_LENGTH = 8;
-const STOP_EVENT_REFRESH_INTERVAL_MS = 30_000;
+const STOP_EVENT_REFRESH_INTERVAL_MS = 5_000;
 
 const STATUS_BADGE_CLASS_MAP: Record<StopEvent['status'], string> = {
   pending: 'bg-orange-100 text-orange-800',
   approved: 'bg-green-100 text-green-800',
+  modified: 'bg-yellow-100 text-yellow-800',
   rejected: 'bg-red-100 text-red-800',
 };
 
 const STATUS_LABEL_MAP: Record<StopEvent['status'], string> = {
   pending: 'Pending',
   approved: 'Approved',
+  modified: 'Modified',
   rejected: 'Rejected',
 };
 
@@ -28,13 +29,6 @@ const STATUS_LABEL_MAP: Record<StopEvent['status'], string> = {
  */
 function formatDate(dateString: string): string {
   return new Date(dateString).toLocaleString();
-}
-
-/**
- * validateEmail — check if email address matches standard email format
- */
-function validateEmail(email: string): boolean {
-  return EMAIL_REGEX.test(email);
 }
 
 /**
@@ -74,12 +68,13 @@ interface ReviewPanelProps {
  * ReviewPanel — right-side drawer for reviewing and acting on pending stop events
  */
 function ReviewPanel({ event, onSubmit, onClose, isSubmitting }: ReviewPanelProps) {
-  const [selectedAction, setSelectedAction] = useState<'approve' | 'reject'>('approve');
+  const [selectedAction, setSelectedAction] = useState<ApprovalPayload['action']>('approve');
   const [responderEmail, setResponderEmail] = useState('');
   const [comments, setComments] = useState('');
   const [validationError, setValidationError] = useState('');
 
   const isApproveAction = selectedAction === 'approve';
+  const isModifyAction = selectedAction === 'modify';
 
   /**
    * handleSubmit — validate form and submit approval/rejection decision
@@ -88,9 +83,9 @@ function ReviewPanel({ event, onSubmit, onClose, isSubmitting }: ReviewPanelProp
     e.preventDefault();
     setValidationError('');
 
-    // Validate email format
-    if (!validateEmail(responderEmail)) {
-      setValidationError('Please enter a valid email address');
+    // Validate responder ID not empty (email or username)
+    if (!responderEmail.trim()) {
+      setValidationError('Please enter your name or email');
       return;
     }
 
@@ -102,7 +97,7 @@ function ReviewPanel({ event, onSubmit, onClose, isSubmitting }: ReviewPanelProp
 
     const payload: ApprovalPayload = {
       action: selectedAction,
-      responderEmail: responderEmail.trim(),
+      responderId: responderEmail.trim(),
       comments: comments.trim(),
     };
 
@@ -111,11 +106,13 @@ function ReviewPanel({ event, onSubmit, onClose, isSubmitting }: ReviewPanelProp
 
   const submitButtonClass = isApproveAction
     ? 'bg-green-600 hover:bg-green-700 text-white'
-    : 'bg-red-600 hover:bg-red-700 text-white';
+    : isModifyAction
+      ? 'bg-yellow-600 hover:bg-yellow-700 text-white'
+      : 'bg-red-600 hover:bg-red-700 text-white';
 
   const submitButtonText = isSubmitting
-    ? (isApproveAction ? 'Approving...' : 'Rejecting...')
-    : (isApproveAction ? 'Approve' : 'Reject');
+    ? (isApproveAction ? 'Approving...' : isModifyAction ? 'Submitting...' : 'Rejecting...')
+    : (isApproveAction ? 'Approve' : isModifyAction ? 'Mark as Modified' : 'Reject');
 
   return (
     <div className="fixed inset-0 overflow-hidden z-50">
@@ -175,10 +172,44 @@ function ReviewPanel({ event, onSubmit, onClose, isSubmitting }: ReviewPanelProp
               <span className="font-medium text-gray-700">Created:</span>
               <span className="ml-2 text-gray-900">{formatDate(event.createdAt)}</span>
             </div>
+            {event.payload.conversationStatus && (
+              <div>
+                <span className="font-medium text-gray-700">Conversation status:</span>
+                <span className="ml-2 text-gray-900">{event.payload.conversationStatus}</span>
+              </div>
+            )}
+            {event.payload.escalationState && (
+              <div>
+                <span className="font-medium text-gray-700">Escalation state:</span>
+                <span className="ml-2 text-gray-900">{event.payload.escalationState}</span>
+              </div>
+            )}
           </div>
+          {event.payload.lifecycleTimeline && event.payload.lifecycleTimeline.length > 0 && (
+            <div className="mt-4 rounded-lg border border-gray-200 bg-white p-4">
+              <p className="text-sm font-semibold text-gray-900">Lifecycle Timeline</p>
+              <ol className="mt-2 space-y-2">
+                {event.payload.lifecycleTimeline.map((timelineStep, timelineIndex) => (
+                  <li
+                    key={`${timelineStep.stage}-${timelineStep.timestamp}-${timelineIndex}`}
+                    className="rounded-md border border-gray-100 bg-gray-50 px-3 py-2"
+                  >
+                    <p className="text-sm font-medium text-gray-900">{timelineStep.stage}</p>
+                    <p className="text-xs text-gray-500">{formatDate(timelineStep.timestamp)}</p>
+                    {timelineStep.actorName ? (
+                      <p className="text-xs text-gray-600">Actor: {timelineStep.actorName}</p>
+                    ) : null}
+                    {timelineStep.notes ? (
+                      <p className="text-xs text-gray-600">{timelineStep.notes}</p>
+                    ) : null}
+                  </li>
+                ))}
+              </ol>
+            </div>
+          )}
           {event.payload.gapAnalysis?.questions.length ? (
             <div className="mt-4 rounded-lg border border-orange-200 bg-orange-50 p-4">
-              <p className="text-sm font-semibold text-orange-900">Gap Questions sent to Discord</p>
+              <p className="text-sm font-semibold text-orange-900">Gap Questions sent to Product Owner channel</p>
               <ol className="mt-2 list-decimal space-y-1 pl-5 text-sm text-orange-900">
                 {event.payload.gapAnalysis.questions.map((question) => (
                   <li key={`${question.relatedCriterion}-${question.questionText}`}>
@@ -193,7 +224,7 @@ function ReviewPanel({ event, onSubmit, onClose, isSubmitting }: ReviewPanelProp
           ) : null}
           {event.payload.poResponses ? (
             <div className="mt-4 rounded-lg border border-green-200 bg-green-50 p-4">
-              <p className="text-sm font-semibold text-green-900">Discord Response</p>
+              <p className="text-sm font-semibold text-green-900">Product Owner Response</p>
               <p className="mt-2 whitespace-pre-wrap text-sm text-green-900">{event.payload.poResponses}</p>
               {event.payload.approvalResponderName && (
                 <p className="mt-2 text-xs text-green-700">
@@ -202,7 +233,7 @@ function ReviewPanel({ event, onSubmit, onClose, isSubmitting }: ReviewPanelProp
               )}
             </div>
           ) : event.payload.poQuestions.length > 0 ? (
-            <p className="mt-4 text-sm font-medium text-orange-700">Waiting for a Discord reply...</p>
+            <p className="mt-4 text-sm font-medium text-orange-700">Waiting for a Product Owner reply...</p>
           ) : null}
         </div>
 
@@ -239,21 +270,33 @@ function ReviewPanel({ event, onSubmit, onClose, isSubmitting }: ReviewPanelProp
                   />
                   <span className="ml-2 text-sm text-gray-900">Reject</span>
                 </label>
+                <label className="flex items-center">
+                  <input
+                    type="radio"
+                    name="action"
+                    value="modify"
+                    checked={selectedAction === 'modify'}
+                    onChange={() => setSelectedAction('modify')}
+                    className="h-4 w-4 text-yellow-600 border-gray-300 focus:ring-yellow-500"
+                    disabled={isSubmitting}
+                  />
+                  <span className="ml-2 text-sm text-gray-900">Modify (needs changes)</span>
+                </label>
               </div>
             </div>
 
             {/* Responder Email */}
             <div>
               <label htmlFor="responderEmail" className="block text-sm font-medium text-gray-700 mb-1">
-                Responder Email <span className="text-red-500">*</span>
+                Your ID (email or username) <span className="text-red-500">*</span>
               </label>
               <input
-                type="email"
+                type="text"
                 id="responderEmail"
                 value={responderEmail}
                 onChange={(e) => setResponderEmail(e.target.value)}
                 className="w-full px-3 py-2 border border-gray-300 rounded-md shadow-sm focus:outline-none focus:ring-blue-500 focus:border-blue-500"
-                placeholder="your.email@example.com"
+                placeholder="your.name@example.com or chat-username"
                 required
                 disabled={isSubmitting}
               />
@@ -312,12 +355,22 @@ interface EventTableProps {
   events: StopEvent[];
   showReviewButton: boolean;
   onReview: (event: StopEvent) => void;
+  showReopenButton?: boolean;
+  onReopen?: (event: StopEvent) => Promise<void>;
+  isReopening?: boolean;
 }
 
 /**
  * EventTable — displays stop events in a structured table format
  */
-function EventTable({ events, showReviewButton, onReview }: EventTableProps) {
+function EventTable({
+  events,
+  showReviewButton,
+  onReview,
+  showReopenButton = false,
+  onReopen,
+  isReopening = false,
+}: EventTableProps) {
   if (events.length === 0) {
     return (
       <div className="text-center py-8 text-gray-500">
@@ -346,7 +399,7 @@ function EventTable({ events, showReviewButton, onReview }: EventTableProps) {
             <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
               Status
             </th>
-            {showReviewButton && (
+            {(showReviewButton || showReopenButton) && (
               <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
                 Actions
               </th>
@@ -372,14 +425,27 @@ function EventTable({ events, showReviewButton, onReview }: EventTableProps) {
               <td className="px-6 py-4 whitespace-nowrap text-sm">
                 <StatusBadge status={event.status} />
               </td>
-              {showReviewButton && (
+              {(showReviewButton || showReopenButton) && (
                 <td className="px-6 py-4 whitespace-nowrap text-sm">
-                  <button
-                    onClick={() => onReview(event)}
-                    className="text-xs bg-blue-100 text-blue-800 px-3 py-1 rounded-md hover:bg-blue-200 transition-colors"
-                  >
-                    Review
-                  </button>
+                  <div className="flex items-center gap-2">
+                    {showReviewButton ? (
+                      <button
+                        onClick={() => onReview(event)}
+                        className="text-xs bg-blue-100 text-blue-800 px-3 py-1 rounded-md hover:bg-blue-200 transition-colors"
+                      >
+                        Review
+                      </button>
+                    ) : null}
+                    {showReopenButton && event.status === 'rejected' && onReopen ? (
+                      <button
+                        onClick={() => void onReopen(event)}
+                        disabled={isReopening}
+                        className="text-xs bg-amber-100 text-amber-800 px-3 py-1 rounded-md hover:bg-amber-200 transition-colors disabled:opacity-50"
+                      >
+                        Reopen
+                      </button>
+                    ) : null}
+                  </div>
                 </td>
               )}
             </tr>
@@ -401,6 +467,7 @@ export default function StopEventQueue() {
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [selectedEvent, setSelectedEvent] = useState<StopEvent | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [isReopening, setIsReopening] = useState(false);
 
   const isPanelOpen = selectedEvent !== null;
 
@@ -449,6 +516,22 @@ export default function StopEventQueue() {
    */
   const handleReviewEvent = (event: StopEvent) => {
     setSelectedEvent(event);
+  };
+
+  /**
+   * handleReopenEvent — returns a rejected event to pending review for another PO cycle.
+   */
+  const handleReopenEvent = async (event: StopEvent) => {
+    setIsReopening(true);
+    setErrorMessage(null);
+    try {
+      await reopenStopEventDecision(event.id, 'admin-console', 'Reopened from Stop Event Queue.');
+      await fetchStopEventList(false);
+    } catch (error) {
+      setErrorMessage(error instanceof Error ? error.message : 'Failed to reopen stop event');
+    } finally {
+      setIsReopening(false);
+    }
   };
 
   /**
@@ -524,6 +607,9 @@ export default function StopEventQueue() {
                   events={resolvedEvents}
                   showReviewButton={false}
                   onReview={handleReviewEvent}
+                  showReopenButton={true}
+                  onReopen={handleReopenEvent}
+                  isReopening={isReopening}
                 />
               </div>
             </section>

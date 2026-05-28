@@ -213,8 +213,8 @@ function GapAnalysisPanel() {
         <h3 className="text-sm font-semibold text-blue-900 mb-2">What is Gap Analysis?</h3>
         <p className="text-sm text-blue-800">
           When the AI validates a ticket and detects that required information is missing or unclear,
-          it generates targeted "gap questions" — specific clarifying questions sent back to the
-          ticket requester before the ticket proceeds to development.
+          it generates targeted "gap questions" and sends them to the configured communication channels
+          (Discord, Teams, Slack, or Webex) while the workflow pauses for a human response.
         </p>
       </div>
 
@@ -235,11 +235,15 @@ function GapAnalysisPanel() {
           </li>
           <li className="flex gap-3">
             <span className="flex-shrink-0 w-6 h-6 bg-blue-100 text-blue-700 rounded-full text-xs font-bold flex items-center justify-center">4</span>
-            <span>Gap questions are written back to the ServiceNow ticket and the workflow pauses</span>
+            <span>The questions are posted to the configured communication channel and a stop event is queued in Approvals</span>
           </li>
           <li className="flex gap-3">
             <span className="flex-shrink-0 w-6 h-6 bg-blue-100 text-blue-700 rounded-full text-xs font-bold flex items-center justify-center">5</span>
-            <span>Once the requester answers, the workflow resumes and the ticket is re-evaluated</span>
+            <span>The conversation can continue back-and-forth until the missing details are answered clearly</span>
+          </li>
+          <li className="flex gap-3">
+            <span className="flex-shrink-0 w-6 h-6 bg-blue-100 text-blue-700 rounded-full text-xs font-bold flex items-center justify-center">6</span>
+            <span>After a valid response is captured, the runner resumes the same workflow and updates the ticket with the new context</span>
           </li>
         </ol>
       </section>

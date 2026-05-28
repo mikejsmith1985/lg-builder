@@ -20,6 +20,7 @@ from admin_console_models import (
     DEFAULT_STORAGE_FILE_NAME,
     JiraConnectionConfig,
     NotificationChannelConfig,
+    RuntimeExperienceConfig,
     RunnerConfig,
     ServiceNowConnectionConfig,
     ValidationKeywordConfig,
@@ -119,12 +120,19 @@ class AdminConsoleStore:
                     jira_json TEXT,
                     runner_json TEXT NOT NULL,
                     validation_json TEXT NOT NULL,
+                    runtime_json TEXT,
                     channels_json TEXT NOT NULL,
                     created_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL
                 )
                 """
             )
+            configured_columns = {
+                selected_row[1]
+                for selected_row in database_connection.execute("PRAGMA table_info(full_config)").fetchall()
+            }
+            if "runtime_json" not in configured_columns:
+                database_connection.execute("ALTER TABLE full_config ADD COLUMN runtime_json TEXT")
             database_connection.commit()
 
     def seed_default_configuration(self) -> WorkflowDefinition:
@@ -450,6 +458,32 @@ class AdminConsoleStore:
             database_connection.commit()
         return cursor.rowcount > 0
 
+    def reopen_stop_event(self, stop_event_id: str) -> bool:
+        """
+        Mark a resolved stop event as pending again so it can re-enter manual review.
+
+        This flips requires_response back to true in both indexed columns and the
+        serialized payload so API readers and list filters stay consistent.
+        """
+        existing_stop_event = self.get_stop_event(stop_event_id)
+        if existing_stop_event is None:
+            return False
+        now_iso = datetime.now(timezone.utc).isoformat()
+        reopened_payload = existing_stop_event.to_dict()
+        reopened_payload["requires_response"] = True
+        serialized_payload = json.dumps(reopened_payload, indent=2, sort_keys=True)
+        with closing(sqlite3.connect(self.database_path)) as database_connection:
+            cursor = database_connection.execute(
+                """
+                UPDATE workflow_stop_events
+                SET requires_response = 1, payload_json = ?, updated_at = ?
+                WHERE stop_event_id = ?
+                """,
+                (serialized_payload, now_iso, stop_event_id),
+            )
+            database_connection.commit()
+        return cursor.rowcount > 0
+
     # ── Full configuration bundle methods ─────────────────────────────────────
 
     def upsert_full_config(self, config: AdminConsoleConfig) -> None:
@@ -465,6 +499,7 @@ class AdminConsoleStore:
         jira_json = json.dumps(asdict(config.jira)) if config.jira else None
         runner_json = json.dumps(asdict(config.runner))
         validation_json = json.dumps(asdict(config.validation))
+        runtime_json = json.dumps(asdict(config.runtime))
         channels_json = json.dumps([asdict(channel) for channel in config.notification_channels])
         with closing(sqlite3.connect(self.database_path)) as database_connection:
             database_connection.execute(
@@ -472,10 +507,10 @@ class AdminConsoleStore:
                 INSERT INTO full_config (
                     config_id, config_name, is_active,
                     servicenow_json, jira_json, runner_json,
-                    validation_json, channels_json,
+                    validation_json, runtime_json, channels_json,
                     created_at, updated_at
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(config_id) DO UPDATE SET
                     config_name = excluded.config_name,
                     is_active = excluded.is_active,
@@ -483,6 +518,7 @@ class AdminConsoleStore:
                     jira_json = excluded.jira_json,
                     runner_json = excluded.runner_json,
                     validation_json = excluded.validation_json,
+                    runtime_json = excluded.runtime_json,
                     channels_json = excluded.channels_json,
                     updated_at = excluded.updated_at
                 """,
@@ -494,6 +530,7 @@ class AdminConsoleStore:
                     jira_json,
                     runner_json,
                     validation_json,
+                    runtime_json,
                     channels_json,
                     now_iso,
                     now_iso,
@@ -508,7 +545,7 @@ class AdminConsoleStore:
                 """
                 SELECT config_id, config_name, is_active,
                        servicenow_json, jira_json, runner_json,
-                       validation_json, channels_json
+                       validation_json, runtime_json, channels_json
                 FROM full_config
                 WHERE is_active = 1
                 ORDER BY updated_at DESC
@@ -526,7 +563,7 @@ class AdminConsoleStore:
                 """
                 SELECT config_id, config_name, is_active,
                        servicenow_json, jira_json, runner_json,
-                       validation_json, channels_json
+                       validation_json, runtime_json, channels_json
                 FROM full_config
                 ORDER BY updated_at DESC
                 """
@@ -543,6 +580,7 @@ class AdminConsoleStore:
             jira_json,
             runner_json,
             validation_json,
+            runtime_json,
             channels_json,
         ) = row
         servicenow = (
@@ -551,6 +589,7 @@ class AdminConsoleStore:
         jira = JiraConnectionConfig.from_dict(json.loads(jira_json)) if jira_json else None
         runner = RunnerConfig.from_dict(json.loads(runner_json))
         validation = ValidationKeywordConfig.from_dict(json.loads(validation_json))
+        runtime = RuntimeExperienceConfig.from_dict(json.loads(runtime_json)) if runtime_json else RuntimeExperienceConfig()
         channels = [
             NotificationChannelConfig.from_dict(channel_payload)
             for channel_payload in json.loads(channels_json)
@@ -563,5 +602,6 @@ class AdminConsoleStore:
             jira=jira,
             runner=runner,
             validation=validation,
+            runtime=runtime,
             notification_channels=channels,
         )

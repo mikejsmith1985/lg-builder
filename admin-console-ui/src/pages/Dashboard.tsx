@@ -10,16 +10,18 @@ import type { NotificationChannel, StopEvent, Workflow } from '../types';
 const STATUS_BADGE_CLASS_MAP: Record<StopEvent['status'], string> = {
   pending: 'bg-orange-100 text-orange-800',
   approved: 'bg-green-100 text-green-800',
+  modified: 'bg-yellow-100 text-yellow-800',
   rejected: 'bg-red-100 text-red-800',
 };
 
 const STATUS_LABEL_MAP: Record<StopEvent['status'], string> = {
   pending: 'Pending',
   approved: 'Approved',
+  modified: 'Modified',
   rejected: 'Rejected',
 };
 
-const DASHBOARD_REFRESH_INTERVAL_MS = 30_000;
+const DASHBOARD_REFRESH_INTERVAL_MS = 5_000;
 
 // ── Helper Functions ──
 
@@ -193,6 +195,13 @@ export default function Dashboard() {
     navigate('/watchers');
   }
 
+  /**
+   * Navigates to the runtime page
+   */
+  function navigateToRuntime(): void {
+    navigate('/runtime');
+  }
+
   useEffect(() => {
     fetchDashboardData();
 
@@ -235,7 +244,7 @@ export default function Dashboard() {
               <h3 className="text-sm font-medium text-red-800">Error Loading Dashboard</h3>
               <p className="mt-2 text-sm text-red-700">{errorMessage}</p>
               <button
-                onClick={fetchDashboardData}
+                onClick={() => fetchDashboardData()}
                 className="mt-4 bg-red-600 text-white px-4 py-2 rounded-lg text-sm font-medium hover:bg-red-700 transition-colors"
               >
                 Retry
@@ -281,7 +290,9 @@ export default function Dashboard() {
         <div className="flex flex-wrap gap-4">
           <QuickActionButton label="Review Approvals" onClick={navigateToApprovals} />
           <QuickActionButton label="Configure Rules" onClick={navigateToRules} />
-          <QuickActionButton label="Configure Channels" onClick={navigateToWatchers} />
+          <QuickActionButton label="Configure Channels" onClick={() => navigate('/routes')} />
+          <QuickActionButton label="Configure Runtime" onClick={navigateToRuntime} />
+          <QuickActionButton label="Configure Sources" onClick={navigateToWatchers} />
         </div>
       </div>
 

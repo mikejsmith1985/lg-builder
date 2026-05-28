@@ -378,7 +378,12 @@ def test_approve_stop_event_marks_event_as_resolved(test_client_and_store):
     response = api_client.post(f"/api/stops/{stop_event.stop_event_id}/approve", json=payload)
     assert response.status_code == 200
     assert response.json()["status"] == "resolved"
+    assert response.json()["resolved_action"] == "approve"
+    assert response.json()["resolved_at"] is not None
     assert response.json()["requires_response"] is False
+    assert response.json()["payload"]["approval_status"] == "approve"
+    assert response.json()["payload"]["approval_source"] == "admin_console"
+    assert isinstance(response.json()["payload"].get("lifecycle_timeline"), list)
 
 
 def test_approve_nonexistent_stop_event_returns_404(test_client_and_store):
@@ -397,7 +402,29 @@ def test_reject_stop_event_marks_event_as_resolved(test_client_and_store):
     response = api_client.post(f"/api/stops/{stop_event.stop_event_id}/reject", json=payload)
     assert response.status_code == 200
     assert response.json()["status"] == "resolved"
+    assert response.json()["resolved_action"] == "reject"
+    assert response.json()["resolved_at"] is not None
     assert response.json()["requires_response"] is False
+    assert response.json()["payload"]["approval_status"] == "reject"
+    assert response.json()["payload"]["approval_source"] == "admin_console"
+
+
+def test_modify_stop_event_marks_event_as_resolved(test_client_and_store):
+    """GIVEN a pending stop event WHEN marking it modified THEN the returned status is resolved with modify action."""
+    api_client, store = test_client_and_store
+    stop_event = _seed_pending_stop_event(store)
+    payload = {"responder_id": "operator-1", "notes": "Needs revised acceptance criteria."}
+    response = api_client.post(f"/api/stops/{stop_event.stop_event_id}/modify", json=payload)
+    assert response.status_code == 200
+    assert response.json()["status"] == "resolved"
+    assert response.json()["resolved_action"] == "modify"
+    assert response.json()["requires_response"] is False
+    assert response.json()["payload"]["approval_status"] == "modify"
+    assert response.json()["payload"]["approval_source"] == "admin_console"
+    timeline_entries = response.json()["payload"].get("lifecycle_timeline") or []
+    timeline_stages = [entry.get("stage") for entry in timeline_entries if isinstance(entry, dict)]
+    assert "PO_RESPONDED" in timeline_stages
+    assert "MODIFY" in timeline_stages
 
 
 def test_reject_already_resolved_stop_event_returns_400(test_client_and_store):
@@ -411,6 +438,36 @@ def test_reject_already_resolved_stop_event_returns_400(test_client_and_store):
     second_response = api_client.post(f"/api/stops/{stop_event.stop_event_id}/reject", json=reject_payload)
     assert second_response.status_code == 400
     assert "already been resolved" in second_response.json()["detail"]
+
+
+def test_reopen_stop_event_returns_pending_status(test_client_and_store):
+    """GIVEN a resolved stop event WHEN reopening THEN the event returns to pending review."""
+    api_client, store = test_client_and_store
+    stop_event = _seed_pending_stop_event(store)
+    approval_payload = {"responder_id": "operator-1", "notes": "Reject first."}
+    api_client.post(f"/api/stops/{stop_event.stop_event_id}/reject", json=approval_payload)
+
+    reopen_payload = {"responder_id": "operator-2", "notes": "Reopening for updated business context."}
+    reopen_response = api_client.post(f"/api/stops/{stop_event.stop_event_id}/reopen", json=reopen_payload)
+
+    assert reopen_response.status_code == 200
+    assert reopen_response.json()["status"] == "pending"
+    assert reopen_response.json()["requires_response"] is True
+    assert reopen_response.json()["resolved_action"] is None
+    assert reopen_response.json()["payload"]["approval_status"] == "pending"
+    timeline_entries = reopen_response.json()["payload"].get("lifecycle_timeline") or []
+    timeline_stages = [entry.get("stage") for entry in timeline_entries if isinstance(entry, dict)]
+    assert "REOPENED" in timeline_stages
+
+
+def test_reopen_pending_stop_event_returns_400(test_client_and_store):
+    """GIVEN a pending stop event WHEN reopening THEN 400 is returned."""
+    api_client, store = test_client_and_store
+    stop_event = _seed_pending_stop_event(store)
+    payload = {"responder_id": "operator-2", "notes": "Should not reopen pending item."}
+    reopen_response = api_client.post(f"/api/stops/{stop_event.stop_event_id}/reopen", json=payload)
+    assert reopen_response.status_code == 400
+    assert "already pending" in reopen_response.json()["detail"]
 
 
 # ── Status endpoint tests ──────────────────────────────────────────────────────
@@ -489,8 +546,8 @@ def _build_runner_payload(**overrides) -> dict:
     """Build a valid runner configuration request payload."""
     payload = {
         "poll_interval_seconds": 30.0,
-        "human_wait_timeout_seconds": 600.0,
-        "max_auto_resume_attempts": 3,
+        "human_wait_timeout_seconds": 0.0,
+        "max_auto_resume_attempts": 0,
         "checkpoint_directory": ".hitl_checkpoints",
         "environment_label": "staging",
     }
@@ -526,6 +583,33 @@ def _build_channel_payload(channel_name: str = "test-discord", **overrides) -> d
     return payload
 
 
+def _build_runtime_payload(**overrides) -> dict:
+    """Build a valid runtime configuration request payload."""
+    payload = {
+        "is_enabled": True,
+        "conversation_policy": {
+            "primary_channel_platform": "discord",
+            "response_sla_minutes": 60,
+            "escalation_sla_minutes": 240,
+            "is_auto_reject_enabled": True,
+            "is_reopen_allowed": True,
+            "plain_language_guidance": (
+                "Ask one clear question at a time in plain language and wait for the Product Owner response."
+            ),
+        },
+        "ai_runtime": {
+            "integration_mode": "mcp",
+            "ai_provider": "anthropic",
+            "model_name": "claude-sonnet-4.5",
+            "credential_reference": "FORGE_VAULT:ANTHROPIC_API_KEY",
+            "system_prompt": "Keep explanations business-friendly for Product Owners.",
+            "temperature": 0.2,
+        },
+    }
+    payload.update(overrides)
+    return payload
+
+
 def test_get_config_returns_default_when_no_config_exists(test_client_and_store):
     """GIVEN an empty store WHEN getting full config THEN a default config is auto-created and returned."""
     api_client, _ = test_client_and_store
@@ -538,6 +622,7 @@ def test_get_config_returns_default_when_no_config_exists(test_client_and_store)
     assert config_data["jira"] is None
     assert isinstance(config_data["runner"], dict)
     assert isinstance(config_data["validation"], dict)
+    assert isinstance(config_data["runtime"], dict)
 
 
 def test_put_servicenow_config_saves_settings_and_returns_200(test_client_and_store):
@@ -626,6 +711,16 @@ def test_put_runner_config_saves_new_poll_interval(test_client_and_store):
     assert response.json()["poll_interval_seconds"] == 60.0
 
 
+def test_put_runner_config_accepts_forever_human_wait_timeout(test_client_and_store):
+    """GIVEN a runner payload with timeout 0 WHEN saving THEN the API accepts the forever-wait default."""
+    api_client, _ = test_client_and_store
+    response = api_client.put(
+        "/api/config/runner", json=_build_runner_payload(human_wait_timeout_seconds=0.0)
+    )
+    assert response.status_code == 200
+    assert response.json()["human_wait_timeout_seconds"] == 0.0
+
+
 def test_put_runner_config_with_poll_interval_below_minimum_returns_422(test_client_and_store):
     """GIVEN a runner payload with poll_interval_seconds=2.0 (< 5.0 minimum) WHEN saving THEN 422 is returned."""
     api_client, _ = test_client_and_store
@@ -653,6 +748,45 @@ def test_put_validation_config_with_zero_max_gap_questions_returns_422(test_clie
         "/api/config/validation", json=_build_validation_payload(max_gap_questions=0)
     )
     assert response.status_code == 422
+
+
+def test_put_runtime_config_saves_runtime_policy(test_client_and_store):
+    """GIVEN a valid runtime payload WHEN saving THEN runtime values are returned as persisted."""
+    api_client, _ = test_client_and_store
+    response = api_client.put(
+        "/api/config/runtime",
+        json=_build_runtime_payload(
+            conversation_policy={
+                "primary_channel_platform": "discord",
+                "response_sla_minutes": 45,
+                "escalation_sla_minutes": 180,
+                "is_auto_reject_enabled": True,
+                "is_reopen_allowed": True,
+                "plain_language_guidance": "Use short, business-friendly prompts.",
+            }
+        ),
+    )
+    assert response.status_code == 200
+    runtime_data = response.json()
+    assert runtime_data["conversation_policy"]["response_sla_minutes"] == 45
+    assert runtime_data["ai_runtime"]["integration_mode"] == "mcp"
+
+
+def test_get_runtime_status_reports_plain_language_readiness(test_client_and_store):
+    """GIVEN runtime and matching channel config WHEN requesting runtime status THEN readiness is true and message is returned."""
+    api_client, _ = test_client_and_store
+    api_client.put("/api/config/runtime", json=_build_runtime_payload())
+    api_client.post("/api/config/channels", json=_build_channel_payload("discord-alerts", platform="discord"))
+
+    response = api_client.get("/api/runtime/status")
+
+    assert response.status_code == 200
+    status_data = response.json()
+    assert status_data["is_runtime_configured"] is True
+    assert status_data["integration_mode"] == "mcp"
+    assert status_data["primary_channel_platform"] == "discord"
+    assert status_data["has_notification_route_for_primary_channel"] is True
+    assert isinstance(status_data["status_message"], str)
 
 
 def test_post_channel_creates_discord_channel_and_returns_201(test_client_and_store):

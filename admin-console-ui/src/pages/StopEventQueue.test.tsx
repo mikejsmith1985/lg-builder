@@ -16,6 +16,7 @@ vi.mock('../api/client', () => ({
       createdAt: new Date().toISOString(),
       status: 'pending',
       resolvedAt: null,
+      resolvedAction: null,
       resolutionNotes: null,
       responderEmail: null,
       payload: {
@@ -39,6 +40,17 @@ vi.mock('../api/client', () => ({
         poQuestions: ['What is the launch date?', 'Who is the Product Owner?'],
         poResponses: null,
         poResponseTimestamp: null,
+        conversationStatus: 'waiting_po_input',
+        escalationState: 'none',
+        lifecycleTimeline: [
+          {
+            stage: 'QUESTIONS_SENT',
+            timestamp: new Date().toISOString(),
+            source: 'discord',
+            actorName: 'workflow_runner',
+            notes: 'Questions were posted for Product Owner follow-up.',
+          },
+        ],
         ticketId: 'wf-1',
       },
     },
@@ -50,8 +62,9 @@ vi.mock('../api/client', () => ({
       summary: 'Discord response resolved the missing approver.',
       checkpointId: 'checkpoint-2',
       createdAt: new Date().toISOString(),
-      status: 'approved',
+      status: 'rejected',
       resolvedAt: new Date().toISOString(),
+      resolvedAction: 'rejected',
       resolutionNotes: 'Fixed',
       responderEmail: 'mgr@co.com',
       payload: {
@@ -68,11 +81,23 @@ vi.mock('../api/client', () => ({
         approvalNotes: 'Approver: manager@example.com',
         approvalResponderName: 'mgr@co.com',
         approvalMessageId: 'discord-message-2',
+        conversationStatus: 'resolved',
+        escalationState: 'resolved',
+        lifecycleTimeline: [
+          {
+            stage: 'PO_RESPONDED',
+            timestamp: new Date().toISOString(),
+            source: 'discord',
+            actorName: 'mgr@co.com',
+            notes: 'Approver: manager@example.com',
+          },
+        ],
         ticketId: 'wf-2',
       },
     },
   ]),
   submitStopEventDecision: vi.fn().mockResolvedValue({}),
+  reopenStopEventDecision: vi.fn().mockResolvedValue({}),
 }));
 
 describe('StopEventQueue page', () => {
@@ -93,13 +118,21 @@ describe('StopEventQueue page', () => {
     expect(screen.getByRole('button', { name: /review/i })).toBeInTheDocument();
   });
 
-  it('shows gap questions and Discord response details in the review panel', async () => {
+  it('shows a Reopen button for rejected resolved events', async () => {
+    render(<MemoryRouter><StopEventQueue /></MemoryRouter>);
+    await screen.findByText('Incident Triage Workflow');
+    expect(screen.getByRole('button', { name: /reopen/i })).toBeInTheDocument();
+  });
+
+  it('shows gap questions and lifecycle details in the review panel', async () => {
     render(<MemoryRouter><StopEventQueue /></MemoryRouter>);
     await screen.findByText('Incident Triage Workflow');
     fireEvent.click(screen.getByRole('button', { name: /review/i }));
 
-    expect(screen.getByText(/Gap Questions sent to Discord/i)).toBeInTheDocument();
+    expect(screen.getByText(/Gap Questions sent to Product Owner channel/i)).toBeInTheDocument();
     expect(screen.getByText(/What is the launch date\?/i)).toBeInTheDocument();
     expect(screen.getByText(/Who is the Product Owner\?/i)).toBeInTheDocument();
+    expect(screen.getByText(/Lifecycle Timeline/i)).toBeInTheDocument();
+    expect(screen.getByText(/QUESTIONS_SENT/i)).toBeInTheDocument();
   });
 });

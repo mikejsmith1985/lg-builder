@@ -167,6 +167,7 @@ python continuous_live_runner.py
 ```
 
 Runtime bootstrap uses local vault metadata (`/api/vault/entries`) to auto-resolve Jira and ServiceNow base URLs. Credentials are still expected through vault auto-injected environment variables. Runner state now persists in a SQLite-backed store under the shared checkpoint directory so resume survives process restarts.
+By default the runner now waits forever for Product Owner input. Auto-resume is only used for explicit exception paths, and the persisted workflow state lets a restart continue the same checkpoint instead of starting over.
 
 When a ServiceNow-sourced ticket passes DOR and Jira creation succeeds, the workflow now writes back to the source incident by adding the comment `DOR Met, proceed to dev` plus the Jira reference and moving the incident into the configured working state. Override that target state with `SERVICE_NOW_READY_STATE` when your instance uses a value other than the standard `2` (`In Progress`).
 
@@ -190,7 +191,7 @@ python hitl_tui_main.py --poll-interval-seconds 2
 
 **Terminal 2 (Continuous Runner):**
 ```bash
-python continuous_live_runner.py --no-auto-resume-not-ready --checkpoint-dir .hitl_checkpoints
+python continuous_live_runner.py --checkpoint-dir .hitl_checkpoints
 ```
 
 The operator monitors the interactive TUI in Terminal 1, reviews the checkpoint JSON written by the runner, and uses approval notes as the Product Owner response text when resuming not-ready workflows. All approvals are automatically logged to `.hitl_audit_trail.jsonl` for compliance tracking.

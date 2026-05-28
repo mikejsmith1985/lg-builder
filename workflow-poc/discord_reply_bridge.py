@@ -186,13 +186,14 @@ class DiscordReplyBridge:
         """Create or refresh the pending stop event so the admin UI can see Discord questions."""
         if self.admin_console_store is None:
             return
+        pending_payload = self._build_pending_payload(checkpoint_payload)
         stop_event = WorkflowStopEvent(
             workflow_name=self._build_workflow_name(checkpoint_payload, checkpoint_id),
             stop_reason="gap_analysis",
             stop_summary=self._build_stop_summary(checkpoint_payload),
             checkpoint_id=checkpoint_id,
             stop_event_id=checkpoint_id,
-            payload=checkpoint_payload,
+            payload=pending_payload,
         )
         self.admin_console_store.record_stop_event(stop_event)
 
@@ -257,8 +258,26 @@ class DiscordReplyBridge:
         resolved_payload["approval_responder_name"] = matching_reply.author_name
         resolved_payload["approval_message_id"] = matching_reply.message_id
         resolved_payload["approval_updated_at"] = datetime.now(timezone.utc).isoformat()
+        if not resolved_payload.get("po_questions"):
+            resolved_payload["po_questions"] = self._extract_po_questions(checkpoint_payload)
         resolved_payload["po_responses"] = matching_reply.approval_notes
         resolved_payload["po_response_timestamp"] = datetime.now(timezone.utc).isoformat()
+        resolved_payload["conversation_status"] = matching_reply.approval_status
+        resolved_payload["escalation_state"] = "resolved"
+        self._append_lifecycle_timeline_entry(
+            payload=resolved_payload,
+            stage="PO_RESPONDED",
+            source="discord",
+            actor_name=matching_reply.author_name,
+            notes=matching_reply.approval_notes,
+        )
+        self._append_lifecycle_timeline_entry(
+            payload=resolved_payload,
+            stage="RESOLVED" if matching_reply.approval_status != "rejected" else "REJECTED",
+            source="runner",
+            actor_name=matching_reply.author_name,
+            notes=f"Approval status: {matching_reply.approval_status}",
+        )
         return resolved_payload
 
     def _derive_response_action(self, approval_status: str) -> WorkflowResponseAction:
@@ -268,6 +287,67 @@ class DiscordReplyBridge:
         if approval_status == "modified":
             return WorkflowResponseAction.MODIFY
         return WorkflowResponseAction.APPROVE
+
+    def _build_pending_payload(self, checkpoint_payload: dict[str, Any]) -> dict[str, Any]:
+        """Attach PO-facing pending status metadata so UI timelines are easier to follow."""
+        pending_payload = dict(checkpoint_payload)
+        if not pending_payload.get("po_questions"):
+            pending_payload["po_questions"] = self._extract_po_questions(checkpoint_payload)
+        pending_payload.setdefault("conversation_status", "waiting_po_input")
+        pending_payload.setdefault("escalation_state", "none")
+        pending_payload.setdefault("po_question_sent_at", datetime.now(timezone.utc).isoformat())
+        self._append_lifecycle_timeline_entry(
+            payload=pending_payload,
+            stage="QUESTIONS_SENT",
+            source="discord",
+            actor_name="workflow_runner",
+            notes=self._build_stop_summary(checkpoint_payload),
+        )
+        return pending_payload
+
+    def _extract_po_questions(self, checkpoint_payload: dict[str, Any]) -> list[str]:
+        """Extract plain-language gap questions from checkpoint payload data."""
+        gap_analysis = checkpoint_payload.get("gap_analysis")
+        if not isinstance(gap_analysis, dict):
+            return []
+        raw_questions = gap_analysis.get("questions")
+        if not isinstance(raw_questions, list):
+            return []
+        extracted_questions: list[str] = []
+        for raw_question in raw_questions:
+            if isinstance(raw_question, dict):
+                question_text = raw_question.get("question_text")
+                if isinstance(question_text, str) and question_text.strip():
+                    extracted_questions.append(question_text.strip())
+        return extracted_questions
+
+    def _append_lifecycle_timeline_entry(
+        self,
+        payload: dict[str, Any],
+        stage: str,
+        source: str,
+        actor_name: str,
+        notes: str,
+    ) -> None:
+        """Append one lifecycle timeline entry when the stage is not already the latest stage."""
+        timeline_entries = payload.get("lifecycle_timeline")
+        if not isinstance(timeline_entries, list):
+            timeline_entries = []
+        if timeline_entries and isinstance(timeline_entries[-1], dict):
+            latest_stage = str(timeline_entries[-1].get("stage", ""))
+            if latest_stage == stage:
+                payload["lifecycle_timeline"] = timeline_entries
+                return
+        timeline_entries.append(
+            {
+                "stage": stage,
+                "timestamp": datetime.now(timezone.utc).isoformat(),
+                "source": source,
+                "actor_name": actor_name,
+                "notes": notes,
+            }
+        )
+        payload["lifecycle_timeline"] = timeline_entries
 
 
 def build_discord_reply_bridge_from_environment() -> DiscordReplyBridge | None:

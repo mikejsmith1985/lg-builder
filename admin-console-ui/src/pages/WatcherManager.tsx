@@ -55,8 +55,8 @@ const DEFAULT_JIRA_CONFIG: JiraConfig = {
 
 const DEFAULT_RUNNER_CONFIG: RunnerConfig = {
   pollIntervalSeconds: 15,
-  humanWaitTimeoutSeconds: 300,
-  maxAutoResumeAttempts: 3,
+  humanWaitTimeoutSeconds: 0,
+  maxAutoResumeAttempts: 0,
   checkpointDirectory: '.hitl_checkpoints',
   environmentLabel: 'development',
 };
@@ -634,18 +634,20 @@ function RunnerTab({ initialConfig, isSaving, onSave }: RunnerTabProps) {
         </div>
         <div>
           <label htmlFor="runner-human-timeout" className="block text-sm font-medium text-gray-700 mb-1">
-            Human Wait Timeout (seconds)
+            Human Wait Timeout (seconds, 0 = forever)
           </label>
           <input
             id="runner-human-timeout"
             type="number"
-            min={30}
+            min={0}
             value={formValues.humanWaitTimeoutSeconds}
             onChange={(e) => handleFieldChange('humanWaitTimeoutSeconds', Number(e.target.value))}
             disabled={isSaving}
             className="w-full px-3 py-2 border border-gray-300 rounded-md text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
           />
-          <p className="mt-1 text-xs text-gray-500">How long to wait for a human response before the runner auto-resumes</p>
+          <p className="mt-1 text-xs text-gray-500">
+            Set this to 0 when the runner should wait forever and only move forward when a human reply arrives.
+          </p>
         </div>
         <div>
           <label htmlFor="runner-max-resume" className="block text-sm font-medium text-gray-700 mb-1">
@@ -661,7 +663,9 @@ function RunnerTab({ initialConfig, isSaving, onSave }: RunnerTabProps) {
             disabled={isSaving}
             className="w-full px-3 py-2 border border-gray-300 rounded-md text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
           />
-          <p className="mt-1 text-xs text-gray-500">Number of times the runner will attempt to resume a stopped workflow before escalating</p>
+          <p className="mt-1 text-xs text-gray-500">
+            Used only for exception paths where the runner is allowed to auto-resume before handing control back to a person.
+          </p>
         </div>
         <div>
           <label htmlFor="runner-environment" className="block text-sm font-medium text-gray-700 mb-1">

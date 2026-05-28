@@ -6,6 +6,7 @@ import WorkflowEditor from './pages/WorkflowEditor';
 import WatcherManager from './pages/WatcherManager';
 import NotificationRoutes from './pages/NotificationRoutes';
 import StopEventQueue from './pages/StopEventQueue';
+import Runtime from './pages/Runtime';
 
 export default function App() {
   return (
@@ -17,6 +18,7 @@ export default function App() {
           <Route path="/watchers" element={<WatcherManager />} />
           <Route path="/routes" element={<NotificationRoutes />} />
           <Route path="/approvals" element={<StopEventQueue />} />
+          <Route path="/runtime" element={<Runtime />} />
         </Routes>
       </Layout>
     </BrowserRouter>

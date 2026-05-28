@@ -1,0 +1,419 @@
+// Runtime page — PO-friendly controls for conversation policy and AI runtime behavior.
+// Focuses on plain language so business users can configure and verify end-to-end workflow behavior.
+
+import React, { useEffect, useState } from 'react';
+import {
+  getAdminConfig,
+  getRuntimeStatus,
+  getStopEvents,
+  saveRuntimeConfig,
+} from '../api/client';
+import type {
+  RuntimeExperienceConfig,
+  RuntimeStatus,
+  StopEvent,
+  LifecycleTimelineEntry,
+  NotificationPlatform,
+} from '../types';
+
+const SUPPORTED_PLATFORM_OPTIONS: NotificationPlatform[] = ['discord', 'teams', 'slack', 'webex'];
+
+const DEFAULT_RUNTIME_CONFIG: RuntimeExperienceConfig = {
+  isEnabled: true,
+  conversationPolicy: {
+    primaryChannelPlatform: 'discord',
+    responseSlaMinutes: 60,
+    escalationSlaMinutes: 240,
+    isAutoRejectEnabled: true,
+    isReopenAllowed: true,
+    plainLanguageGuidance:
+      'Ask one clear question at a time in plain language and wait for the Product Owner response.',
+  },
+  aiRuntime: {
+    integrationMode: 'mcp',
+    aiProvider: 'anthropic',
+    modelName: 'claude-sonnet-4.5',
+    credentialReference: '',
+    systemPrompt:
+      'Validate readiness, ask clarifying questions, and keep explanations business-friendly.',
+    temperature: 0.2,
+  },
+};
+
+interface TimelineCardProps {
+  stopEvent: StopEvent;
+}
+
+/** TimelineCard renders a human-readable lifecycle list for one workflow pause/resume event. */
+function TimelineCard({ stopEvent }: TimelineCardProps) {
+  const lifecycleTimelineEntries = stopEvent.payload.lifecycleTimeline ?? [];
+  if (lifecycleTimelineEntries.length === 0) {
+    return (
+      <div className="rounded-lg border border-gray-200 bg-white p-4">
+        <h3 className="text-sm font-semibold text-gray-900">{stopEvent.workflowName}</h3>
+        <p className="mt-2 text-sm text-gray-600">No timeline steps have been captured yet.</p>
+      </div>
+    );
+  }
+
+  return (
+    <div className="rounded-lg border border-gray-200 bg-white p-4">
+      <h3 className="text-sm font-semibold text-gray-900">{stopEvent.workflowName}</h3>
+      <p className="mt-1 text-xs text-gray-500">{stopEvent.reason}</p>
+      <ol className="mt-3 space-y-2">
+        {lifecycleTimelineEntries.map((lifecycleTimelineEntry: LifecycleTimelineEntry, timelineIndex: number) => (
+          <li
+            key={`${lifecycleTimelineEntry.stage}-${lifecycleTimelineEntry.timestamp}-${timelineIndex}`}
+            className="rounded-md border border-gray-100 bg-gray-50 px-3 py-2"
+          >
+            <p className="text-sm font-medium text-gray-900">{lifecycleTimelineEntry.stage}</p>
+            <p className="text-xs text-gray-500">{new Date(lifecycleTimelineEntry.timestamp).toLocaleString()}</p>
+            {lifecycleTimelineEntry.actorName ? (
+              <p className="text-xs text-gray-600">Actor: {lifecycleTimelineEntry.actorName}</p>
+            ) : null}
+            {lifecycleTimelineEntry.notes ? (
+              <p className="text-xs text-gray-600">{lifecycleTimelineEntry.notes}</p>
+            ) : null}
+          </li>
+        ))}
+      </ol>
+    </div>
+  );
+}
+
+/** Runtime page keeps runtime policy and health checks understandable for Product Owner UAT. */
+export default function Runtime() {
+  const [runtimeConfig, setRuntimeConfig] = useState<RuntimeExperienceConfig>(DEFAULT_RUNTIME_CONFIG);
+  const [runtimeStatus, setRuntimeStatus] = useState<RuntimeStatus | null>(null);
+  const [timelineStopEvents, setTimelineStopEvents] = useState<StopEvent[]>([]);
+  const [isLoading, setIsLoading] = useState<boolean>(true);
+  const [isSaving, setIsSaving] = useState<boolean>(false);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [successMessage, setSuccessMessage] = useState<string | null>(null);
+
+  async function loadRuntimePageData(): Promise<void> {
+    setErrorMessage(null);
+    setIsLoading(true);
+    try {
+      const [adminConfig, loadedRuntimeStatus, stopEvents] = await Promise.all([
+        getAdminConfig(),
+        getRuntimeStatus(),
+        getStopEvents(),
+      ]);
+      setRuntimeConfig(adminConfig.runtime ?? DEFAULT_RUNTIME_CONFIG);
+      setRuntimeStatus(loadedRuntimeStatus);
+      setTimelineStopEvents(stopEvents.slice(0, 5));
+    } catch (runtimeLoadError) {
+      const message = runtimeLoadError instanceof Error ? runtimeLoadError.message : 'Failed to load runtime settings.';
+      setErrorMessage(message);
+    } finally {
+      setIsLoading(false);
+    }
+  }
+
+  useEffect(() => {
+    loadRuntimePageData();
+  }, []);
+
+  const handleRuntimeFieldChange = (
+    fieldName: keyof RuntimeExperienceConfig['aiRuntime'],
+    fieldValue: string | number,
+  ): void => {
+    setRuntimeConfig((previousConfig) => ({
+      ...previousConfig,
+      aiRuntime: {
+        ...previousConfig.aiRuntime,
+        [fieldName]: fieldValue,
+      },
+    }));
+    setSuccessMessage(null);
+  };
+
+  const handleConversationFieldChange = (
+    fieldName: keyof RuntimeExperienceConfig['conversationPolicy'],
+    fieldValue: string | number | boolean,
+  ): void => {
+    setRuntimeConfig((previousConfig) => ({
+      ...previousConfig,
+      conversationPolicy: {
+        ...previousConfig.conversationPolicy,
+        [fieldName]: fieldValue,
+      },
+    }));
+    setSuccessMessage(null);
+  };
+
+  const handleSaveRuntimeConfig = async (event: React.FormEvent): Promise<void> => {
+    event.preventDefault();
+    setIsSaving(true);
+    setErrorMessage(null);
+    setSuccessMessage(null);
+    try {
+      const savedRuntimeConfig = await saveRuntimeConfig(runtimeConfig);
+      setRuntimeConfig(savedRuntimeConfig);
+      const refreshedRuntimeStatus = await getRuntimeStatus();
+      setRuntimeStatus(refreshedRuntimeStatus);
+      setSuccessMessage('Runtime settings saved successfully.');
+    } catch (runtimeSaveError) {
+      const message = runtimeSaveError instanceof Error ? runtimeSaveError.message : 'Failed to save runtime settings.';
+      setErrorMessage(message);
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  if (isLoading) {
+    return <p className="text-sm text-gray-600">Loading runtime settings...</p>;
+  }
+
+  return (
+    <div className="space-y-6">
+      <div>
+        <h1 className="text-2xl font-bold text-gray-900">Runtime</h1>
+        <p className="text-sm text-gray-600">
+          Configure how the workflow asks clarifying questions and verifies runtime readiness.
+        </p>
+      </div>
+
+      {runtimeStatus ? (
+        <div className="rounded-lg border border-blue-200 bg-blue-50 p-4">
+          <p className="text-sm font-semibold text-blue-900">Runtime Readiness</p>
+          <p className="mt-1 text-sm text-blue-800">{runtimeStatus.statusMessage}</p>
+          <p className="mt-2 text-xs text-blue-700">
+            Integration mode: {runtimeStatus.integrationMode.toUpperCase()} · Primary channel:{' '}
+            {runtimeStatus.primaryChannelPlatform}
+          </p>
+        </div>
+      ) : null}
+
+      {errorMessage ? (
+        <div className="rounded-md border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800">{errorMessage}</div>
+      ) : null}
+      {successMessage ? (
+        <div className="rounded-md border border-green-200 bg-green-50 px-4 py-3 text-sm text-green-800">
+          {successMessage}
+        </div>
+      ) : null}
+
+      <form onSubmit={handleSaveRuntimeConfig} className="space-y-6 rounded-lg border border-gray-200 bg-white p-5">
+        <section className="space-y-4">
+          <h2 className="text-base font-semibold text-gray-900">Conversation Policy</h2>
+          <p className="text-sm text-gray-600">
+            These settings control how long the workflow waits for a Product Owner response and when escalation occurs.
+          </p>
+          <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+            <div>
+              <label className="mb-1 block text-sm font-medium text-gray-700" htmlFor="primary-channel-platform">
+                Primary channel
+              </label>
+              <select
+                id="primary-channel-platform"
+                value={runtimeConfig.conversationPolicy.primaryChannelPlatform}
+                onChange={(event) =>
+                  handleConversationFieldChange('primaryChannelPlatform', event.target.value as NotificationPlatform)
+                }
+                className="w-full rounded-md border border-gray-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+                disabled={isSaving}
+              >
+                {SUPPORTED_PLATFORM_OPTIONS.map((platformOption) => (
+                  <option key={platformOption} value={platformOption}>
+                    {platformOption}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="mb-1 block text-sm font-medium text-gray-700" htmlFor="response-sla-minutes">
+                Wait for response (minutes)
+              </label>
+              <input
+                id="response-sla-minutes"
+                type="number"
+                min={1}
+                max={10080}
+                value={runtimeConfig.conversationPolicy.responseSlaMinutes}
+                onChange={(event) => handleConversationFieldChange('responseSlaMinutes', Number(event.target.value))}
+                className="w-full rounded-md border border-gray-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+                disabled={isSaving}
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-sm font-medium text-gray-700" htmlFor="escalation-sla-minutes">
+                Wait after escalation (minutes)
+              </label>
+              <input
+                id="escalation-sla-minutes"
+                type="number"
+                min={1}
+                max={10080}
+                value={runtimeConfig.conversationPolicy.escalationSlaMinutes}
+                onChange={(event) => handleConversationFieldChange('escalationSlaMinutes', Number(event.target.value))}
+                className="w-full rounded-md border border-gray-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+                disabled={isSaving}
+              />
+            </div>
+            <div className="space-y-2 pt-6">
+              <label className="flex items-center gap-2 text-sm text-gray-700">
+                <input
+                  type="checkbox"
+                  checked={runtimeConfig.conversationPolicy.isAutoRejectEnabled}
+                  onChange={(event) => handleConversationFieldChange('isAutoRejectEnabled', event.target.checked)}
+                  disabled={isSaving}
+                />
+                Auto-reject if still unresolved after escalation
+              </label>
+              <label className="flex items-center gap-2 text-sm text-gray-700">
+                <input
+                  type="checkbox"
+                  checked={runtimeConfig.conversationPolicy.isReopenAllowed}
+                  onChange={(event) => handleConversationFieldChange('isReopenAllowed', event.target.checked)}
+                  disabled={isSaving}
+                />
+                Allow ticket reopen after rejection
+              </label>
+            </div>
+            <div className="md:col-span-2">
+              <label className="mb-1 block text-sm font-medium text-gray-700" htmlFor="plain-language-guidance">
+                Plain-language guidance
+              </label>
+              <textarea
+                id="plain-language-guidance"
+                rows={3}
+                value={runtimeConfig.conversationPolicy.plainLanguageGuidance}
+                onChange={(event) => handleConversationFieldChange('plainLanguageGuidance', event.target.value)}
+                className="w-full rounded-md border border-gray-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+                disabled={isSaving}
+              />
+            </div>
+          </div>
+        </section>
+
+        <section className="space-y-4">
+          <h2 className="text-base font-semibold text-gray-900">AI Runtime</h2>
+          <p className="text-sm text-gray-600">
+            These settings control which runtime mode and model are used when AI processes workflow clarifications.
+          </p>
+          <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+            <div>
+              <label className="mb-1 block text-sm font-medium text-gray-700" htmlFor="runtime-integration-mode">
+                Integration mode
+              </label>
+              <select
+                id="runtime-integration-mode"
+                value={runtimeConfig.aiRuntime.integrationMode}
+                onChange={(event) => handleRuntimeFieldChange('integrationMode', event.target.value as 'mcp' | 'rest')}
+                className="w-full rounded-md border border-gray-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+                disabled={isSaving}
+              >
+                <option value="mcp">MCP (recommended)</option>
+                <option value="rest">REST</option>
+              </select>
+            </div>
+            <div>
+              <label className="mb-1 block text-sm font-medium text-gray-700" htmlFor="runtime-ai-provider">
+                AI provider
+              </label>
+              <input
+                id="runtime-ai-provider"
+                type="text"
+                value={runtimeConfig.aiRuntime.aiProvider}
+                onChange={(event) => handleRuntimeFieldChange('aiProvider', event.target.value)}
+                className="w-full rounded-md border border-gray-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+                disabled={isSaving}
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-sm font-medium text-gray-700" htmlFor="runtime-model-name">
+                Model name
+              </label>
+              <input
+                id="runtime-model-name"
+                type="text"
+                value={runtimeConfig.aiRuntime.modelName}
+                onChange={(event) => handleRuntimeFieldChange('modelName', event.target.value)}
+                className="w-full rounded-md border border-gray-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+                disabled={isSaving}
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-sm font-medium text-gray-700" htmlFor="runtime-credential-reference">
+                Credential reference
+              </label>
+              <input
+                id="runtime-credential-reference"
+                type="text"
+                value={runtimeConfig.aiRuntime.credentialReference}
+                onChange={(event) => handleRuntimeFieldChange('credentialReference', event.target.value)}
+                className="w-full rounded-md border border-gray-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+                disabled={isSaving}
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-sm font-medium text-gray-700" htmlFor="runtime-temperature">
+                Temperature
+              </label>
+              <input
+                id="runtime-temperature"
+                type="number"
+                min={0}
+                max={1}
+                step={0.1}
+                value={runtimeConfig.aiRuntime.temperature}
+                onChange={(event) => handleRuntimeFieldChange('temperature', Number(event.target.value))}
+                className="w-full rounded-md border border-gray-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+                disabled={isSaving}
+              />
+            </div>
+            <div className="md:col-span-2">
+              <label className="mb-1 block text-sm font-medium text-gray-700" htmlFor="runtime-system-prompt">
+                System prompt
+              </label>
+              <textarea
+                id="runtime-system-prompt"
+                rows={3}
+                value={runtimeConfig.aiRuntime.systemPrompt}
+                onChange={(event) => handleRuntimeFieldChange('systemPrompt', event.target.value)}
+                className="w-full rounded-md border border-gray-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+                disabled={isSaving}
+              />
+            </div>
+          </div>
+        </section>
+
+        <div className="flex items-center gap-3">
+          <button
+            type="submit"
+            disabled={isSaving}
+            className="rounded-md bg-blue-600 px-5 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-50"
+          >
+            {isSaving ? 'Saving...' : 'Save Runtime Settings'}
+          </button>
+          <button
+            type="button"
+            disabled={isSaving}
+            onClick={() => loadRuntimePageData()}
+            className="rounded-md border border-gray-300 bg-white px-5 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50 disabled:opacity-50"
+          >
+            Refresh
+          </button>
+        </div>
+      </form>
+
+      <section className="space-y-3">
+        <h2 className="text-base font-semibold text-gray-900">Recent Lifecycle Timeline</h2>
+        <p className="text-sm text-gray-600">
+          This view helps Product Owners see exactly how clarification conversations progressed.
+        </p>
+        <div className="space-y-3">
+          {timelineStopEvents.length > 0 ? (
+            timelineStopEvents.map((timelineStopEvent) => (
+              <TimelineCard key={timelineStopEvent.id} stopEvent={timelineStopEvent} />
+            ))
+          ) : (
+            <p className="text-sm text-gray-500">No workflow stop events found yet.</p>
+          )}
+        </div>
+      </section>
+    </div>
+  );
+}

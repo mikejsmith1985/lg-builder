@@ -16,6 +16,11 @@ import type {
   ValidationConfig,
   NotificationChannel,
   AdminConsoleConfig,
+  ConversationPolicyConfig,
+  AIRuntimeConfig,
+  RuntimeExperienceConfig,
+  RuntimeStatus,
+  LifecycleTimelineEntry,
 } from '../types';
 
 // ── Constants ──────────────────────────────────────────────────────────────
@@ -55,6 +60,7 @@ const MOCK_STOP_EVENTS: StopEvent[] = [
     createdAt: new Date(Date.now() - 7200000).toISOString(),
     status: 'pending',
     resolvedAt: null,
+    resolvedAction: null,
     resolutionNotes: null,
     responderEmail: null,
     payload: {
@@ -86,6 +92,7 @@ const MOCK_STOP_EVENTS: StopEvent[] = [
     createdAt: new Date(Date.now() - 86400000).toISOString(),
     status: 'approved',
     resolvedAt: new Date(Date.now() - 82800000).toISOString(),
+    resolvedAction: 'approved',
     resolutionNotes: 'Approver added manually, workflow unblocked.',
     responderEmail: 'manager@company.com',
     payload: {
@@ -110,6 +117,7 @@ const MOCK_STOP_EVENTS: StopEvent[] = [
     createdAt: new Date(Date.now() - 1800000).toISOString(),
     status: 'pending',
     resolvedAt: null,
+    resolvedAction: null,
     resolutionNotes: null,
     responderEmail: null,
     payload: {
@@ -218,18 +226,33 @@ export async function getStopEvents(): Promise<StopEvent[]> {
   );
 }
 
-/** Submits an approval decision (approve or reject) for a pending stop event */
+/** Submits a review decision (approve, modify, or reject) for a pending stop event */
 export async function submitStopEventDecision(
   stopEventId: string,
   payload: ApprovalPayload,
 ): Promise<StopEvent> {
-  const endpoint =
-    payload.action === 'approve'
-      ? `/stops/${stopEventId}/approve`
-      : `/stops/${stopEventId}/reject`;
+  const endpointByAction: Record<ApprovalPayload['action'], string> = {
+    approve: `/stops/${stopEventId}/approve`,
+    reject: `/stops/${stopEventId}/reject`,
+    modify: `/stops/${stopEventId}/modify`,
+  };
+  const endpoint = endpointByAction[payload.action];
   const response = await httpClient.post<Record<string, unknown>>(endpoint, {
-    responder_id: payload.responderEmail,
+    responder_id: payload.responderId,
     notes: payload.comments,
+  });
+  return mapStopEventFromApi(response.data);
+}
+
+/** Reopens a resolved stop event so it returns to pending review. */
+export async function reopenStopEventDecision(
+  stopEventId: string,
+  responderId: string,
+  notes: string,
+): Promise<StopEvent> {
+  const response = await httpClient.post<Record<string, unknown>>(`/stops/${stopEventId}/reopen`, {
+    responder_id: responderId,
+    notes,
   });
   return mapStopEventFromApi(response.data);
 }
@@ -306,10 +329,15 @@ function mapJiraToApi(config: JiraConfig): Record<string, unknown> {
 
 /** Maps a runner config from the API's snake_case shape to our TypeScript interface */
 function mapRunnerFromApi(raw: Record<string, unknown>): RunnerConfig {
+  const resolvedHumanWaitTimeoutSeconds = Number(raw['human_wait_timeout_seconds'] ?? 0);
+  const resolvedMaxAutoResumeAttempts = Number(raw['max_auto_resume_attempts'] ?? 0);
+  const isLegacyRunnerDefaultDetected =
+    resolvedHumanWaitTimeoutSeconds === 300 && resolvedMaxAutoResumeAttempts === 3;
   return {
     pollIntervalSeconds: Number(raw['poll_interval_seconds'] ?? 15),
-    humanWaitTimeoutSeconds: Number(raw['human_wait_timeout_seconds'] ?? 300),
-    maxAutoResumeAttempts: Number(raw['max_auto_resume_attempts'] ?? 3),
+    // Legacy deployments saved 300/3 as the default pair; map that to the new forever-wait default.
+    humanWaitTimeoutSeconds: isLegacyRunnerDefaultDetected ? 0 : resolvedHumanWaitTimeoutSeconds,
+    maxAutoResumeAttempts: isLegacyRunnerDefaultDetected ? 0 : resolvedMaxAutoResumeAttempts,
     checkpointDirectory: String(raw['checkpoint_directory'] ?? '.hitl_checkpoints'),
     environmentLabel: String(raw['environment_label'] ?? 'development'),
   };
@@ -380,6 +408,80 @@ function mapChannelToApi(channel: NotificationChannel): Record<string, unknown> 
   };
 }
 
+/** Maps a conversation policy from the API's snake_case shape to our TypeScript interface */
+function mapConversationPolicyFromApi(raw: Record<string, unknown>): ConversationPolicyConfig {
+  return {
+    primaryChannelPlatform: String(raw['primary_channel_platform'] ?? 'discord') as ConversationPolicyConfig['primaryChannelPlatform'],
+    responseSlaMinutes: Number(raw['response_sla_minutes'] ?? 60),
+    escalationSlaMinutes: Number(raw['escalation_sla_minutes'] ?? 240),
+    isAutoRejectEnabled: Boolean(raw['is_auto_reject_enabled'] ?? true),
+    isReopenAllowed: Boolean(raw['is_reopen_allowed'] ?? true),
+    plainLanguageGuidance: String(
+      raw['plain_language_guidance'] ??
+      'Ask one clear question at a time in plain language and wait for the Product Owner response.',
+    ),
+  };
+}
+
+/** Maps a conversation policy from our TypeScript interface to the API's snake_case shape */
+function mapConversationPolicyToApi(config: ConversationPolicyConfig): Record<string, unknown> {
+  return {
+    primary_channel_platform: config.primaryChannelPlatform,
+    response_sla_minutes: config.responseSlaMinutes,
+    escalation_sla_minutes: config.escalationSlaMinutes,
+    is_auto_reject_enabled: config.isAutoRejectEnabled,
+    is_reopen_allowed: config.isReopenAllowed,
+    plain_language_guidance: config.plainLanguageGuidance,
+  };
+}
+
+/** Maps AI runtime settings from the API's snake_case shape to our TypeScript interface */
+function mapAiRuntimeFromApi(raw: Record<string, unknown>): AIRuntimeConfig {
+  return {
+    integrationMode: String(raw['integration_mode'] ?? 'mcp') as AIRuntimeConfig['integrationMode'],
+    aiProvider: String(raw['ai_provider'] ?? 'anthropic'),
+    modelName: String(raw['model_name'] ?? 'claude-sonnet-4.5'),
+    credentialReference: String(raw['credential_reference'] ?? ''),
+    systemPrompt: String(
+      raw['system_prompt'] ??
+      'Validate readiness, ask clarifying questions, and keep explanations business-friendly.',
+    ),
+    temperature: Number(raw['temperature'] ?? 0.2),
+  };
+}
+
+/** Maps AI runtime settings from our TypeScript interface to the API's snake_case shape */
+function mapAiRuntimeToApi(config: AIRuntimeConfig): Record<string, unknown> {
+  return {
+    integration_mode: config.integrationMode,
+    ai_provider: config.aiProvider,
+    model_name: config.modelName,
+    credential_reference: config.credentialReference,
+    system_prompt: config.systemPrompt,
+    temperature: config.temperature,
+  };
+}
+
+/** Maps runtime settings from the API's snake_case shape to our TypeScript interface */
+function mapRuntimeFromApi(raw: Record<string, unknown>): RuntimeExperienceConfig {
+  return {
+    isEnabled: Boolean(raw['is_enabled'] ?? true),
+    conversationPolicy: mapConversationPolicyFromApi(
+      (raw['conversation_policy'] as Record<string, unknown>) ?? {},
+    ),
+    aiRuntime: mapAiRuntimeFromApi((raw['ai_runtime'] as Record<string, unknown>) ?? {}),
+  };
+}
+
+/** Maps runtime settings from our TypeScript interface to the API's snake_case shape */
+function mapRuntimeToApi(config: RuntimeExperienceConfig): Record<string, unknown> {
+  return {
+    is_enabled: config.isEnabled,
+    conversation_policy: mapConversationPolicyToApi(config.conversationPolicy),
+    ai_runtime: mapAiRuntimeToApi(config.aiRuntime),
+  };
+}
+
 /** Maps a gap question from the API's snake_case shape to our TypeScript interface */
 function mapGapQuestionFromApi(raw: Record<string, unknown>): GapQuestion {
   return {
@@ -400,6 +502,17 @@ function mapGapAnalysisFromApi(raw: Record<string, unknown>): GapAnalysisResult 
   };
 }
 
+/** Maps one lifecycle timeline entry from the API payload to a typed UI model. */
+function mapLifecycleTimelineEntryFromApi(raw: Record<string, unknown>): LifecycleTimelineEntry {
+  return {
+    stage: String(raw['stage'] ?? ''),
+    timestamp: String(raw['timestamp'] ?? ''),
+    source: raw['source'] != null ? String(raw['source']) : undefined,
+    actorName: raw['actor_name'] != null ? String(raw['actor_name']) : undefined,
+    notes: raw['notes'] != null ? String(raw['notes']) : undefined,
+  };
+}
+
 /** Maps a stop event payload from the API's snake_case shape to our TypeScript interface */
 function mapStopEventPayloadFromApi(raw: Record<string, unknown>): StopEventPayload {
   const rawGapAnalysis = raw['gap_analysis'] as Record<string, unknown> | undefined;
@@ -409,12 +522,18 @@ function mapStopEventPayloadFromApi(raw: Record<string, unknown>): StopEventPayl
     poQuestions: Array.isArray(raw['po_questions']) ? (raw['po_questions'] as string[]).map(String) : [],
     poResponses: raw['po_responses'] != null ? String(raw['po_responses']) : null,
     poResponseTimestamp: raw['po_response_timestamp'] != null ? String(raw['po_response_timestamp']) : null,
+    poQuestionSentAt: raw['po_question_sent_at'] != null ? String(raw['po_question_sent_at']) : null,
     approvalSource: raw['approval_source'] != null ? String(raw['approval_source']) : undefined,
     approvalNotes: raw['approval_notes'] != null ? String(raw['approval_notes']) : undefined,
     approvalResponderName:
       raw['approval_responder_name'] != null ? String(raw['approval_responder_name']) : undefined,
     approvalMessageId: raw['approval_message_id'] != null ? String(raw['approval_message_id']) : undefined,
     ticketId: raw['ticket_id'] != null ? String(raw['ticket_id']) : undefined,
+    conversationStatus: raw['conversation_status'] != null ? String(raw['conversation_status']) : undefined,
+    escalationState: raw['escalation_state'] != null ? String(raw['escalation_state']) : undefined,
+    lifecycleTimeline: Array.isArray(raw['lifecycle_timeline'])
+      ? (raw['lifecycle_timeline'] as Record<string, unknown>[]).map(mapLifecycleTimelineEntryFromApi)
+      : [],
   };
 }
 
@@ -422,9 +541,23 @@ function mapStopEventPayloadFromApi(raw: Record<string, unknown>): StopEventPayl
 function mapStopEventFromApi(raw: Record<string, unknown>): StopEvent {
   const rawPayload = (raw['payload'] as Record<string, unknown>) ?? {};
   const mappedPayload = mapStopEventPayloadFromApi(rawPayload);
-  const approvalStatus = String(rawPayload['approval_status'] ?? raw['status'] ?? '');
+  const resolvedActionFromApi = raw['resolved_action'] != null ? String(raw['resolved_action']) : null;
+  const approvalStatus = String(resolvedActionFromApi ?? rawPayload['approval_status'] ?? '');
   const isResolved = Boolean(raw['requires_response'] === false || raw['status'] === 'resolved');
-  const status: StopEvent['status'] = approvalStatus === 'rejected' ? 'rejected' : isResolved ? 'approved' : 'pending';
+  const status: StopEvent['status'] = !isResolved
+    ? 'pending'
+    : approvalStatus === 'rejected'
+      ? 'rejected'
+      : approvalStatus === 'modified'
+        ? 'modified'
+        : 'approved';
+  const resolvedAction: StopEvent['resolvedAction'] = !isResolved
+    ? null
+    : status === 'rejected'
+      ? 'rejected'
+      : status === 'modified'
+        ? 'modified'
+        : 'approved';
 
   return {
     id: String(raw['stop_event_id'] ?? ''),
@@ -435,7 +568,8 @@ function mapStopEventFromApi(raw: Record<string, unknown>): StopEvent {
     checkpointId: raw['checkpoint_id'] != null ? String(raw['checkpoint_id']) : null,
     createdAt: String(raw['created_at'] ?? ''),
     status,
-    resolvedAt: mappedPayload.poResponseTimestamp,
+    resolvedAt: raw['resolved_at'] != null ? String(raw['resolved_at']) : mappedPayload.poResponseTimestamp,
+    resolvedAction,
     resolutionNotes: mappedPayload.approvalNotes ?? mappedPayload.poResponses,
     responderEmail: mappedPayload.approvalResponderName ?? null,
     payload: mappedPayload,
@@ -465,6 +599,7 @@ export async function getAdminConfig(): Promise<AdminConsoleConfig> {
     validation: mapValidationFromApi(
       (raw['validation'] as Record<string, unknown>) ?? {}
     ),
+    runtime: mapRuntimeFromApi((raw['runtime'] as Record<string, unknown>) ?? {}),
     notificationChannels: Array.isArray(raw['notification_channels'])
       ? (raw['notification_channels'] as Record<string, unknown>[]).map(mapChannelFromApi)
       : [],
@@ -505,6 +640,28 @@ export async function saveValidationConfig(config: ValidationConfig): Promise<Va
     mapValidationToApi(config),
   );
   return mapValidationFromApi(response.data);
+}
+
+/** Saves PO-facing runtime settings and returns the updated runtime configuration */
+export async function saveRuntimeConfig(config: RuntimeExperienceConfig): Promise<RuntimeExperienceConfig> {
+  const response = await httpClient.put<Record<string, unknown>>(
+    '/config/runtime',
+    mapRuntimeToApi(config),
+  );
+  return mapRuntimeFromApi(response.data);
+}
+
+/** Retrieves a PO-friendly runtime readiness summary for the Runtime page */
+export async function getRuntimeStatus(): Promise<RuntimeStatus> {
+  const response = await httpClient.get<Record<string, unknown>>('/runtime/status');
+  const raw = response.data;
+  return {
+    isRuntimeConfigured: Boolean(raw['is_runtime_configured'] ?? false),
+    integrationMode: String(raw['integration_mode'] ?? 'mcp'),
+    primaryChannelPlatform: String(raw['primary_channel_platform'] ?? 'discord'),
+    hasNotificationRouteForPrimaryChannel: Boolean(raw['has_notification_route_for_primary_channel'] ?? false),
+    statusMessage: String(raw['status_message'] ?? ''),
+  };
 }
 
 /** Adds a new notification channel and returns the created channel */

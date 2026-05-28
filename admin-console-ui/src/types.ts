@@ -20,8 +20,9 @@ export interface StopEvent {
   summary: string;
   checkpointId: string | null;
   createdAt: string;
-  status: 'pending' | 'approved' | 'rejected';
+  status: 'pending' | 'approved' | 'modified' | 'rejected';
   resolvedAt: string | null;
+  resolvedAction: 'approved' | 'modified' | 'rejected' | null;
   resolutionNotes: string | null;
   responderEmail: string | null;
   payload: StopEventPayload;
@@ -45,16 +46,28 @@ export interface StopEventPayload {
   poQuestions: string[];
   poResponses: string | null;
   poResponseTimestamp: string | null;
+  poQuestionSentAt?: string | null;
   approvalSource?: string;
   approvalNotes?: string;
   approvalResponderName?: string;
   approvalMessageId?: string;
   ticketId?: string;
+  conversationStatus?: string;
+  escalationState?: string;
+  lifecycleTimeline?: LifecycleTimelineEntry[];
+}
+
+export interface LifecycleTimelineEntry {
+  stage: string;
+  timestamp: string;
+  source?: string;
+  actorName?: string;
+  notes?: string;
 }
 
 export interface ApprovalPayload {
-  action: 'approve' | 'reject';
-  responderEmail: string;
+  action: 'approve' | 'reject' | 'modify';
+  responderId: string;
   comments: string;
 }
 
@@ -129,6 +142,42 @@ export interface NotificationChannel {
   notifyOnError: boolean;
 }
 
+/** PO-facing runtime conversation policy for clarification loops and escalation */
+export interface ConversationPolicyConfig {
+  primaryChannelPlatform: NotificationPlatform;
+  responseSlaMinutes: number;
+  escalationSlaMinutes: number;
+  isAutoRejectEnabled: boolean;
+  isReopenAllowed: boolean;
+  plainLanguageGuidance: string;
+}
+
+/** Runtime controls that define how AI is invoked by the workflow */
+export interface AIRuntimeConfig {
+  integrationMode: 'mcp' | 'rest';
+  aiProvider: string;
+  modelName: string;
+  credentialReference: string;
+  systemPrompt: string;
+  temperature: number;
+}
+
+/** Combined runtime configuration presented to Product Owners */
+export interface RuntimeExperienceConfig {
+  isEnabled: boolean;
+  conversationPolicy: ConversationPolicyConfig;
+  aiRuntime: AIRuntimeConfig;
+}
+
+/** Runtime status summary for PO-friendly readiness checks */
+export interface RuntimeStatus {
+  isRuntimeConfigured: boolean;
+  integrationMode: string;
+  primaryChannelPlatform: string;
+  hasNotificationRouteForPrimaryChannel: boolean;
+  statusMessage: string;
+}
+
 /** Full admin console configuration returned by GET /api/config */
 export interface AdminConsoleConfig {
   configId: string;
@@ -138,5 +187,6 @@ export interface AdminConsoleConfig {
   jira?: JiraConfig;
   runner: RunnerConfig;
   validation: ValidationConfig;
+  runtime: RuntimeExperienceConfig;
   notificationChannels: NotificationChannel[];
 }

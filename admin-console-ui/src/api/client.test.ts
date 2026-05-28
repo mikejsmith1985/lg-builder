@@ -33,6 +33,8 @@ describe('API client exports', () => {
     expect(typeof client.saveServiceNowConfig).toBe('function');
     expect(typeof client.saveJiraConfig).toBe('function');
     expect(typeof client.saveRunnerConfig).toBe('function');
+    expect(typeof client.saveRuntimeConfig).toBe('function');
+    expect(typeof client.getRuntimeStatus).toBe('function');
     expect(typeof client.testServiceNowConnection).toBe('function');
     expect(typeof client.testJiraConnection).toBe('function');
   });
@@ -41,6 +43,7 @@ describe('API client exports', () => {
     const client = await import('./client');
     expect(typeof client.getStopEvents).toBe('function');
     expect(typeof client.submitStopEventDecision).toBe('function');
+    expect(typeof client.reopenStopEventDecision).toBe('function');
   });
 
   it('exports notification channel functions', async () => {

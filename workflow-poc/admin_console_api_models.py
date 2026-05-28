@@ -119,7 +119,11 @@ class StopEventResponse(BaseModel):
     requires_response: bool
     # Derived string so UIs display "pending" / "resolved" without interpreting booleans.
     status: str
+    # Explicit final decision so UIs can distinguish approved vs modified vs rejected.
+    resolved_action: str | None = None
     created_at: str
+    # Resolution timestamp for timeline and audit display when the event is no longer pending.
+    resolved_at: str | None = None
     payload: dict[str, Any]
 
 
@@ -242,16 +246,16 @@ class RunnerConfigRequest(BaseModel):
         description="Seconds between each poll cycle — minimum 5.0 to avoid rate-limiting source systems.",
     )
     human_wait_timeout_seconds: float = Field(
-        300.0,
-        ge=30.0,
+        0.0,
+        ge=0.0,
         le=86400.0,
-        description="Seconds the runner waits for human review before auto-escalating.",
+        description="Seconds the runner waits for human review before auto-resuming; 0 means wait forever.",
     )
     max_auto_resume_attempts: int = Field(
-        3,
+        0,
         ge=0,
         le=10,
-        description="Times the runner retries automatically before requiring manual intervention.",
+        description="Times the runner retries automatically when auto-resume is enabled before handing control back to a person.",
     )
     checkpoint_directory: str = Field(
         ".hitl_checkpoints",
@@ -272,6 +276,129 @@ class RunnerConfigResponse(BaseModel):
     max_auto_resume_attempts: int
     checkpoint_directory: str
     environment_label: str
+
+
+# ── Runtime experience request / response models ───────────────────────────────
+
+
+class ConversationPolicyRequest(BaseModel):
+    """Inbound payload describing how the workflow asks, escalates, and closes PO clarifications."""
+
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    primary_channel_platform: NotificationPlatform = Field(
+        "discord",
+        description="Primary communication platform for clarification prompts.",
+    )
+    response_sla_minutes: int = Field(
+        60,
+        ge=1,
+        le=10080,
+        description="Minutes to wait for a Product Owner response before escalation.",
+    )
+    escalation_sla_minutes: int = Field(
+        240,
+        ge=1,
+        le=10080,
+        description="Minutes to wait after escalation before terminal auto-reject.",
+    )
+    is_auto_reject_enabled: bool = Field(
+        True,
+        description="Whether the workflow can auto-reject unresolved tickets after escalation.",
+    )
+    is_reopen_allowed: bool = Field(
+        True,
+        description="Whether rejected tickets can be reopened when the requester later responds.",
+    )
+    plain_language_guidance: str = Field(
+        "Ask one clear question at a time in plain language and wait for the Product Owner response.",
+        min_length=10,
+        max_length=500,
+        description="Operator-friendly guidance shown to AI agents when composing clarification prompts.",
+    )
+
+
+class ConversationPolicyResponse(BaseModel):
+    """Conversation policy returned by the API for PO-facing runtime controls."""
+
+    primary_channel_platform: str
+    response_sla_minutes: int
+    escalation_sla_minutes: int
+    is_auto_reject_enabled: bool
+    is_reopen_allowed: bool
+    plain_language_guidance: str
+
+
+class AIRuntimeRequest(BaseModel):
+    """Inbound payload describing AI provider/runtime wiring for workflow execution."""
+
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    integration_mode: Literal["mcp", "rest"] = Field(
+        "mcp",
+        description="Integration mode used by the runner when calling external systems.",
+    )
+    ai_provider: str = Field(
+        "anthropic",
+        min_length=1,
+        description="Friendly provider label shown to operators (e.g. anthropic, openai).",
+    )
+    model_name: str = Field(
+        "claude-sonnet-4.5",
+        min_length=1,
+        description="Model identifier used for validation and refinement tasks.",
+    )
+    credential_reference: str = Field(
+        "",
+        description="Vault/environment reference used to resolve runtime credentials.",
+    )
+    system_prompt: str = Field(
+        "Validate readiness, ask clarifying questions, and keep explanations business-friendly.",
+        min_length=10,
+        max_length=2000,
+        description="System prompt template for runtime orchestration agents.",
+    )
+    temperature: float = Field(
+        0.2,
+        ge=0.0,
+        le=1.0,
+        description="Sampling temperature for AI prompts where non-determinism is acceptable.",
+    )
+
+
+class AIRuntimeResponse(BaseModel):
+    """AI runtime settings returned by the API."""
+
+    integration_mode: str
+    ai_provider: str
+    model_name: str
+    credential_reference: str
+    system_prompt: str
+    temperature: float
+
+
+class RuntimeExperienceRequest(BaseModel):
+    """Inbound payload for saving PO-facing runtime settings."""
+
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    is_enabled: bool = Field(True, description="Whether runtime policy controls are enabled for this environment.")
+    conversation_policy: ConversationPolicyRequest = Field(
+        default_factory=ConversationPolicyRequest,
+        description="Conversation policy for clarification loops and escalation.",
+    )
+    ai_runtime: AIRuntimeRequest = Field(
+        default_factory=AIRuntimeRequest,
+        description="AI provider/runtime settings used during workflow execution.",
+    )
+
+
+class RuntimeExperienceResponse(BaseModel):
+    """PO-facing runtime settings returned by the API."""
+
+    is_enabled: bool
+    conversation_policy: ConversationPolicyResponse
+    ai_runtime: AIRuntimeResponse
 
 
 # ── Validation keyword request / response models ───────────────────────────────
@@ -360,6 +487,7 @@ class FullConfigResponse(BaseModel):
     jira: JiraConfigResponse | None
     runner: RunnerConfigResponse
     validation: ValidationConfigResponse
+    runtime: RuntimeExperienceResponse
     notification_channels: list[NotificationChannelResponse]
 
 
@@ -374,3 +502,15 @@ class ConnectionTestResponse(BaseModel):
     http_status_code: int | None = Field(
         None, description="HTTP status code returned by the server, or null if no connection was made."
     )
+
+
+class RuntimeStatusResponse(BaseModel):
+    """Live runtime status used by the PO-friendly Runtime page."""
+
+    is_runtime_configured: bool = Field(..., description="True when runtime controls are present and enabled.")
+    integration_mode: str = Field(..., description="Active integration mode for external system calls.")
+    primary_channel_platform: str = Field(..., description="Primary communication platform for PO clarifications.")
+    has_notification_route_for_primary_channel: bool = Field(
+        ..., description="True when at least one enabled notification route matches the primary channel."
+    )
+    status_message: str = Field(..., description="Plain-language summary of runtime readiness.")

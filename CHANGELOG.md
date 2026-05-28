@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **[PO-UAT] Runtime experience controls and lifecycle timeline** — Added a dedicated Runtime page in the admin UI with plain-language conversation policy and AI runtime settings, plus runtime readiness status and recent lifecycle timeline visibility for Product Owner follow-up loops. Added backend runtime config/status endpoints and full-config runtime persistence with compatibility for existing stored configs.
+
+- **[RUNNER] Wait forever for Product Owner input by default** — The continuous runner now treats human review as an indefinite wait, keeps auto-resume as an explicit exception path, and restores interrupted runs from persisted workflow state after restarts.
+
 - **[HITL] Discord checkpoint data now appears in the admin UI** — Stop events now carry the Discord gap-analysis payload, and the dashboard plus stop-event queue auto-refresh to show PO questions, checkpoint IDs, and Discord responses.
 
 - **[HITL] Discord reply bridge for checkpoint follow-up** — Workflow checkpoints now post the PO questions and a reply template to Discord, then poll the channel for a human response that updates the checkpoint file so the runner can resume from the Discord answer.
@@ -64,6 +68,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - **Deprecation Notice**: Admin console CLI replaced by web UI; CLI commands remain for compatibility but web UI is the recommended interface
 
 ### Changed
+- **[PO-UAT] Stop-event decision flow now preserves true lifecycle outcomes** — Admin approvals now record `approved`, `modified`, or `rejected` outcomes with resolved timestamps and timeline entries. The API exposes explicit resolution metadata, supports **Modify** and **Reopen** actions, and the UI now supports both flows with channel-neutral Product Owner wording.
+- **[RUNNER] Timeout handling now supports auto-reject policy from runtime config** — When a checkpoint response window expires and auto-reject is enabled, the runner records a deterministic rejected decision, clears the active interrupted run, and prevents indefinite retry loops for timed-out reviews.
+
 - `workflow-poc` now treats integration mode as an explicit runtime boundary: Docker can run with `INTEGRATION_MODE=mcp`, the workflow calls repo-owned local Jira and ServiceNow MCP servers through the Python MCP SDK, and direct REST clients still fail fast if they are invoked directly during MCP-mode runs.
 - `workflow-poc` validator and gap services can now load rule thresholds and question templates from admin-console workflow definitions, and HITL checkpoints can emit optional notifications through a pluggable adapter.
 - `workflow-poc` now includes a Python admin console control plane with a SQLite-backed configuration store, workflow configuration models, notification adapters, Discord webhook support, and a CLI runner for seeding, listing, editing, and recording stop/response events.

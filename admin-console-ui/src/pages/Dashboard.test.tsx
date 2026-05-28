@@ -9,6 +9,44 @@ vi.mock('../api/client', () => ({
     { id: 'wf-1', name: 'Test Workflow', validationRules: ['rule-a'], gapQuestions: [], createdAt: '', updatedAt: '' },
   ]),
   getAdminConfig: vi.fn().mockResolvedValue({
+    configId: 'cfg-1',
+    configName: 'Default',
+    isActive: true,
+    runner: {
+      pollIntervalSeconds: 15,
+      humanWaitTimeoutSeconds: 0,
+      maxAutoResumeAttempts: 0,
+      checkpointDirectory: '.hitl_checkpoints',
+      environmentLabel: 'development',
+    },
+    validation: {
+      businessValueKeywords: [],
+      userPersonaKeywords: [],
+      acceptanceCriteriaKeywords: [],
+      minWordsForLlm: 20,
+      maxGapQuestions: 4,
+    },
+    runtime: {
+      isEnabled: true,
+      conversationPolicy: {
+        primaryChannelPlatform: 'discord' as const,
+        responseSlaMinutes: 60,
+        escalationSlaMinutes: 240,
+        isAutoRejectEnabled: true,
+        isReopenAllowed: true,
+        plainLanguageGuidance:
+          'Ask one clear question at a time in plain language and wait for the Product Owner response.',
+      },
+      aiRuntime: {
+        integrationMode: 'mcp' as const,
+        aiProvider: 'anthropic',
+        modelName: 'claude-sonnet-4.5',
+        credentialReference: '',
+        systemPrompt:
+          'Validate readiness, ask clarifying questions, and keep explanations business-friendly.',
+        temperature: 0.2,
+      },
+    },
     notificationChannels: [
       { channelName: 'Eng Alerts', platform: 'discord', webhookUrl: 'https://x', isEnabled: true, notifyOnStop: true, notifyOnComplete: false, notifyOnError: true },
     ],
@@ -24,6 +62,7 @@ vi.mock('../api/client', () => ({
       createdAt: new Date().toISOString(),
       status: 'pending',
       resolvedAt: null,
+      resolvedAction: null,
       resolutionNotes: null,
       responderEmail: null,
       payload: {
@@ -55,6 +94,7 @@ describe('Dashboard page', () => {
     await screen.findByText('Review Approvals');
     expect(screen.getByText('Configure Rules')).toBeInTheDocument();
     expect(screen.getByText('Configure Channels')).toBeInTheDocument();
+    expect(screen.getByText('Configure Runtime')).toBeInTheDocument();
   });
 
   it('shows numeric metric counts after data loads', async () => {

@@ -7,15 +7,19 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass
 from pathlib import Path
+import sys
 
 import pytest
 
 from continuous_live_runner import (
+    SQLiteActiveWorkflowRunRegistry,
     SQLiteProcessedTicketRegistry,
+    _parse_arguments,
     run_continuous_live_runner,
     run_single_poll_iteration,
     wait_for_checkpoint_resolution,
 )
+from schemas import TicketState, WorkflowStatus
 
 
 @dataclass
@@ -49,12 +53,23 @@ class _FakeServiceNowApiClient:
         return self.recent_ticket_payloads
 
 
+class _FakeStateCheckpointer:
+    """Stub state checkpointer that returns persisted workflow state by run id."""
+
+    def __init__(self, persisted_states: dict[str, dict]):
+        self.persisted_states = persisted_states
+
+    def load_state(self, run_id: str):
+        return self.persisted_states.get(run_id)
+
+
 class _FakeWorkflowOrchestrator:
     """Stub orchestrator that supports run and optional resume behavior."""
 
-    def __init__(self):
+    def __init__(self, persisted_states: dict[str, dict] | None = None):
         self.run_invocations: list[str] = []
         self.resume_invocations: list[str] = []
+        self.state_checkpointer = _FakeStateCheckpointer(persisted_states or {})
 
     async def run_workflow(self, ticket_identifier: str, intake_fetch_raw_data: bool = False):
         assert intake_fetch_raw_data is True
@@ -139,12 +154,22 @@ async def test_single_poll_iteration_processes_only_new_tickets():
         workflow_orchestrator=orchestrator,
         processed_ticket_identifiers=processed_ticket_identifiers,
         auto_resume_not_ready=True,
+        max_auto_resume_attempts=3,
     )
 
     assert len(iteration_outcomes) == 2
     assert {outcome.ticket_identifier for outcome in iteration_outcomes} == {"INC-001", "INC-002"}
     assert processed_ticket_identifiers == {"INC-001", "INC-002", "INC-003"}
     assert orchestrator.resume_invocations == ["run-interrupted"]
+
+
+def test_parse_arguments_defaults_auto_resume_to_false(monkeypatch):
+    """GIVEN no CLI flags WHEN parsing runner arguments THEN auto-resume stays disabled by default."""
+    monkeypatch.setattr(sys, "argv", ["continuous_live_runner.py"])
+
+    parsed_arguments = _parse_arguments()
+
+    assert parsed_arguments.auto_resume_not_ready is False
 
 
 @pytest.mark.asyncio
@@ -224,7 +249,7 @@ async def test_wait_for_checkpoint_resolution_uses_external_refresh_callback(tmp
     resolved_checkpoint_payload = await wait_for_checkpoint_resolution(
         checkpoint_directory=str(checkpoint_directory),
         checkpoint_id=checkpoint_id,
-        wait_timeout_seconds=0.5,
+        wait_timeout_seconds=0.0,
         poll_interval_seconds=0.01,
         external_resolution_refresh=refresh_checkpoint_resolution,
     )
@@ -233,6 +258,66 @@ async def test_wait_for_checkpoint_resolution_uses_external_refresh_callback(tmp
     assert resolved_checkpoint_payload["approval_status"] == "approved"
     assert "SLA under 5 minutes" in resolved_checkpoint_payload["approval_notes"]
     assert refresh_invocations == [(str(checkpoint_directory), checkpoint_id)]
+
+
+@pytest.mark.asyncio
+async def test_single_poll_iteration_resumes_persisted_interrupted_workflow_after_restart(monkeypatch, tmp_path):
+    """GIVEN a persisted interrupted run WHEN the runner restarts THEN it resumes the same workflow."""
+    service_now_api_client = _FakeServiceNowApiClient([])
+    persisted_ticket_state = TicketState(
+        ticket_id="INC-002",
+        raw_title="Need a follow-up answer",
+        raw_description="Please clarify the launch date.",
+        po_questions=["What is the launch date?"],
+        workflow_status=WorkflowStatus.WAITING_PO_INPUT,
+        created_timestamp="2026-05-27T19:00:00Z",
+        updated_timestamp="2026-05-27T19:00:00Z",
+    )
+    workflow_orchestrator = _FakeWorkflowOrchestrator(
+        persisted_states={
+            "run-interrupted": persisted_ticket_state.model_dump(mode="json"),
+        }
+    )
+    processed_ticket_identifiers: set[str] = set()
+    active_workflow_run_registry = SQLiteActiveWorkflowRunRegistry(str(tmp_path / "workflow_state.sqlite3"))
+    active_workflow_run_registry.upsert_active_run(
+        ticket_identifier="INC-002",
+        run_id="run-interrupted",
+        checkpoint_id="checkpoint-interrupted",
+        route_name="not_ready_path",
+    )
+
+    async def fake_wait_for_checkpoint_resolution(
+        checkpoint_directory: str,
+        checkpoint_id: str,
+        wait_timeout_seconds: float = 0.0,
+        poll_interval_seconds: float = 15.0,
+        external_resolution_refresh=None,
+    ):
+        del checkpoint_directory, checkpoint_id, wait_timeout_seconds, poll_interval_seconds, external_resolution_refresh
+        return {
+            "approval_status": "approved",
+            "approval_notes": "Acceptance criteria: keep the SLA under 5 minutes.",
+        }
+
+    monkeypatch.setattr(
+        "continuous_live_runner.wait_for_checkpoint_resolution",
+        fake_wait_for_checkpoint_resolution,
+    )
+
+    iteration_outcomes = await run_single_poll_iteration(
+        service_now_api_client=service_now_api_client,
+        workflow_orchestrator=workflow_orchestrator,
+        processed_ticket_identifiers=processed_ticket_identifiers,
+        auto_resume_not_ready=False,
+        active_workflow_run_registry=active_workflow_run_registry,
+        checkpoint_directory=str(tmp_path),
+    )
+
+    assert len(iteration_outcomes) == 1
+    assert iteration_outcomes[0].ticket_identifier == "INC-002"
+    assert workflow_orchestrator.resume_invocations == ["run-interrupted"]
+    assert active_workflow_run_registry.list_active_runs() == []
 
 
 @pytest.mark.asyncio
@@ -321,11 +406,58 @@ async def test_single_poll_iteration_leaves_ticket_pending_when_follow_up_checkp
         processed_ticket_identifiers=processed_ticket_identifiers,
         auto_resume_not_ready=False,
         checkpoint_directory=str(tmp_path),
+        is_auto_reject_enabled=False,
     )
 
     assert iteration_outcomes == []
     assert workflow_orchestrator.resume_invocations == ["run-interrupted"]
     assert processed_ticket_identifiers == set()
+
+
+@pytest.mark.asyncio
+async def test_single_poll_iteration_auto_rejects_when_follow_up_checkpoint_times_out(monkeypatch, tmp_path):
+    """GIVEN follow-up timeout with auto-reject enabled WHEN no decision arrives THEN ticket is marked completed."""
+    service_now_api_client = _FakeServiceNowApiClient([{"number": "INC-002"}])
+    workflow_orchestrator = _FakeWorkflowOrchestratorWithSecondInterrupt()
+    processed_ticket_identifiers: set[str] = set()
+    resolved_checkpoint_payloads = iter(
+        [
+            {
+                "approval_status": "approved",
+                "approval_notes": "Acceptance criteria: keep the SLA under 5 minutes.",
+            },
+            None,
+        ]
+    )
+
+    async def fake_wait_for_checkpoint_resolution(
+        checkpoint_directory: str,
+        checkpoint_id: str,
+        wait_timeout_seconds: float = 300.0,
+        poll_interval_seconds: float = 15.0,
+        external_resolution_refresh=None,
+    ):
+        del checkpoint_directory, checkpoint_id, wait_timeout_seconds, poll_interval_seconds, external_resolution_refresh
+        return next(resolved_checkpoint_payloads)
+
+    monkeypatch.setattr(
+        "continuous_live_runner.wait_for_checkpoint_resolution",
+        fake_wait_for_checkpoint_resolution,
+    )
+
+    iteration_outcomes = await run_single_poll_iteration(
+        service_now_api_client=service_now_api_client,
+        workflow_orchestrator=workflow_orchestrator,
+        processed_ticket_identifiers=processed_ticket_identifiers,
+        auto_resume_not_ready=False,
+        checkpoint_directory=str(tmp_path),
+        is_auto_reject_enabled=True,
+    )
+
+    assert len(iteration_outcomes) == 1
+    assert iteration_outcomes[0].ticket_identifier == "INC-002"
+    assert workflow_orchestrator.resume_invocations == ["run-interrupted"]
+    assert processed_ticket_identifiers == {"INC-002"}
 
 
 @pytest.mark.asyncio
