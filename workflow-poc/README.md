@@ -138,6 +138,13 @@ pytest test_admin_console_api.py       # 47 unit tests
 pytest test_admin_console_integration.py # 15 integration tests
 ```
 
+**Live ServiceNow + Discord E2E Test (manual response, long-running):**
+```bash
+cd workflow-poc
+LIVE_E2E_SERVICENOW_DISCORD=1 pytest -q test_live_servicenow_discord_e2e.py
+```
+This live test creates a real ServiceNow incident, waits for the runner to post clarification questions in Discord, then waits for a human Discord reply to resolve the checkpoint.
+
 **UI Tests:**
 ```bash
 cd admin-console-ui

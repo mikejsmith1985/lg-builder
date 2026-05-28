@@ -12,6 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **[RUNNER] Admin API and runner now share the same default SQLite database** — `AdminConsoleStore` now resolves a shared default DB path (`workflow-poc/admin.sqlite3`) and `admin_console_api` uses the same resolver. This removes split-brain behavior where the UI/API and `continuous_live_runner.py` could read different stores, which caused missing stop events and notification routes in live runs.
 
 ### Added
+- **[TESTING] Live ServiceNow→Discord E2E test for real-world validation** — Added `workflow-poc/test_live_servicenow_discord_e2e.py`, an opt-in long-running test that creates a real ServiceNow incident, waits for Discord clarification questions, and verifies checkpoint resolution after a human Discord response.
 - **[PO-UAT] Runtime experience controls and lifecycle timeline** — Added a dedicated Runtime page in the admin UI with plain-language conversation policy and AI runtime settings, plus runtime readiness status and recent lifecycle timeline visibility for Product Owner follow-up loops. Added backend runtime config/status endpoints and full-config runtime persistence with compatibility for existing stored configs.
 
 - **[RUNNER] Wait forever for Product Owner input by default** — The continuous runner now treats human review as an indefinite wait, keeps auto-resume as an explicit exception path, and restores interrupted runs from persisted workflow state after restarts.
