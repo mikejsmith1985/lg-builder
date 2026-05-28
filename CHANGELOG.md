@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **[PO-UAT] Form validation working end-to-end** — Stop Event Queue review form now properly validates required fields (responder email and comments) before API submission. Validation error messages display when user attempts to submit empty form. All 17 E2E tests validate the complete user workflow from opening the review panel through decision submission. Fixed Playwright test strategy to use `form.dispatchEvent` for proper form submission testing in React components.
+
 ### Added
 - **[PO-UAT] Runtime experience controls and lifecycle timeline** — Added a dedicated Runtime page in the admin UI with plain-language conversation policy and AI runtime settings, plus runtime readiness status and recent lifecycle timeline visibility for Product Owner follow-up loops. Added backend runtime config/status endpoints and full-config runtime persistence with compatibility for existing stored configs.
 

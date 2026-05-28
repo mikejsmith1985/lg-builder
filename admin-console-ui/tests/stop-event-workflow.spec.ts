@@ -85,22 +85,21 @@ test.describe('Stop Event Queue - PO Workflow (End-to-End)', () => {
     await firstReviewButton.click();
     await waitForLoadingComplete(page);
 
-    // VERIFY: Responder field exists and is required
+    // VERIFY: Responder field exists and is empty
     const responderInput = page.locator('input#responderEmail').first();
     await expect(responderInput).toBeVisible();
-    
-    // VERIFY: Input has required attribute (browser-level validation)
-    const isRequired = await responderInput.evaluate((el: any) => el.hasAttribute('required'));
-    expect(isRequired).toBe(true);
-    
-    // VERIFY: Responder field starts empty
     expect(await responderInput.inputValue()).toBe('');
+
+    // ACTION: Submit form without filling responder field
+    const form = page.locator('form').first();
+    await form.evaluate((f: HTMLFormElement) => f.dispatchEvent(new Event('submit', { bubbles: true })));
     
-    // NOTE: Full client-side validation testing skipped here because:
-    // - Browser's native <input required/> provides fallback validation
-    // - Backend ApprovalRequest model enforces min_length=1 on responder_id
-    // - Integration tests (API + client) verify end-to-end validation
-    // This smoke test confirms the field is properly configured for validation.
+    // Wait for validation error to appear
+    await page.waitForTimeout(500);
+    
+    // VERIFY: Validation error message appears in the DOM
+    const errorDiv = page.locator('div.text-red-600, div.bg-red-50').filter({ hasText: /Please enter|required/ });
+    await expect(errorDiv.first()).toBeVisible();
   });
 
   test('DECISION: User can approve a stop event', async ({ page }) => {
