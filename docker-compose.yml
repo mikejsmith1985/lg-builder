@@ -49,22 +49,14 @@ services:
       dockerfile: Dockerfile
     container_name: workflow-runner
     entrypoint: ["python", "continuous_live_runner.py"]
+    # Shared infrastructure credentials come from team.env (committed).
+    # AI provider API keys are NOT included — configure them per-user in the
+    # admin UI under Settings → AI Runtime after the stack starts.
+    env_file:
+      - team.env
     environment:
       ADMIN_CONSOLE_DB_PATH: /data/admin.sqlite3
-      INTEGRATION_MODE: mcp
-      # Credentials are read from host environment / vault auto-injection.
-      SERVICE_NOW_INSTANCE_URL: ${SERVICE_NOW_INSTANCE_URL:-}
-      SNOW_DEV_ADMIN_URL: ${SNOW_DEV_ADMIN_URL:-}
-      SERVICE_NOW_USERNAME: ${SERVICE_NOW_USERNAME:-}
-      SNOW_DEV_ADMIN_USERNAME: ${SNOW_DEV_ADMIN_USERNAME:-}
-      SERVICE_NOW_PASSWORD: ${SERVICE_NOW_PASSWORD:-}
-      SNOW_DEV_ADMIN_PASSWORD: ${SNOW_DEV_ADMIN_PASSWORD:-}
-      JIRA_BASE_URL: ${JIRA_BASE_URL:-}
-      JIRA_USERNAME: ${JIRA_USERNAME:-}
-      JIRA_API_TOKEN: ${JIRA_API_TOKEN:-}
-      JIRA_PROJECT_KEY: ${JIRA_PROJECT_KEY:-SDLC}
-      DISCORD_BOT_TOKEN: ${DISCORD_BOT_TOKEN:-}
-      DISCORD_CHANNEL_ID: ${DISCORD_CHANNEL_ID:-}
+      # Microsoft Teams integration (optional — leave unset to disable)
       TEAMS_GRAPH_ACCESS_TOKEN: ${TEAMS_GRAPH_ACCESS_TOKEN:-}
       TEAMS_TEAM_ID: ${TEAMS_TEAM_ID:-}
       TEAMS_CHANNEL_ID: ${TEAMS_CHANNEL_ID:-}

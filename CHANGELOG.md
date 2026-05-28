@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- **[DOCKER] Zero-setup team credentials** — Shared ServiceNow and Jira credentials are now committed in `team.env` and loaded via `env_file` in `docker-compose.yml`. Team members can run `docker compose up` with no environment variable setup. The workflow-runner now starts unconditionally instead of requiring `SERVICE_NOW_INSTANCE_URL`/`JIRA_BASE_URL` to be set in the host shell. AI provider API keys are intentionally excluded — each user must configure their own key through the admin UI (Settings → AI Runtime).
+
 ### Fixed
 - **[PO-UAT] Form validation working end-to-end** — Stop Event Queue review form now properly validates required fields (responder email and comments) before API submission. Validation error messages display when user attempts to submit empty form. All 17 E2E tests validate the complete user workflow from opening the review panel through decision submission. Fixed Playwright test strategy to use `form.dispatchEvent` for proper form submission testing in React components.
 - **[RUNNER] Admin API and runner now share the same default SQLite database** — `AdminConsoleStore` now resolves a shared default DB path (`workflow-poc/admin.sqlite3`) and `admin_console_api` uses the same resolver. This removes split-brain behavior where the UI/API and `continuous_live_runner.py` could read different stores, which caused missing stop events and notification routes in live runs.
