@@ -8,6 +8,8 @@ import os
 import tempfile
 
 from admin_console_models import (
+    AdminConsoleConfig,
+    WorkflowBlueprintConfig,
     WorkflowNotificationRouteDefinition,
     WorkflowResponseAction,
     WorkflowStopEvent,
@@ -105,3 +107,33 @@ def test_resolve_default_database_path_uses_legacy_path_when_shared_missing(monk
     resolved_database_path = resolve_default_database_path()
 
     assert resolved_database_path == LEGACY_DEFAULT_DATABASE_PATH
+
+
+def test_full_config_round_trip_persists_workflow_blueprint():
+    """GIVEN full config with workflow blueprint WHEN saved and loaded THEN blueprint values are preserved."""
+    with tempfile.TemporaryDirectory() as temporary_directory:
+        store = AdminConsoleStore(database_path=f"{temporary_directory}/admin.sqlite3")
+        workflow_blueprint = WorkflowBlueprintConfig(
+            pipeline_steps=[
+                "intake",
+                "validation",
+                "jira_create",
+                "servicenow_writeback",
+                "gap_analysis",
+                "hitl_pause",
+            ],
+            is_not_ready_path_enabled=True,
+            ready_path_steps=["jira_create", "servicenow_writeback"],
+            not_ready_path_steps=["gap_analysis", "hitl_pause", "jira_create", "servicenow_writeback"],
+        )
+        config = AdminConsoleConfig(
+            config_id="default",
+            config_name="Default Workflow Configuration",
+            workflow_blueprint=workflow_blueprint,
+        )
+
+        store.upsert_full_config(config)
+        restored_config = store.get_active_config()
+
+        assert restored_config is not None
+        assert restored_config.workflow_blueprint == workflow_blueprint

@@ -24,6 +24,7 @@ from admin_console_models import (
     RunnerConfig,
     ServiceNowConnectionConfig,
     ValidationKeywordConfig,
+    WorkflowBlueprintConfig,
     WorkflowDefinition,
     WorkflowNotificationRouteDefinition,
     WorkflowResponseAction,
@@ -135,6 +136,7 @@ class AdminConsoleStore:
                     runner_json TEXT NOT NULL,
                     validation_json TEXT NOT NULL,
                     runtime_json TEXT,
+                    workflow_blueprint_json TEXT,
                     channels_json TEXT NOT NULL,
                     created_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL
@@ -147,6 +149,8 @@ class AdminConsoleStore:
             }
             if "runtime_json" not in configured_columns:
                 database_connection.execute("ALTER TABLE full_config ADD COLUMN runtime_json TEXT")
+            if "workflow_blueprint_json" not in configured_columns:
+                database_connection.execute("ALTER TABLE full_config ADD COLUMN workflow_blueprint_json TEXT")
             database_connection.commit()
 
     def seed_default_configuration(self) -> WorkflowDefinition:
@@ -514,6 +518,7 @@ class AdminConsoleStore:
         runner_json = json.dumps(asdict(config.runner))
         validation_json = json.dumps(asdict(config.validation))
         runtime_json = json.dumps(asdict(config.runtime))
+        workflow_blueprint_json = json.dumps(asdict(config.workflow_blueprint))
         channels_json = json.dumps([asdict(channel) for channel in config.notification_channels])
         with closing(sqlite3.connect(self.database_path)) as database_connection:
             database_connection.execute(
@@ -521,10 +526,10 @@ class AdminConsoleStore:
                 INSERT INTO full_config (
                     config_id, config_name, is_active,
                     servicenow_json, jira_json, runner_json,
-                    validation_json, runtime_json, channels_json,
+                    validation_json, runtime_json, workflow_blueprint_json, channels_json,
                     created_at, updated_at
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(config_id) DO UPDATE SET
                     config_name = excluded.config_name,
                     is_active = excluded.is_active,
@@ -533,6 +538,7 @@ class AdminConsoleStore:
                     runner_json = excluded.runner_json,
                     validation_json = excluded.validation_json,
                     runtime_json = excluded.runtime_json,
+                    workflow_blueprint_json = excluded.workflow_blueprint_json,
                     channels_json = excluded.channels_json,
                     updated_at = excluded.updated_at
                 """,
@@ -545,6 +551,7 @@ class AdminConsoleStore:
                     runner_json,
                     validation_json,
                     runtime_json,
+                    workflow_blueprint_json,
                     channels_json,
                     now_iso,
                     now_iso,
@@ -559,7 +566,7 @@ class AdminConsoleStore:
                 """
                 SELECT config_id, config_name, is_active,
                        servicenow_json, jira_json, runner_json,
-                       validation_json, runtime_json, channels_json
+                       validation_json, runtime_json, workflow_blueprint_json, channels_json
                 FROM full_config
                 WHERE is_active = 1
                 ORDER BY updated_at DESC
@@ -577,7 +584,7 @@ class AdminConsoleStore:
                 """
                 SELECT config_id, config_name, is_active,
                        servicenow_json, jira_json, runner_json,
-                       validation_json, runtime_json, channels_json
+                       validation_json, runtime_json, workflow_blueprint_json, channels_json
                 FROM full_config
                 ORDER BY updated_at DESC
                 """
@@ -595,6 +602,7 @@ class AdminConsoleStore:
             runner_json,
             validation_json,
             runtime_json,
+            workflow_blueprint_json,
             channels_json,
         ) = row
         servicenow = (
@@ -604,6 +612,11 @@ class AdminConsoleStore:
         runner = RunnerConfig.from_dict(json.loads(runner_json))
         validation = ValidationKeywordConfig.from_dict(json.loads(validation_json))
         runtime = RuntimeExperienceConfig.from_dict(json.loads(runtime_json)) if runtime_json else RuntimeExperienceConfig()
+        workflow_blueprint = (
+            WorkflowBlueprintConfig.from_dict(json.loads(workflow_blueprint_json))
+            if workflow_blueprint_json
+            else WorkflowBlueprintConfig.default()
+        )
         channels = [
             NotificationChannelConfig.from_dict(channel_payload)
             for channel_payload in json.loads(channels_json)
@@ -617,5 +630,6 @@ class AdminConsoleStore:
             runner=runner,
             validation=validation,
             runtime=runtime,
+            workflow_blueprint=workflow_blueprint,
             notification_channels=channels,
         )

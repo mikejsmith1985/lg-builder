@@ -15,11 +15,12 @@ import os
 import sqlite3
 from typing import Any, Callable, Protocol
 
+from admin_console_models import AdminConsoleConfig
 from admin_console_notifications import ConsoleNotifier, MultiChannelNotifier, NotifierFactory
 from admin_console_store import AdminConsoleStore
 from agent_service import AgentServiceConfig, AgentType
 from agent_services import GapAgentService, IntakeAgentService, JiraAgentService, ValidatorAgentService
-from discord_reply_bridge import build_discord_reply_bridge_from_environment
+from discord_reply_bridge import build_discord_reply_bridge_from_environment, build_teams_reply_bridge_from_environment
 from hitl_coordinator import HITLCoordinator
 from integration_adapters import create_service_now_record_client
 from langgraph_orchestrator import LangGraphWorkflowOrchestrator, SQLiteStateCheckpointer, WorkflowExecutionResult
@@ -32,6 +33,7 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_POLL_INTERVAL_SECONDS = 15.0
 DEFAULT_POLL_TICKET_LIMIT = 10
+DEFAULT_POLL_QUERY_FILTER = "active=true^ORDERBYDESCsys_created_on"
 DEFAULT_CHECKPOINT_DIRECTORY = ".hitl_checkpoints"
 HITL_CHECKPOINTS_DIRECTORY_ENV_NAME = "HITL_CHECKPOINTS_DIR"
 WORKFLOW_STATE_DATABASE_FILE_NAME = "workflow_state.sqlite3"
@@ -39,6 +41,32 @@ PROCESSED_TICKETS_TABLE_NAME = "processed_tickets"
 ACTIVE_WORKFLOW_RUNS_TABLE_NAME = "active_workflow_runs"
 DEFAULT_HUMAN_DECISION_WAIT_SECONDS = 0.0
 MAX_AUTO_RESUME_ATTEMPTS = 0
+SUPPORTED_AI_PROVIDER_API_KEY_NAMES = {
+    "anthropic": "ANTHROPIC_API_KEY",
+    "openai": "OPENAI_API_KEY",
+    "gemini": "GEMINI_API_KEY",
+}
+
+
+def _build_external_resolution_refresh_callback(
+    resolution_refresh_handlers: list[Callable[[str, str], bool]],
+) -> Callable[[str, str], bool] | None:
+    """Create one callback that runs all configured inbound-message refresh handlers."""
+    if not resolution_refresh_handlers:
+        return None
+
+    def refresh_all_resolutions(checkpoint_directory: str, checkpoint_id: str) -> bool:
+        did_any_handler_resolve = False
+        for resolution_refresh_handler in resolution_refresh_handlers:
+            try:
+                did_any_handler_resolve = (
+                    resolution_refresh_handler(checkpoint_directory, checkpoint_id) or did_any_handler_resolve
+                )
+            except Exception as refresh_error:
+                logger.warning("Inbound response refresh failed for checkpoint %s: %s", checkpoint_id, refresh_error)
+        return did_any_handler_resolve
+
+    return refresh_all_resolutions
 
 
 @dataclass(frozen=True)
@@ -211,7 +239,112 @@ class SQLiteActiveWorkflowRunRegistry:
             database_connection.commit()
 
 
-def _load_runner_config_from_store() -> tuple[float, float, int, bool]:
+def _apply_runtime_ai_environment_settings(active_config: AdminConsoleConfig | None) -> tuple[str | None, str | None]:
+    """Apply active runtime AI settings so provider/model selection follows admin UI config."""
+    if active_config is None:
+        return None, None
+
+    ai_runtime_config = active_config.runtime.ai_runtime
+    configured_provider = ai_runtime_config.ai_provider.strip().lower()
+    if configured_provider not in SUPPORTED_AI_PROVIDER_API_KEY_NAMES:
+        return None, None
+
+    configured_model_name = ai_runtime_config.model_name.strip()
+    if configured_model_name:
+        os.environ["MODEL_NAME"] = configured_model_name
+
+    configured_credential_reference = ai_runtime_config.credential_reference.strip()
+    configured_credential_environment_name = (
+        configured_credential_reference.split(":")[-1].strip() if configured_credential_reference else None
+    )
+
+    selected_provider_api_key_name = SUPPORTED_AI_PROVIDER_API_KEY_NAMES[configured_provider]
+    if configured_credential_environment_name:
+        configured_credential_value = os.getenv(configured_credential_environment_name)
+        if configured_credential_value:
+            os.environ[selected_provider_api_key_name] = configured_credential_value
+
+    for provider_name, provider_api_key_name in SUPPORTED_AI_PROVIDER_API_KEY_NAMES.items():
+        if provider_name == configured_provider:
+            continue
+        os.environ.pop(provider_api_key_name, None)
+
+    return configured_provider, configured_credential_environment_name
+
+
+def _apply_runtime_live_integration_environment_settings(active_config: AdminConsoleConfig | None) -> dict[str, bool]:
+    """Apply ServiceNow/Jira runtime environment values from admin config when env vars are missing.
+
+    This keeps explicit environment variables as the highest-priority source while allowing
+    the runner to start from UI-saved integration settings in local/dev workflows.
+    """
+    environment_update_summary = {
+        "was_jira_base_url_set_from_store": False,
+        "was_jira_username_set_from_store": False,
+        "was_jira_api_token_set_from_store": False,
+        "was_jira_project_key_set_from_store": False,
+        "was_service_now_url_set_from_store": False,
+        "was_service_now_username_set_from_store": False,
+        "was_service_now_password_set_from_store": False,
+        "was_service_now_dev_admin_url_set_from_store": False,
+        "was_service_now_dev_admin_username_set_from_store": False,
+        "was_service_now_dev_admin_password_set_from_store": False,
+    }
+    if active_config is None:
+        return environment_update_summary
+
+    if active_config.jira is not None:
+        jira_config = active_config.jira
+        configured_jira_base_url = jira_config.base_url.strip()
+        if configured_jira_base_url and not os.getenv("JIRA_BASE_URL"):
+            os.environ["JIRA_BASE_URL"] = configured_jira_base_url
+            environment_update_summary["was_jira_base_url_set_from_store"] = True
+
+        configured_jira_username = jira_config.username.strip()
+        if configured_jira_username and not os.getenv("JIRA_USERNAME"):
+            os.environ["JIRA_USERNAME"] = configured_jira_username
+            environment_update_summary["was_jira_username_set_from_store"] = True
+
+        configured_jira_api_token = jira_config.api_token.strip()
+        if configured_jira_api_token and not os.getenv("JIRA_API_TOKEN"):
+            os.environ["JIRA_API_TOKEN"] = configured_jira_api_token
+            environment_update_summary["was_jira_api_token_set_from_store"] = True
+
+        configured_jira_project_key = jira_config.project_key.strip()
+        if configured_jira_project_key and not os.getenv("JIRA_PROJECT_KEY"):
+            os.environ["JIRA_PROJECT_KEY"] = configured_jira_project_key
+            environment_update_summary["was_jira_project_key_set_from_store"] = True
+
+    if active_config.servicenow is not None:
+        service_now_config = active_config.servicenow
+        configured_service_now_url = service_now_config.instance_url.strip()
+        if configured_service_now_url and not os.getenv("SERVICE_NOW_INSTANCE_URL"):
+            os.environ["SERVICE_NOW_INSTANCE_URL"] = configured_service_now_url
+            environment_update_summary["was_service_now_url_set_from_store"] = True
+        if configured_service_now_url and not os.getenv("SNOW_DEV_ADMIN_URL"):
+            os.environ["SNOW_DEV_ADMIN_URL"] = configured_service_now_url
+            environment_update_summary["was_service_now_dev_admin_url_set_from_store"] = True
+
+        configured_service_now_username = service_now_config.username.strip()
+        if configured_service_now_username and not os.getenv("SERVICE_NOW_USERNAME"):
+            os.environ["SERVICE_NOW_USERNAME"] = configured_service_now_username
+            environment_update_summary["was_service_now_username_set_from_store"] = True
+        if configured_service_now_username and not os.getenv("SNOW_DEV_ADMIN_USERNAME"):
+            os.environ["SNOW_DEV_ADMIN_USERNAME"] = configured_service_now_username
+            environment_update_summary["was_service_now_dev_admin_username_set_from_store"] = True
+
+        configured_service_now_password = service_now_config.password.strip()
+        if configured_service_now_password and not os.getenv("SERVICE_NOW_PASSWORD"):
+            os.environ["SERVICE_NOW_PASSWORD"] = configured_service_now_password
+            environment_update_summary["was_service_now_password_set_from_store"] = True
+        if configured_service_now_password and not os.getenv("SNOW_DEV_ADMIN_PASSWORD"):
+            os.environ["SNOW_DEV_ADMIN_PASSWORD"] = configured_service_now_password
+            environment_update_summary["was_service_now_dev_admin_password_set_from_store"] = True
+
+    return environment_update_summary
+
+
+def _load_runner_config_from_store() -> tuple[float, float, int, bool, str | None, str | None]:
     """Load runtime parameters from the admin console store.
 
     Returns a tuple of (poll_interval_seconds, human_wait_timeout_seconds,
@@ -222,12 +355,16 @@ def _load_runner_config_from_store() -> tuple[float, float, int, bool]:
     try:
         active_config = AdminConsoleStore().get_active_config()
         if active_config and active_config.runner:
+            _apply_runtime_live_integration_environment_settings(active_config)
             runner = active_config.runner
+            applied_ai_provider, applied_credential_reference = _apply_runtime_ai_environment_settings(active_config)
             return (
                 runner.poll_interval_seconds,
                 runner.human_wait_timeout_seconds,
                 runner.max_auto_resume_attempts,
                 bool(active_config.runtime.conversation_policy.is_auto_reject_enabled),
+                applied_ai_provider,
+                applied_credential_reference,
             )
     except Exception as load_error:
         logger.warning(
@@ -239,6 +376,8 @@ def _load_runner_config_from_store() -> tuple[float, float, int, bool]:
         DEFAULT_HUMAN_DECISION_WAIT_SECONDS,
         MAX_AUTO_RESUME_ATTEMPTS,
         True,
+        None,
+        None,
     )
 
 
@@ -260,15 +399,39 @@ def _build_hitl_notification_adapter(checkpoint_directory: str):
     del checkpoint_directory  # reserved for future per-directory store isolation
     try:
         admin_store = AdminConsoleStore()
-        active_routes = [route for route in admin_store.list_notification_routes() if route.is_enabled]
-        if not active_routes:
-            logger.info("No active notification routes found in admin store; using console output for HITL checkpoints.")
+        active_config = admin_store.get_active_config()
+        enabled_configured_channels = (
+            [
+                channel
+                for channel in active_config.notification_channels
+                if channel.is_enabled and channel.notify_on_stop
+            ]
+            if active_config is not None
+            else []
+        )
+        if enabled_configured_channels:
+            channel_notifiers = [
+                NotifierFactory.create_notifier(channel.platform, channel.webhook_url)
+                for channel in enabled_configured_channels
+            ]
+            logger.info(
+                "Loaded %d HITL notification channel(s) from full config store.",
+                len(channel_notifiers),
+            )
+            return MultiChannelNotifier(channel_notifiers)
+
+        # Backward-compatible fallback: older builds stored channel definitions as legacy routes.
+        legacy_active_routes = [route for route in admin_store.list_notification_routes() if route.is_enabled]
+        if not legacy_active_routes:
+            logger.info(
+                "No active notification channels found in full config or legacy routes; using console output for HITL checkpoints."
+            )
             return ConsoleNotifier()
         channel_notifiers = [
             NotifierFactory.create_notifier(route.channel_type, route.destination)
-            for route in active_routes
+            for route in legacy_active_routes
         ]
-        logger.info("Loaded %d HITL notification channel(s) from admin store.", len(channel_notifiers))
+        logger.info("Loaded %d HITL notification channel(s) from legacy routes.", len(channel_notifiers))
         return MultiChannelNotifier(channel_notifiers)
     except Exception as store_load_error:
         logger.warning(
@@ -450,6 +613,9 @@ async def _resolve_interrupted_execution(
     auto_resume_attempt_count = 0
 
     while selected_execution.is_interrupted:
+        is_non_blocking_human_review_check = (
+            not auto_resume_not_ready and human_decision_wait_seconds <= 0
+        )
         if auto_resume_not_ready:
             if auto_resume_attempt_count >= max_auto_resume_attempts:
                 print(
@@ -487,14 +653,29 @@ async def _resolve_interrupted_execution(
                 route_name=selected_execution.route_name,
             )
 
+        effective_wait_timeout_seconds = 0.01 if is_non_blocking_human_review_check else human_decision_wait_seconds
+        effective_poll_interval_seconds = (
+            0.01
+            if is_non_blocking_human_review_check
+            else max(0.1, min(DEFAULT_POLL_INTERVAL_SECONDS, human_decision_wait_seconds))
+        )
         resolved_checkpoint_payload = await wait_for_checkpoint_resolution(
             checkpoint_directory=checkpoint_directory,
             checkpoint_id=selected_execution.checkpoint_id,
-            wait_timeout_seconds=human_decision_wait_seconds,
-            poll_interval_seconds=min(DEFAULT_POLL_INTERVAL_SECONDS, human_decision_wait_seconds),
+            wait_timeout_seconds=effective_wait_timeout_seconds,
+            poll_interval_seconds=effective_poll_interval_seconds,
             external_resolution_refresh=external_resolution_refresh,
         )
         if resolved_checkpoint_payload is None:
+            if is_non_blocking_human_review_check:
+                print(
+                    _create_pending_review_line(
+                        ticket_identifier=ticket_identifier,
+                        checkpoint_id=selected_execution.checkpoint_id,
+                        pending_reason="awaiting_human_review",
+                    )
+                )
+                return selected_execution, was_auto_resumed, False
             if is_auto_reject_enabled:
                 auto_reject_timestamp = datetime.now(timezone.utc).isoformat()
                 resolved_checkpoint_payload = {
@@ -606,6 +787,7 @@ async def run_single_poll_iteration(
     active_workflow_run_registry: ActiveWorkflowRunRegistry | None = None,
     checkpoint_directory: str | None = None,
     poll_ticket_limit: int = DEFAULT_POLL_TICKET_LIMIT,
+    poll_query_filter: str = DEFAULT_POLL_QUERY_FILTER,
     human_decision_wait_seconds: float = DEFAULT_HUMAN_DECISION_WAIT_SECONDS,
     max_auto_resume_attempts: int = MAX_AUTO_RESUME_ATTEMPTS,
     is_auto_reject_enabled: bool = True,
@@ -613,9 +795,15 @@ async def run_single_poll_iteration(
 ) -> list[ContinuousRunnerTicketOutcome]:
     """Run one polling iteration so tests and runtime loops share the same behavior."""
     iteration_outcomes: list[ContinuousRunnerTicketOutcome] = []
+    active_ticket_identifiers: set[str] = set()
 
     if active_workflow_run_registry is not None:
         active_run_records = active_workflow_run_registry.list_active_runs()
+        active_ticket_identifiers = {
+            active_run_record.ticket_identifier
+            for active_run_record in active_run_records
+            if active_run_record.ticket_identifier
+        }
         if active_run_records:
             active_run_record = active_run_records[0]
             # Resume the last interrupted run before polling for fresh tickets so the
@@ -661,14 +849,17 @@ async def run_single_poll_iteration(
                         processed_ticket_registry=processed_ticket_registry,
                         iteration_outcomes=iteration_outcomes,
                     )
-                    if not should_mark_ticket_processed:
-                        return iteration_outcomes
 
-    recent_ticket_payloads = service_now_api_client.fetch_recent_tickets(limit=poll_ticket_limit, query="active=true")
+    recent_ticket_payloads = service_now_api_client.fetch_recent_tickets(
+        limit=poll_ticket_limit,
+        query=poll_query_filter,
+    )
 
     for raw_ticket_payload in recent_ticket_payloads:
         ticket_identifier = _extract_ticket_identifier(raw_ticket_payload)
         if not ticket_identifier or ticket_identifier in processed_ticket_identifiers:
+            continue
+        if ticket_identifier in active_ticket_identifiers:
             continue
         if processed_ticket_registry and processed_ticket_registry.was_ticket_processed(ticket_identifier):
             processed_ticket_identifiers.add(ticket_identifier)
@@ -754,6 +945,18 @@ async def run_continuous_live_runner(
     the admin console store so they can be changed via the UI without restarting.
     CLI arguments override the store values when explicitly provided.
     """
+    # Load runtime parameters from the admin store first so saved integration settings
+    # can hydrate missing env vars before live integration readiness is evaluated.
+    (
+        store_poll_interval,
+        store_human_timeout,
+        store_max_retries,
+        store_is_auto_reject_enabled,
+        store_ai_provider,
+        store_credential_reference,
+    ) = (
+        _load_runner_config_from_store()
+    )
     runtime_summary = ensure_live_integration_environment()
     if not runtime_summary["can_use_live_integrations"]:
         mcp_mode_warning = runtime_summary.get("mcp_mode_warning")
@@ -762,18 +965,42 @@ async def run_continuous_live_runner(
         missing_runtime_items = ", ".join(runtime_summary["missing_required_runtime_items"])
         raise ValueError(f"Continuous runner requires live integrations. Missing: {missing_runtime_items}.")
 
-    # Load runtime parameters from the admin store; CLI arg for poll interval wins if provided.
-    store_poll_interval, store_human_timeout, store_max_retries, store_is_auto_reject_enabled = (
-        _load_runner_config_from_store()
-    )
+    # CLI arg for poll interval wins if explicitly provided.
     effective_poll_interval = poll_interval_seconds if poll_interval_seconds != DEFAULT_POLL_INTERVAL_SECONDS else store_poll_interval
     effective_human_timeout = store_human_timeout
     effective_max_retries = store_max_retries
+    effective_poll_ticket_limit = DEFAULT_POLL_TICKET_LIMIT
+    effective_poll_query_filter = DEFAULT_POLL_QUERY_FILTER
+    active_admin_console_config: AdminConsoleConfig | None = None
+    try:
+        active_admin_console_config = AdminConsoleStore().get_active_config()
+        if active_admin_console_config is not None and active_admin_console_config.servicenow is not None:
+            configured_ticket_limit = active_admin_console_config.servicenow.poll_ticket_limit
+            configured_query_filter = active_admin_console_config.servicenow.poll_query_filter.strip()
+            effective_poll_ticket_limit = configured_ticket_limit if configured_ticket_limit > 0 else DEFAULT_POLL_TICKET_LIMIT
+            if configured_query_filter:
+                effective_poll_query_filter = configured_query_filter
+    except Exception as load_error:
+        logger.warning(
+            "Could not load ServiceNow polling query settings from admin store; using defaults: %s",
+            load_error,
+        )
 
     processed_ticket_identifiers: set[str] = set()
     resolved_checkpoint_directory = resolve_checkpoint_directory(checkpoint_directory)
     os.makedirs(resolved_checkpoint_directory, exist_ok=True)
     discord_reply_bridge = build_discord_reply_bridge_from_environment()
+    teams_reply_bridge = build_teams_reply_bridge_from_environment()
+    external_resolution_refresh = _build_external_resolution_refresh_callback(
+        [
+            refresh_handler
+            for refresh_handler in (
+                discord_reply_bridge.refresh_checkpoint_resolution if discord_reply_bridge is not None else None,
+                teams_reply_bridge.refresh_checkpoint_resolution if teams_reply_bridge is not None else None,
+            )
+            if refresh_handler is not None
+        ]
+    )
     workflow_state_database_path = os.path.join(resolved_checkpoint_directory, WORKFLOW_STATE_DATABASE_FILE_NAME)
     processed_ticket_registry = SQLiteProcessedTicketRegistry(database_path=workflow_state_database_path)
     active_workflow_run_registry = SQLiteActiveWorkflowRunRegistry(database_path=workflow_state_database_path)
@@ -788,6 +1015,11 @@ async def run_continuous_live_runner(
             notification_adapter=_build_hitl_notification_adapter(resolved_checkpoint_directory),
         ),
         servicenow_outbound=ServiceNowOutboundIntegration(),
+        workflow_blueprint=(
+            active_admin_console_config.workflow_blueprint
+            if active_admin_console_config is not None
+            else None
+        ),
     )
     service_now_api_client = create_service_now_record_client()
 
@@ -796,6 +1028,8 @@ async def run_continuous_live_runner(
         f"human_wait_timeout_seconds={effective_human_timeout}, "
         f"max_auto_resume_attempts={effective_max_retries}, "
         f"is_auto_reject_enabled={store_is_auto_reject_enabled}, "
+        f"ai_provider={store_ai_provider or 'default_env'}, "
+        f"credential_reference={store_credential_reference or 'none'}, "
         f"auto_resume_not_ready={auto_resume_not_ready}, checkpoint_directory={resolved_checkpoint_directory}). "
         "Press Ctrl+C to stop."
     )
@@ -810,12 +1044,12 @@ async def run_continuous_live_runner(
                     processed_ticket_registry=processed_ticket_registry,
                     active_workflow_run_registry=active_workflow_run_registry,
                     checkpoint_directory=resolved_checkpoint_directory,
+                    poll_ticket_limit=effective_poll_ticket_limit,
+                    poll_query_filter=effective_poll_query_filter,
                     human_decision_wait_seconds=effective_human_timeout,
                     max_auto_resume_attempts=effective_max_retries,
                     is_auto_reject_enabled=store_is_auto_reject_enabled,
-                    external_resolution_refresh=(
-                        discord_reply_bridge.refresh_checkpoint_resolution if discord_reply_bridge is not None else None
-                    ),
+                    external_resolution_refresh=external_resolution_refresh,
                 )
             except KeyboardInterrupt:
                 raise

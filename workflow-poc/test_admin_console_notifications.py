@@ -174,10 +174,13 @@ def test_discord_checkpoint_message_includes_gap_questions_and_reply_template():
 
     message_text = admin_console_notifications._build_discord_checkpoint_message(checkpoint)
 
+    assert "Hi team" in message_text
+    assert "Question 1 of 2" in message_text
     assert "What is the target launch date?" in message_text
     assert "Which acceptance criteria must the PO confirm?" in message_text
     assert "checkpoint:" in message_text.lower()
-    assert "Reply format" in message_text
+    assert "Conversational" in message_text
+    assert "Batch" in message_text
 
 
 def test_build_stop_response_preserves_requested_action():
@@ -579,3 +582,23 @@ def test_discord_notifier_posts_checkpoint_message(monkeypatch):
     assert posted_payloads, "Expected at least one POST to the Discord webhook"
     assert "cp_discord_hitl" in posted_payloads[0]["content"]
     assert "jira_creation_task" in posted_payloads[0]["content"]
+
+
+def test_multi_channel_notifier_suppresses_duplicate_checkpoint_notifications_within_cooldown():
+    """GIVEN a repeated checkpoint WHEN cooldown has not expired THEN duplicate notification is skipped."""
+    notified_checkpoint_ids: list[str] = []
+
+    class _RecorderNotifier:
+        def notify_checkpoint_created(self, checkpoint):
+            notified_checkpoint_ids.append(checkpoint.checkpoint_id)
+
+    multi_notifier = MultiChannelNotifier(
+        notifiers=[_RecorderNotifier()],
+        duplicate_checkpoint_cooldown_seconds=120,
+    )
+    checkpoint = _FakeCheckpoint(checkpoint_id="cp_duplicate_guard")
+
+    multi_notifier.notify_checkpoint_created(checkpoint)
+    multi_notifier.notify_checkpoint_created(checkpoint)
+
+    assert notified_checkpoint_ids == ["cp_duplicate_guard"]

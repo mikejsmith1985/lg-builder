@@ -248,6 +248,11 @@ class McpJiraAdapter:
             project_key=selected_project_key,
             issue_type_name=self.default_issue_type_name,
         )
+        custom_fields = {
+            field_name: field_value
+            for field_name, field_value in mapped_issue_fields.items()
+            if field_name.startswith("customfield_")
+        }
         mcp_response = self.tool_invoker.call_tool(
             server_name="jira",
             tool_name="jira_create_issue",
@@ -258,6 +263,7 @@ class McpJiraAdapter:
                 "description": mapped_issue_fields["description"],
                 "priority_name": mapped_issue_fields.get("priority", {}).get("name"),
                 "labels": mapped_issue_fields.get("labels"),
+                "custom_fields": custom_fields or None,
             },
         )
         mcp_response = unwrap_mcp_result_payload(mcp_response)

@@ -34,6 +34,8 @@ DEFAULT_JIRA_PROJECT_KEY = "SDLC"
 DEFAULT_JIRA_ISSUE_TYPE_NAME = "Story"
 MAX_JIRA_SUMMARY_LENGTH = 255
 DEFAULT_JIRA_PRIORITY_NAME = "Medium"
+DEFAULT_JIRA_ACCEPTANCE_CRITERIA_FIELD_KEY = "customfield_10137"
+JIRA_ACCEPTANCE_CRITERIA_FIELD_KEY_ENV_NAME = "JIRA_ACCEPTANCE_CRITERIA_FIELD_KEY"
 SUPPORTED_JIRA_PRIORITY_NAMES = {
     "highest": "Highest",
     "high": "High",
@@ -152,6 +154,11 @@ class JiraFieldMapper:
         ).strip()
         normalized_category = str(normalized_ticket.get("category") or "workflow").strip().lower().replace(" ", "-")
         normalized_priority = _normalize_jira_priority_name(normalized_ticket.get("priority"))
+        acceptance_criteria_field_key = (
+            os.getenv(JIRA_ACCEPTANCE_CRITERIA_FIELD_KEY_ENV_NAME, DEFAULT_JIRA_ACCEPTANCE_CRITERIA_FIELD_KEY)
+            .strip()
+        )
+        acceptance_criteria_text = self._build_acceptance_criteria_field_text(jira_content)
 
         mapped_fields = {
             "project": {"key": project_key},
@@ -161,7 +168,25 @@ class JiraFieldMapper:
             "labels": ["dbai-poc", normalized_category],
             "priority": {"name": normalized_priority},
         }
+        if acceptance_criteria_field_key and acceptance_criteria_text:
+            mapped_fields[acceptance_criteria_field_key] = acceptance_criteria_text
         return mapped_fields
+
+    def _build_acceptance_criteria_field_text(self, jira_content: dict[str, Any]) -> str:
+        """Build a plain-text acceptance-criteria value suitable for Jira custom fields."""
+        acceptance_criteria_value = jira_content.get("acceptance_criteria")
+        if isinstance(acceptance_criteria_value, list):
+            acceptance_criteria_items = [str(criteria_item).strip() for criteria_item in acceptance_criteria_value]
+            non_empty_acceptance_criteria_items = [
+                criteria_item for criteria_item in acceptance_criteria_items if criteria_item
+            ]
+            return "\n".join(
+                f"{criteria_index}. {criteria_text}"
+                for criteria_index, criteria_text in enumerate(non_empty_acceptance_criteria_items, start=1)
+            )
+        if isinstance(acceptance_criteria_value, str):
+            return acceptance_criteria_value.strip()
+        return ""
 
 
 class JiraIssueCreator:

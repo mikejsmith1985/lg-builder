@@ -1,4 +1,4 @@
-import { test, expect, Page } from '@playwright/test';
+import { test, expect, Page, Route } from '@playwright/test';
 
 /**
  * PO-UAT E2E Tests: Stop Event Workflow
@@ -14,7 +14,6 @@ async function waitForLoadingComplete(page: Page, timeout = 8000) {
   } catch {
     // Network might not be fully idle on slow servers, but content should be loaded
   }
-  await page.waitForTimeout(500); // Extra buffer for React renders
 }
 
 async function navigateToStopEventQueue(page: Page) {
@@ -22,28 +21,165 @@ async function navigateToStopEventQueue(page: Page) {
   await waitForLoadingComplete(page);
 }
 
+function getReviewPanelHeading(page: Page) {
+  return page.getByRole('heading', { name: 'Review Stop Event' });
+}
+
 /**
- * createTestStopEvent — creates a test pending stop event in the backend
- * This ensures tests have data to work with
+ * mockStopEventApis — provides deterministic stop-event API responses so tests
+ * do not depend on an external backend process.
  */
-async function createTestStopEvent() {
-  try {
-    const response = await fetch('http://localhost:8000/api/test/stop-events/seed', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-    });
-    if (!response.ok) {
-      console.warn(`Failed to create test event: ${response.status}`);
+async function mockStopEventApis(page: Page): Promise<void> {
+  const nowIsoTimestamp = new Date().toISOString();
+  const oneHourAgoIsoTimestamp = new Date(Date.now() - 3600000).toISOString();
+
+  const stopEvents = [
+    {
+      stop_event_id: 'stop-se-001',
+      workflow_name: 'Incident Triage Workflow',
+      stop_reason: 'Missing required field: business impact assessment',
+      stop_summary: 'Questions were sent to Product Owner for completion.',
+      checkpoint_id: 'checkpoint-se-001',
+      created_at: oneHourAgoIsoTimestamp,
+      requires_response: true,
+      status: 'pending',
+      resolved_action: null,
+      resolved_at: null,
+      payload: {
+        workflow_status: 'WAITING_PO_INPUT',
+        po_questions: ['What is the business impact?'],
+        po_responses: null,
+        po_response_timestamp: null,
+        approval_responder_name: null,
+        approval_status: null,
+        approval_source: null,
+        ticket_id: 'wf-001',
+        gap_analysis: {
+          has_gaps: true,
+          summary: 'Business impact and ownership still need clarification.',
+          questions: [
+            {
+              question_text: 'What is the business impact?',
+              related_criterion: 'Business Value',
+              priority: 1,
+            },
+          ],
+        },
+      },
+    },
+    {
+      stop_event_id: 'stop-se-002',
+      workflow_name: 'Incident Triage Workflow',
+      stop_reason: 'Validation review completed',
+      stop_summary: 'Previously rejected stop event available for reopening.',
+      checkpoint_id: 'checkpoint-se-002',
+      created_at: oneHourAgoIsoTimestamp,
+      requires_response: false,
+      status: 'rejected',
+      resolved_action: 'reject',
+      resolved_at: nowIsoTimestamp,
+      payload: {
+        workflow_status: 'REJECTED',
+        po_questions: [],
+        po_responses: 'Need more details before approving.',
+        po_response_timestamp: nowIsoTimestamp,
+        approval_responder_name: 'prior-reviewer',
+        approval_status: 'reject',
+        approval_source: 'admin_console',
+        ticket_id: 'wf-002',
+        gap_analysis: {
+          has_gaps: false,
+          summary: 'No additional questions.',
+          questions: [],
+        },
+      },
+    },
+  ];
+
+  await page.route('**/api/stops', async (route) => {
+    if (route.request().method() !== 'GET') {
+      await route.continue();
+      return;
     }
-  } catch (error) {
-    console.warn('Could not create test event:', error);
-  }
+
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify(stopEvents),
+    });
+  });
+
+  const resolveStopEvent = async (route: Route, requestedAction: 'approve' | 'reject' | 'modify' | 'reopen') => {
+    const requestedUrl = route.request().url();
+    const matchedStopEventId = requestedUrl.match(/\/api\/stops\/([^/?]+)\//);
+    const stopEventId = matchedStopEventId?.[1];
+    if (!stopEventId) {
+      await route.fulfill({ status: 400, contentType: 'application/json', body: JSON.stringify({ detail: 'Invalid stop event id' }) });
+      return;
+    }
+
+    const matchedStopEvent = stopEvents.find((event) => event.stop_event_id === stopEventId);
+
+    if (!matchedStopEvent) {
+      await route.fulfill({ status: 404, contentType: 'application/json', body: JSON.stringify({ detail: 'Not found' }) });
+      return;
+    }
+
+    const body = route.request().postDataJSON() as { responder_id?: string; notes?: string } | undefined;
+    const notes = body?.notes ?? '';
+    const responderId = body?.responder_id ?? 'test-user';
+
+    if (requestedAction === 'reopen') {
+      matchedStopEvent.status = 'pending';
+      matchedStopEvent.requires_response = true;
+      matchedStopEvent.resolved_action = null;
+      matchedStopEvent.resolved_at = null;
+      matchedStopEvent.payload.workflow_status = 'WAITING_PO_INPUT';
+      matchedStopEvent.payload.po_responses = notes || matchedStopEvent.payload.po_responses;
+      matchedStopEvent.payload.po_response_timestamp = new Date().toISOString();
+    } else {
+      const approvalStatus =
+        requestedAction === 'approve' ? 'approved' : requestedAction === 'modify' ? 'modified' : 'rejected';
+      matchedStopEvent.status = requestedAction === 'approve' ? 'resolved' : approvalStatus;
+      matchedStopEvent.requires_response = false;
+      matchedStopEvent.resolved_action = approvalStatus;
+      matchedStopEvent.resolved_at = new Date().toISOString();
+      matchedStopEvent.payload.workflow_status =
+        requestedAction === 'approve' ? 'READY' : requestedAction === 'modify' ? 'MODIFIED' : 'REJECTED';
+      matchedStopEvent.payload.po_responses = notes;
+      matchedStopEvent.payload.po_response_timestamp = new Date().toISOString();
+      matchedStopEvent.payload.approval_responder_name = responderId;
+      matchedStopEvent.payload.approval_status = approvalStatus;
+      matchedStopEvent.payload.approval_source = 'admin_console';
+    }
+
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify(matchedStopEvent),
+    });
+  };
+
+  await page.route('**/api/stops/*/approve', async (route) => {
+    await resolveStopEvent(route, 'approve');
+  });
+
+  await page.route('**/api/stops/*/reject', async (route) => {
+    await resolveStopEvent(route, 'reject');
+  });
+
+  await page.route('**/api/stops/*/modify', async (route) => {
+    await resolveStopEvent(route, 'modify');
+  });
+
+  await page.route('**/api/stops/*/reopen', async (route) => {
+    await resolveStopEvent(route, 'reopen');
+  });
 }
 
 test.describe('Stop Event Queue - PO Workflow (End-to-End)', () => {
   test.beforeEach(async ({ page }) => {
-    // Create test data before each test
-    await createTestStopEvent();
+    await mockStopEventApis(page);
     await navigateToStopEventQueue(page);
   });
 
@@ -71,12 +207,12 @@ test.describe('Stop Event Queue - PO Workflow (End-to-End)', () => {
     await waitForLoadingComplete(page);
 
     // VERIFY: Review panel opens
-    const reviewPanel = page.locator('div').filter({ hasText: /Review Stop Event|Pending Workflow Stop/ }).first();
-    await expect(reviewPanel).toBeVisible();
+    const reviewPanelHeading = getReviewPanelHeading(page);
+    await expect(reviewPanelHeading).toBeVisible();
 
     // VERIFY: Panel displays workflow information
-    const workflowDisplay = reviewPanel.locator(':scope', { has: page.locator('text=/Workflow|Reason/') });
-    await expect(workflowDisplay).toBeVisible();
+    await expect(page.getByText('Workflow:')).toBeVisible();
+    await expect(page.getByText('Reason:')).toBeVisible();
   });
 
   test('FORM VALIDATION: Cannot submit without responder ID', async ({ page }) => {
@@ -94,12 +230,9 @@ test.describe('Stop Event Queue - PO Workflow (End-to-End)', () => {
     const form = page.locator('form').first();
     await form.evaluate((f: HTMLFormElement) => f.dispatchEvent(new Event('submit', { bubbles: true })));
     
-    // Wait for validation error to appear
-    await page.waitForTimeout(500);
-    
     // VERIFY: Validation error message appears in the DOM
     const errorDiv = page.locator('div.text-red-600, div.bg-red-50').filter({ hasText: /Please enter|required/ });
-    await expect(errorDiv.first()).toBeVisible();
+    await expect(errorDiv.first()).toBeVisible({ timeout: 3000 });
   });
 
   test('DECISION: User can approve a stop event', async ({ page }) => {
@@ -109,11 +242,11 @@ test.describe('Stop Event Queue - PO Workflow (End-to-End)', () => {
     await waitForLoadingComplete(page);
 
     // ACTION: Fill responder ID
-    const responderInput = page.locator('input[placeholder*="email"], input[placeholder*="name"], input[id*="responder"]').first();
+    const responderInput = page.locator('input#responderEmail');
     await responderInput.fill('po-user@company.com');
 
     // ACTION: Fill comments
-    const commentsInput = page.locator('textarea[id*="comment"], textarea[placeholder*="comment"]').first();
+    const commentsInput = page.locator('textarea#comments');
     await commentsInput.fill('Looks good, approved.');
 
     // ACTION: Ensure Approve is selected (should be default)
@@ -123,14 +256,14 @@ test.describe('Stop Event Queue - PO Workflow (End-to-End)', () => {
     }
 
     // ACTION: Submit
-    const submitButton = page.locator('button').filter({ hasText: /Approve|Submit/ }).first();
+    const submitButton = page.locator('form button[type="submit"]');
     await submitButton.click();
 
     await waitForLoadingComplete(page);
 
     // VERIFY: Review panel closes
-    const reviewPanel = page.locator('div').filter({ hasText: /Review Stop Event|Pending Workflow Stop/ }).first();
-    await expect(reviewPanel).not.toBeVisible({ timeout: 3000 });
+    const reviewPanelHeading = getReviewPanelHeading(page);
+    await expect(reviewPanelHeading).not.toBeVisible({ timeout: 3000 });
 
     // VERIFY: User is back to queue view
     const queueHeading = page.locator('h1, h2').filter({ hasText: 'Stop Event Queue' });
@@ -149,14 +282,14 @@ test.describe('Stop Event Queue - PO Workflow (End-to-End)', () => {
     await rejectRadio.check();
 
     // VERIFY: Button text changes to reflect Reject
-    const submitButton = page.locator('button').filter({ hasText: /Reject|Submit/ }).first();
+    const submitButton = page.locator('form button[type="submit"]');
     await expect(submitButton).toContainText(/Reject|Submit/i);
 
     // ACTION: Fill form
-    const responderInput = page.locator('input[placeholder*="email"], input[placeholder*="name"], input[id*="responder"]').first();
+    const responderInput = page.locator('input#responderEmail');
     await responderInput.fill('po-reviewer@company.com');
 
-    const commentsInput = page.locator('textarea[id*="comment"], textarea[placeholder*="comment"]').first();
+    const commentsInput = page.locator('textarea#comments');
     await commentsInput.fill('Need more info on impact assessment before approval.');
 
     // ACTION: Submit
@@ -164,8 +297,8 @@ test.describe('Stop Event Queue - PO Workflow (End-to-End)', () => {
     await waitForLoadingComplete(page);
 
     // VERIFY: Panel closes
-    const reviewPanel = page.locator('div').filter({ hasText: /Review Stop Event|Pending Workflow Stop/ }).first();
-    await expect(reviewPanel).not.toBeVisible({ timeout: 3000 });
+    const reviewPanelHeading = getReviewPanelHeading(page);
+    await expect(reviewPanelHeading).not.toBeVisible({ timeout: 3000 });
   });
 
   test('DECISION: User can mark as Modified (needs changes)', async ({ page }) => {
@@ -180,14 +313,14 @@ test.describe('Stop Event Queue - PO Workflow (End-to-End)', () => {
     await modifyRadio.check();
 
     // VERIFY: Button text changes to "Mark as Modified"
-    const submitButton = page.locator('button').filter({ hasText: /Modified|Submit|Change/ }).first();
+    const submitButton = page.locator('form button[type="submit"]');
     await expect(submitButton).toBeVisible();
 
     // ACTION: Fill form
-    const responderInput = page.locator('input[placeholder*="email"], input[placeholder*="name"], input[id*="responder"]').first();
+    const responderInput = page.locator('input#responderEmail');
     await responderInput.fill('po-modifier@company.com');
 
-    const commentsInput = page.locator('textarea[id*="comment"], textarea[placeholder*="comment"]').first();
+    const commentsInput = page.locator('textarea#comments');
     await commentsInput.fill('Please revise scope to include X and Y before approval.');
 
     // ACTION: Submit
@@ -195,8 +328,8 @@ test.describe('Stop Event Queue - PO Workflow (End-to-End)', () => {
     await waitForLoadingComplete(page);
 
     // VERIFY: Panel closes
-    const reviewPanel = page.locator('div').filter({ hasText: /Review Stop Event|Pending Workflow Stop/ }).first();
-    await expect(reviewPanel).not.toBeVisible({ timeout: 3000 });
+    const reviewPanelHeading = getReviewPanelHeading(page);
+    await expect(reviewPanelHeading).not.toBeVisible({ timeout: 3000 });
   });
 
   test('UI: Review panel displays decision options clearly', async ({ page }) => {
@@ -266,8 +399,8 @@ test.describe('Stop Event Queue - PO Workflow (End-to-End)', () => {
     await waitForLoadingComplete(page);
 
     // VERIFY: Panel is open
-    const reviewPanel = page.locator('div').filter({ hasText: /Review Stop Event|Pending Workflow Stop/ }).first();
-    await expect(reviewPanel).toBeVisible();
+    const reviewPanelHeading = getReviewPanelHeading(page);
+    await expect(reviewPanelHeading).toBeVisible();
 
     // ACTION: Click Cancel button
     const cancelButton = page.locator('button').filter({ hasText: /Cancel|Close/ }).first();
@@ -275,7 +408,7 @@ test.describe('Stop Event Queue - PO Workflow (End-to-End)', () => {
     await waitForLoadingComplete(page);
 
     // VERIFY: Panel closes and user sees queue
-    await expect(reviewPanel).not.toBeVisible({ timeout: 3000 });
+    await expect(reviewPanelHeading).not.toBeVisible({ timeout: 3000 });
     const queueHeading = page.locator('h1, h2').filter({ hasText: 'Stop Event Queue' });
     await expect(queueHeading.first()).toBeVisible();
   });
@@ -287,15 +420,15 @@ test.describe('Stop Event Queue - PO Workflow (End-to-End)', () => {
     await waitForLoadingComplete(page);
 
     // VERIFY: Panel is open
-    const reviewPanel = page.locator('div').filter({ hasText: /Review Stop Event|Pending Workflow Stop/ }).first();
-    await expect(reviewPanel).toBeVisible();
+    const reviewPanelHeading = getReviewPanelHeading(page);
+    await expect(reviewPanelHeading).toBeVisible();
 
     // ACTION: Click outside panel (on backdrop)
     await page.click('body', { position: { x: 10, y: 10 } });
     await waitForLoadingComplete(page);
 
     // VERIFY: Panel closes
-    await expect(reviewPanel).not.toBeVisible({ timeout: 3000 });
+    await expect(reviewPanelHeading).not.toBeVisible({ timeout: 3000 });
   });
 
   test('RESOLVED EVENTS: User can see resolved events table if any exist', async ({ page }) => {
@@ -378,6 +511,10 @@ test.describe('Stop Event Queue - PO Workflow (End-to-End)', () => {
 });
 
 test.describe('Stop Event Queue - Responsive Design', () => {
+  test.beforeEach(async ({ page }) => {
+    await mockStopEventApis(page);
+  });
+
   test('MOBILE: Stop Event Queue loads on mobile viewport', async ({ page }) => {
     // Set mobile viewport
     await page.setViewportSize({ width: 390, height: 844 }); // iPhone 13 size
@@ -407,8 +544,8 @@ test.describe('Stop Event Queue - Responsive Design', () => {
     await waitForLoadingComplete(page);
 
     // VERIFY: Panel takes up most of screen
-    const reviewPanel = page.locator('div').filter({ hasText: /Review Stop Event|Pending Workflow Stop/ }).first();
-    await expect(reviewPanel).toBeVisible();
+    const reviewPanelHeading = getReviewPanelHeading(page);
+    await expect(reviewPanelHeading).toBeVisible();
 
     // VERIFY: Form inputs are visible and tappable
     const responderInput = page.locator('input[placeholder*="email"], input[placeholder*="name"], input[id*="responder"]').first();

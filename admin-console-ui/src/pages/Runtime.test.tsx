@@ -1,6 +1,7 @@
 // Tests for the Runtime page — verifies PO-friendly runtime controls and lifecycle timeline rendering.
 import { describe, it, expect, vi } from 'vitest';
 import { render, screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 import Runtime from './Runtime';
 
@@ -31,6 +32,7 @@ vi.mock('../api/client', () => ({
         escalationSlaMinutes: 240,
         isAutoRejectEnabled: true,
         isReopenAllowed: true,
+        multiResponsePolicy: 'first_response_wins',
         plainLanguageGuidance:
           'Ask one clear question at a time in plain language and wait for the Product Owner response.',
       },
@@ -92,6 +94,7 @@ vi.mock('../api/client', () => ({
       escalationSlaMinutes: 240,
       isAutoRejectEnabled: true,
       isReopenAllowed: true,
+      multiResponsePolicy: 'first_response_wins',
       plainLanguageGuidance:
         'Ask one clear question at a time in plain language and wait for the Product Owner response.',
     },
@@ -124,5 +127,26 @@ describe('Runtime page', () => {
       </MemoryRouter>,
     );
     expect(await screen.findByText('QUESTIONS_SENT')).toBeInTheDocument();
+  });
+
+  it('shows API Token field label and provider-specific model options', async () => {
+    const user = userEvent.setup();
+    render(
+      <MemoryRouter>
+        <Runtime />
+      </MemoryRouter>,
+    );
+
+    await screen.findByText('Runtime');
+    expect(screen.getByLabelText('API Token')).toBeInTheDocument();
+
+    const providerSelect = screen.getByLabelText('AI provider');
+    const modelSelect = screen.getByLabelText('Model name') as HTMLSelectElement;
+    expect(modelSelect.value).toBe('claude-sonnet-4.5');
+
+    await user.selectOptions(providerSelect, 'openai');
+    expect(modelSelect.value).toBe('gpt-5.4');
+    expect(screen.getByRole('option', { name: 'gpt-5.3-codex' })).toBeInTheDocument();
+    expect(screen.getByRole('option', { name: 'gpt-4.1' })).toBeInTheDocument();
   });
 });

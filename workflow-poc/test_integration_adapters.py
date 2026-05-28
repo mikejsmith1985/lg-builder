@@ -141,7 +141,11 @@ def test_mcp_jira_adapter_routes_issue_creation_through_local_tool_invoker():
     adapter = McpJiraAdapter(tool_invoker=stub_tool_invoker, default_project_key="SBRO")
 
     result = adapter.create_issue_from_workflow(
-        {"summary": "Test story", "markdown_body": "# Test"},
+        {
+            "summary": "Test story",
+            "markdown_body": "# Test",
+            "acceptance_criteria": ["Service retries complete within five minutes."],
+        },
         {"category": "test", "priority": "Medium"},
     )
 
@@ -149,6 +153,8 @@ def test_mcp_jira_adapter_routes_issue_creation_through_local_tool_invoker():
     assert result["jira_issue_url"] == "https://example.atlassian.net/browse/SBRO-321"
     assert stub_tool_invoker.calls[0]["server_name"] == "jira"
     assert stub_tool_invoker.calls[0]["tool_name"] == "jira_create_issue"
+    custom_fields = stub_tool_invoker.calls[0]["tool_arguments"]["custom_fields"]
+    assert "customfield_10137" in custom_fields
 
 
 def test_rest_servicenow_adapter_delegates_to_api_client():

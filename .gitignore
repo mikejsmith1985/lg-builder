@@ -93,6 +93,10 @@ npm-debug.log*
 yarn-debug.log*
 yarn-error.log*
 
+# Playwright artifacts
+admin-console-ui/playwright-report/
+admin-console-ui/test-results/
+
 # Database files
 *.db
 *.sqlite

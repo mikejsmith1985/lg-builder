@@ -593,6 +593,7 @@ def _build_runtime_payload(**overrides) -> dict:
             "escalation_sla_minutes": 240,
             "is_auto_reject_enabled": True,
             "is_reopen_allowed": True,
+            "multi_response_policy": "first_response_wins",
             "plain_language_guidance": (
                 "Ask one clear question at a time in plain language and wait for the Product Owner response."
             ),
@@ -605,6 +606,25 @@ def _build_runtime_payload(**overrides) -> dict:
             "system_prompt": "Keep explanations business-friendly for Product Owners.",
             "temperature": 0.2,
         },
+    }
+    payload.update(overrides)
+    return payload
+
+
+def _build_workflow_blueprint_payload(**overrides) -> dict:
+    """Build a valid workflow blueprint payload for strict Workflow Builder endpoint tests."""
+    payload = {
+        "pipeline_steps": [
+            "intake",
+            "validation",
+            "gap_analysis",
+            "hitl_pause",
+            "jira_create",
+            "servicenow_writeback",
+        ],
+        "is_not_ready_path_enabled": True,
+        "ready_path_steps": ["jira_create", "servicenow_writeback"],
+        "not_ready_path_steps": ["gap_analysis", "hitl_pause"],
     }
     payload.update(overrides)
     return payload
@@ -623,6 +643,7 @@ def test_get_config_returns_default_when_no_config_exists(test_client_and_store)
     assert isinstance(config_data["runner"], dict)
     assert isinstance(config_data["validation"], dict)
     assert isinstance(config_data["runtime"], dict)
+    assert isinstance(config_data["workflow_blueprint"], dict)
 
 
 def test_put_servicenow_config_saves_settings_and_returns_200(test_client_and_store):
@@ -750,6 +771,161 @@ def test_put_validation_config_with_zero_max_gap_questions_returns_422(test_clie
     assert response.status_code == 422
 
 
+def test_put_workflow_blueprint_config_saves_valid_blueprint(test_client_and_store):
+    """GIVEN valid Workflow Builder payload WHEN saving THEN the saved blueprint is returned."""
+    api_client, _ = test_client_and_store
+    response = api_client.put(
+        "/api/config/workflow-blueprint",
+        json=_build_workflow_blueprint_payload(),
+    )
+    assert response.status_code == 200
+    workflow_blueprint = response.json()
+    assert workflow_blueprint["pipeline_steps"][:2] == ["intake", "validation"]
+    assert workflow_blueprint["ready_path_steps"] == ["jira_create", "servicenow_writeback"]
+
+
+def test_put_workflow_blueprint_rejects_unknown_step_ids(test_client_and_store):
+    """GIVEN unknown step IDs WHEN saving workflow blueprint THEN 422 is returned with a clear message."""
+    api_client, _ = test_client_and_store
+    response = api_client.put(
+        "/api/config/workflow-blueprint",
+        json=_build_workflow_blueprint_payload(pipeline_steps=["intake", "validation", "unknown_step"]),
+    )
+    assert response.status_code == 422
+
+
+def test_put_workflow_blueprint_rejects_duplicate_steps(test_client_and_store):
+    """GIVEN duplicate step IDs WHEN saving workflow blueprint THEN 422 is returned."""
+    api_client, _ = test_client_and_store
+    response = api_client.put(
+        "/api/config/workflow-blueprint",
+        json=_build_workflow_blueprint_payload(
+            pipeline_steps=["intake", "validation", "jira_create", "jira_create", "servicenow_writeback"]
+        ),
+    )
+    assert response.status_code == 422
+    assert "cannot contain duplicate" in response.json()["detail"]
+
+
+def test_put_workflow_blueprint_rejects_unlocked_pipeline_start(test_client_and_store):
+    """GIVEN pipeline does not start intake->validation WHEN saving workflow blueprint THEN 422 is returned."""
+    api_client, _ = test_client_and_store
+    response = api_client.put(
+        "/api/config/workflow-blueprint",
+        json=_build_workflow_blueprint_payload(
+            pipeline_steps=["validation", "intake", "jira_create", "servicenow_writeback"]
+        ),
+    )
+    assert response.status_code == 422
+    assert "must start with intake then validation" in response.json()["detail"]
+
+
+def test_put_workflow_blueprint_rejects_missing_required_locked_steps(test_client_and_store):
+    """GIVEN intake or validation missing WHEN saving workflow blueprint THEN 422 is returned."""
+    api_client, _ = test_client_and_store
+    response = api_client.put(
+        "/api/config/workflow-blueprint",
+        json=_build_workflow_blueprint_payload(
+            pipeline_steps=["intake", "jira_create", "servicenow_writeback"]
+        ),
+    )
+    assert response.status_code == 422
+    assert "required locked steps" in response.json()["detail"]
+
+
+def test_put_workflow_blueprint_rejects_path_steps_not_in_pipeline(test_client_and_store):
+    """GIVEN path steps outside pipeline WHEN saving workflow blueprint THEN 422 is returned."""
+    api_client, _ = test_client_and_store
+    response = api_client.put(
+        "/api/config/workflow-blueprint",
+        json=_build_workflow_blueprint_payload(
+            pipeline_steps=["intake", "validation", "jira_create", "servicenow_writeback"],
+            not_ready_path_steps=["gap_analysis", "hitl_pause"],
+        ),
+    )
+    assert response.status_code == 422
+    assert "subset of pipeline_steps" in response.json()["detail"]
+
+
+def test_put_workflow_blueprint_rejects_ready_path_without_ordered_completion_steps(test_client_and_store):
+    """GIVEN ready path missing Jira->ServiceNow order WHEN saving workflow blueprint THEN 422 is returned."""
+    api_client, _ = test_client_and_store
+    response = api_client.put(
+        "/api/config/workflow-blueprint",
+        json=_build_workflow_blueprint_payload(
+            ready_path_steps=["servicenow_writeback", "jira_create"],
+            not_ready_path_steps=["gap_analysis", "hitl_pause"],
+        ),
+    )
+    assert response.status_code == 422
+    assert "ready_path_steps must include jira_create before servicenow_writeback" in response.json()["detail"]
+
+
+def test_put_workflow_blueprint_rejects_not_ready_path_missing_gap_or_hitl_when_enabled(test_client_and_store):
+    """GIVEN not-ready path enabled without gap->HITL order WHEN saving workflow blueprint THEN 422 is returned."""
+    api_client, _ = test_client_and_store
+    response = api_client.put(
+        "/api/config/workflow-blueprint",
+        json=_build_workflow_blueprint_payload(not_ready_path_steps=["hitl_pause"]),
+    )
+    assert response.status_code == 422
+    assert "not_ready_path_steps must include gap_analysis before hitl_pause" in response.json()["detail"]
+
+
+def test_put_workflow_blueprint_rejects_not_ready_path_when_hitl_is_not_terminal(test_client_and_store):
+    """GIVEN not-ready path continues after HITL WHEN saving workflow blueprint THEN 422 is returned."""
+    api_client, _ = test_client_and_store
+    response = api_client.put(
+        "/api/config/workflow-blueprint",
+        json=_build_workflow_blueprint_payload(
+            not_ready_path_steps=["gap_analysis", "hitl_pause", "jira_create", "servicenow_writeback"],
+        ),
+    )
+    assert response.status_code == 422
+    assert "must end with hitl_pause" in response.json()["detail"]
+
+
+def test_put_workflow_blueprint_rejects_locked_steps_in_route_paths(test_client_and_store):
+    """GIVEN route paths include intake or validation WHEN saving workflow blueprint THEN 422 is returned."""
+    api_client, _ = test_client_and_store
+    response = api_client.put(
+        "/api/config/workflow-blueprint",
+        json=_build_workflow_blueprint_payload(
+            ready_path_steps=["validation", "jira_create", "servicenow_writeback"],
+        ),
+    )
+    assert response.status_code == 422
+    assert "cannot include locked intake or validation steps" in response.json()["detail"]
+
+
+def test_put_workflow_blueprint_rejects_not_ready_steps_when_not_ready_disabled(test_client_and_store):
+    """GIVEN not-ready path disabled with non-empty steps WHEN saving workflow blueprint THEN 422 is returned."""
+    api_client, _ = test_client_and_store
+    response = api_client.put(
+        "/api/config/workflow-blueprint",
+        json=_build_workflow_blueprint_payload(
+            is_not_ready_path_enabled=False,
+            not_ready_path_steps=["gap_analysis", "hitl_pause"],
+        ),
+    )
+    assert response.status_code == 422
+    assert "must be empty when is_not_ready_path_enabled is false" in response.json()["detail"]
+
+
+def test_put_workflow_blueprint_requires_completion_path_with_jira_then_servicenow(test_client_and_store):
+    """GIVEN ready path omits Jira->ServiceNow completion WHEN saving workflow blueprint THEN 422 is returned."""
+    api_client, _ = test_client_and_store
+    response = api_client.put(
+        "/api/config/workflow-blueprint",
+        json=_build_workflow_blueprint_payload(
+            ready_path_steps=["jira_create"],
+            not_ready_path_steps=["gap_analysis", "hitl_pause"],
+        ),
+    )
+    assert response.status_code == 422
+    assert "ready_path_steps must include jira_create before servicenow_writeback" in response.json()["detail"]
+
+
 def test_put_runtime_config_saves_runtime_policy(test_client_and_store):
     """GIVEN a valid runtime payload WHEN saving THEN runtime values are returned as persisted."""
     api_client, _ = test_client_and_store
@@ -762,6 +938,7 @@ def test_put_runtime_config_saves_runtime_policy(test_client_and_store):
                 "escalation_sla_minutes": 180,
                 "is_auto_reject_enabled": True,
                 "is_reopen_allowed": True,
+                "multi_response_policy": "primary_channel_only",
                 "plain_language_guidance": "Use short, business-friendly prompts.",
             }
         ),
@@ -769,6 +946,7 @@ def test_put_runtime_config_saves_runtime_policy(test_client_and_store):
     assert response.status_code == 200
     runtime_data = response.json()
     assert runtime_data["conversation_policy"]["response_sla_minutes"] == 45
+    assert runtime_data["conversation_policy"]["multi_response_policy"] == "primary_channel_only"
     assert runtime_data["ai_runtime"]["integration_mode"] == "mcp"
 
 
@@ -904,3 +1082,117 @@ def test_test_notification_channel_returns_connection_result(test_client_and_sto
     result = response.json()
     assert "is_reachable" in result
     assert "status_message" in result
+
+
+def test_get_servicenow_fields_without_saved_config_returns_400(test_client_and_store):
+    """GIVEN no ServiceNow config WHEN requesting field metadata THEN 400 is returned."""
+    api_client, _ = test_client_and_store
+    response = api_client.get("/api/config/servicenow/fields")
+    assert response.status_code == 400
+    assert "ServiceNow configuration" in response.json()["detail"]
+
+
+def test_get_servicenow_fields_returns_label_mapped_options(test_client_and_store, monkeypatch):
+    """GIVEN a saved ServiceNow config WHEN requesting field metadata THEN labeled options are returned."""
+    api_client, _ = test_client_and_store
+    api_client.put("/api/config/servicenow", json=_build_servicenow_payload())
+
+    import admin_console_api
+
+    monkeypatch.setattr(
+        admin_console_api,
+        "_fetch_servicenow_table_fields",
+        lambda config: [
+            admin_console_api.ServiceNowFieldOptionResponse(field_name="short_description", field_label="Short description"),
+            admin_console_api.ServiceNowFieldOptionResponse(field_name="u_requester_role", field_label="Requester role"),
+        ],
+    )
+    response = api_client.get("/api/config/servicenow/fields")
+    assert response.status_code == 200
+    field_options = response.json()
+    assert field_options[0]["field_name"] == "short_description"
+    assert field_options[0]["field_label"] == "Short description"
+
+
+def test_create_live_scenario_with_invalid_name_returns_400(test_client_and_store):
+    """GIVEN unsupported scenario name WHEN creating live scenario ticket THEN 400 is returned."""
+    api_client, _ = test_client_and_store
+    response = api_client.post("/api/test/live-scenarios/not-a-real-scenario")
+    assert response.status_code == 400
+    assert "Unsupported scenario" in response.json()["detail"]
+
+
+def test_create_live_scenario_creates_incident_with_expected_response_shape(test_client_and_store, monkeypatch):
+    """GIVEN saved ServiceNow config WHEN starting a live scenario THEN incident details are returned."""
+    api_client, _ = test_client_and_store
+    api_client.put("/api/config/servicenow", json=_build_servicenow_payload())
+
+    import admin_console_api
+
+    monkeypatch.setattr(
+        admin_console_api,
+        "_create_servicenow_incident_record",
+        lambda config, scenario_name: admin_console_api.LiveScenarioCreateResponse(
+            scenario_name=scenario_name,
+            incident_number="INC0012345",
+            incident_sys_id="1234567890abcdef",
+            expected_behavior="This ticket should pass validation and continue without Product Owner intervention.",
+        ),
+    )
+    response = api_client.post("/api/test/live-scenarios/ready_path")
+    assert response.status_code == 201
+    scenario_response = response.json()
+    assert scenario_response["scenario_name"] == "ready_path"
+    assert scenario_response["incident_number"] == "INC0012345"
+
+
+def test_build_live_scenario_payload_keeps_ready_path_context_when_description_field_missing():
+    """GIVEN no description mapping WHEN building ready scenario payload THEN title still carries validation context."""
+    import admin_console_api
+    from admin_console_models import ServiceNowConnectionConfig
+
+    service_now_config = ServiceNowConnectionConfig(
+        instance_url="https://example.service-now.com",
+        username="admin",
+        password="password",
+        field_title="short_description",
+        field_description="",
+    )
+
+    incident_payload = admin_console_api._build_live_scenario_ticket_payload(
+        service_now_config,
+        admin_console_api.LIVE_TEST_SCENARIO_READY_PATH,
+    )
+
+    assert "short_description" in incident_payload
+    assert "as a product owner" in incident_payload["short_description"].lower()
+    assert "acceptance criteria" in incident_payload["short_description"].lower()
+    assert "rate limit" in incident_payload["short_description"].lower()
+    assert "rbac" in incident_payload["short_description"].lower()
+    assert "" not in incident_payload
+
+
+def test_build_live_scenario_payload_includes_dor_ready_persona_and_constraints():
+    """GIVEN ready scenario WHEN description mapping exists THEN payload includes persona and system constraints."""
+    import admin_console_api
+    from admin_console_models import ServiceNowConnectionConfig
+
+    service_now_config = ServiceNowConnectionConfig(
+        instance_url="https://example.service-now.com",
+        username="admin",
+        password="password",
+        field_title="short_description",
+        field_description="description",
+    )
+
+    incident_payload = admin_console_api._build_live_scenario_ticket_payload(
+        service_now_config,
+        admin_console_api.LIVE_TEST_SCENARIO_READY_PATH,
+    )
+
+    assert "description" in incident_payload
+    assert "as a product owner" in incident_payload["description"].lower()
+    assert "acceptance criteria" in incident_payload["description"].lower()
+    assert "dependency" in incident_payload["description"].lower()
+    assert "rate limit" in incident_payload["description"].lower()
+    assert "rbac" in incident_payload["description"].lower()

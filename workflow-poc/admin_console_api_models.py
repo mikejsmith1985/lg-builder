@@ -141,6 +141,14 @@ class StatusResponse(BaseModel):
 # Restricts notification channel creation to messaging platforms that the runner
 # actively supports — prevents silent misconfiguration with unsupported webhook formats.
 NotificationPlatform = Literal["discord", "teams", "slack", "webex"]
+WorkflowStepId = Literal[
+    "intake",
+    "validation",
+    "gap_analysis",
+    "hitl_pause",
+    "jira_create",
+    "servicenow_writeback",
+]
 
 
 # ── ServiceNow request / response models ──────────────────────────────────────
@@ -189,6 +197,22 @@ class ServiceNowConfigResponse(BaseModel):
     writeback_ready_comment: str
     writeback_ready_state: str
     webhook_secret: str
+
+
+class ServiceNowFieldOptionResponse(BaseModel):
+    """ServiceNow field option for PO-friendly field mapping dropdowns."""
+
+    field_name: str
+    field_label: str
+
+
+class LiveScenarioCreateResponse(BaseModel):
+    """Response payload for one-click live test scenario incident creation."""
+
+    scenario_name: str
+    incident_number: str
+    incident_sys_id: str
+    expected_behavior: str
 
 
 # ── Jira request / response models ────────────────────────────────────────────
@@ -310,6 +334,10 @@ class ConversationPolicyRequest(BaseModel):
         True,
         description="Whether rejected tickets can be reopened when the requester later responds.",
     )
+    multi_response_policy: Literal["first_response_wins", "latest_response_wins", "primary_channel_only"] = Field(
+        "first_response_wins",
+        description="How to resolve conflicting multi-channel HITL responses.",
+    )
     plain_language_guidance: str = Field(
         "Ask one clear question at a time in plain language and wait for the Product Owner response.",
         min_length=10,
@@ -326,6 +354,7 @@ class ConversationPolicyResponse(BaseModel):
     escalation_sla_minutes: int
     is_auto_reject_enabled: bool
     is_reopen_allowed: bool
+    multi_response_policy: str
     plain_language_guidance: str
 
 
@@ -439,6 +468,45 @@ class ValidationConfigResponse(BaseModel):
     max_gap_questions: int
 
 
+# ── Workflow blueprint request / response models ───────────────────────────────
+
+
+class WorkflowBlueprintConfigRequest(BaseModel):
+    """Inbound payload for saving the Workflow Builder blueprint structure."""
+
+    pipeline_steps: list[WorkflowStepId] = Field(
+        default_factory=lambda: [
+            "intake",
+            "validation",
+            "gap_analysis",
+            "hitl_pause",
+            "jira_create",
+            "servicenow_writeback",
+        ]
+    )
+    is_not_ready_path_enabled: bool = Field(
+        True,
+        description="Whether validation can branch to a Not Ready path that pauses for human input.",
+    )
+    ready_path_steps: list[WorkflowStepId] = Field(
+        default_factory=lambda: ["jira_create", "servicenow_writeback"],
+        description="Ordered steps executed for tickets marked Ready after validation.",
+    )
+    not_ready_path_steps: list[WorkflowStepId] = Field(
+        default_factory=lambda: ["gap_analysis", "hitl_pause"],
+        description="Ordered steps executed for tickets marked Not Ready after validation.",
+    )
+
+
+class WorkflowBlueprintConfigResponse(BaseModel):
+    """Workflow blueprint returned to the UI for the no-freeform Workflow Builder."""
+
+    pipeline_steps: list[WorkflowStepId]
+    is_not_ready_path_enabled: bool
+    ready_path_steps: list[WorkflowStepId]
+    not_ready_path_steps: list[WorkflowStepId]
+
+
 # ── Notification channel request / response models ─────────────────────────────
 
 
@@ -488,6 +556,7 @@ class FullConfigResponse(BaseModel):
     runner: RunnerConfigResponse
     validation: ValidationConfigResponse
     runtime: RuntimeExperienceResponse
+    workflow_blueprint: WorkflowBlueprintConfigResponse
     notification_channels: list[NotificationChannelResponse]
 
 

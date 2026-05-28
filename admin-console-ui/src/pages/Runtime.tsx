@@ -17,6 +17,16 @@ import type {
 } from '../types';
 
 const SUPPORTED_PLATFORM_OPTIONS: NotificationPlatform[] = ['discord', 'teams', 'slack', 'webex'];
+const AI_PROVIDER_LABEL_BY_KEY: Record<string, string> = {
+  anthropic: 'Anthropic',
+  openai: 'OpenAI',
+  gemini: 'Google Gemini',
+};
+const AI_PROVIDER_MODEL_OPTIONS: Record<string, string[]> = {
+  anthropic: ['claude-sonnet-4.5', 'claude-opus-4.1', 'claude-haiku-3.5'],
+  openai: ['gpt-5.4', 'gpt-5.3-codex', 'gpt-4.1'],
+  gemini: ['gemini-2.5-pro', 'gemini-2.0-flash', 'gemini-1.5-pro'],
+};
 
 const DEFAULT_RUNTIME_CONFIG: RuntimeExperienceConfig = {
   isEnabled: true,
@@ -26,6 +36,7 @@ const DEFAULT_RUNTIME_CONFIG: RuntimeExperienceConfig = {
     escalationSlaMinutes: 240,
     isAutoRejectEnabled: true,
     isReopenAllowed: true,
+    multiResponsePolicy: 'first_response_wins',
     plainLanguageGuidance:
       'Ask one clear question at a time in plain language and wait for the Product Owner response.',
   },
@@ -90,6 +101,21 @@ export default function Runtime() {
   const [isSaving, setIsSaving] = useState<boolean>(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
+  const configuredProviderKey = runtimeConfig.aiRuntime.aiProvider.trim().toLowerCase();
+  const availableProviderKeys = Object.keys(AI_PROVIDER_LABEL_BY_KEY);
+  const hasCustomProvider = Boolean(configuredProviderKey) && !availableProviderKeys.includes(configuredProviderKey);
+  const providerOptionKeys = !configuredProviderKey || availableProviderKeys.includes(configuredProviderKey)
+    ? availableProviderKeys
+    : [configuredProviderKey, ...availableProviderKeys];
+  const availableModelsForConfiguredProvider = AI_PROVIDER_MODEL_OPTIONS[configuredProviderKey] ?? [];
+  const configuredModelName = runtimeConfig.aiRuntime.modelName.trim();
+  const modelOptionNames = configuredModelName
+    ? (
+        availableModelsForConfiguredProvider.includes(configuredModelName)
+          ? availableModelsForConfiguredProvider
+          : [configuredModelName, ...availableModelsForConfiguredProvider]
+      )
+    : availableModelsForConfiguredProvider;
 
   async function loadRuntimePageData(): Promise<void> {
     setErrorMessage(null);
@@ -126,6 +152,25 @@ export default function Runtime() {
         [fieldName]: fieldValue,
       },
     }));
+    setSuccessMessage(null);
+  };
+
+  const handleRuntimeProviderChange = (selectedProviderKey: string): void => {
+    const normalizedProviderKey = selectedProviderKey.trim().toLowerCase();
+    const providerModelOptions = AI_PROVIDER_MODEL_OPTIONS[normalizedProviderKey] ?? [];
+    setRuntimeConfig((previousConfig) => {
+      const hasCurrentModelInProvider = providerModelOptions.includes(previousConfig.aiRuntime.modelName);
+      return {
+        ...previousConfig,
+        aiRuntime: {
+          ...previousConfig.aiRuntime,
+          aiProvider: normalizedProviderKey,
+          modelName: hasCurrentModelInProvider
+            ? previousConfig.aiRuntime.modelName
+            : (providerModelOptions[0] ?? previousConfig.aiRuntime.modelName),
+        },
+      };
+    });
     setSuccessMessage(null);
   };
 
@@ -272,6 +317,22 @@ export default function Runtime() {
                 Allow ticket reopen after rejection
               </label>
             </div>
+            <div>
+              <label className="mb-1 block text-sm font-medium text-gray-700" htmlFor="multi-response-policy">
+                Multi-channel response policy
+              </label>
+              <select
+                id="multi-response-policy"
+                value={runtimeConfig.conversationPolicy.multiResponsePolicy}
+                onChange={(event) => handleConversationFieldChange('multiResponsePolicy', event.target.value)}
+                className="w-full rounded-md border border-gray-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+                disabled={isSaving}
+              >
+                <option value="first_response_wins">First response wins</option>
+                <option value="latest_response_wins">Latest response wins</option>
+                <option value="primary_channel_only">Primary channel only</option>
+              </select>
+            </div>
             <div className="md:col-span-2">
               <label className="mb-1 block text-sm font-medium text-gray-700" htmlFor="plain-language-guidance">
                 Plain-language guidance
@@ -313,31 +374,42 @@ export default function Runtime() {
               <label className="mb-1 block text-sm font-medium text-gray-700" htmlFor="runtime-ai-provider">
                 AI provider
               </label>
-              <input
+              <select
                 id="runtime-ai-provider"
-                type="text"
                 value={runtimeConfig.aiRuntime.aiProvider}
-                onChange={(event) => handleRuntimeFieldChange('aiProvider', event.target.value)}
+                onChange={(event) => handleRuntimeProviderChange(event.target.value)}
                 className="w-full rounded-md border border-gray-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
                 disabled={isSaving}
-              />
+              >
+                {providerOptionKeys.map((providerOptionKey) => (
+                  <option key={providerOptionKey} value={providerOptionKey}>
+                    {AI_PROVIDER_LABEL_BY_KEY[providerOptionKey] ??
+                      (hasCustomProvider ? `Current value (${providerOptionKey})` : providerOptionKey)}
+                  </option>
+                ))}
+              </select>
             </div>
             <div>
               <label className="mb-1 block text-sm font-medium text-gray-700" htmlFor="runtime-model-name">
                 Model name
               </label>
-              <input
+              <select
                 id="runtime-model-name"
-                type="text"
                 value={runtimeConfig.aiRuntime.modelName}
                 onChange={(event) => handleRuntimeFieldChange('modelName', event.target.value)}
                 className="w-full rounded-md border border-gray-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
                 disabled={isSaving}
-              />
+              >
+                {modelOptionNames.map((modelOptionName) => (
+                  <option key={modelOptionName} value={modelOptionName}>
+                    {modelOptionName}
+                  </option>
+                ))}
+              </select>
             </div>
             <div>
               <label className="mb-1 block text-sm font-medium text-gray-700" htmlFor="runtime-credential-reference">
-                Credential reference
+                API Token
               </label>
               <input
                 id="runtime-credential-reference"
@@ -346,6 +418,7 @@ export default function Runtime() {
                 onChange={(event) => handleRuntimeFieldChange('credentialReference', event.target.value)}
                 className="w-full rounded-md border border-gray-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
                 disabled={isSaving}
+                placeholder="FORGE_VAULT:ANTHROPIC_API_KEY"
               />
             </div>
             <div>

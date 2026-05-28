@@ -97,6 +97,29 @@ def test_field_mapper_normalizes_unsupported_priority_to_medium():
     assert mapped_fields["priority"]["name"] == "Medium"
 
 
+def test_field_mapper_maps_acceptance_criteria_into_required_custom_field():
+    """GIVEN acceptance criteria WHEN fields are mapped THEN customfield_10137 is populated for Jira creation."""
+    field_mapper = JiraFieldMapper()
+
+    mapped_fields = field_mapper.map_fields(
+        jira_content={
+            "summary": "Workflow hardening",
+            "markdown_body": "# Workflow hardening",
+            "acceptance_criteria": [
+                "Retry transient failures within 5 minutes.",
+                "Emit audit events for every state transition.",
+            ],
+        },
+        normalized_ticket={"category": "platform", "priority": "High"},
+        project_key="SBRO",
+        issue_type_name="Story",
+    )
+
+    assert "customfield_10137" in mapped_fields
+    assert "Retry transient failures within 5 minutes." in mapped_fields["customfield_10137"]
+    assert "Emit audit events for every state transition." in mapped_fields["customfield_10137"]
+
+
 def test_jira_api_client_raises_error_when_jira_request_fails(monkeypatch):
     """GIVEN Jira network failure WHEN create_issue is called THEN JiraApiError is raised."""
     jira_api_client = JiraApiClient(

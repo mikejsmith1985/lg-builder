@@ -3,8 +3,15 @@
 // and numeric threshold fields that directly map to the validation engine config.
 
 import React, { useEffect, useState } from 'react';
-import { getAdminConfig, saveValidationConfig, getWorkflows, createWorkflow, deleteWorkflow } from '../api/client';
-import type { ValidationConfig, Workflow } from '../types';
+import {
+  getAdminConfig,
+  saveValidationConfig,
+  getWorkflows,
+  createWorkflow,
+  deleteWorkflow,
+  saveWorkflowBlueprintConfig,
+} from '../api/client';
+import type { ValidationConfig, Workflow, WorkflowBlueprintConfig, WorkflowStepId } from '../types';
 import TabBar from '../components/TabBar';
 import TagListEditor from '../components/TagListEditor';
 
@@ -12,6 +19,7 @@ import TagListEditor from '../components/TagListEditor';
 
 const EDITOR_TABS = [
   { id: 'validation', label: 'Validation Rules' },
+  { id: 'workflow-builder', label: 'Workflow Builder' },
   { id: 'gap-analysis', label: 'Gap Analysis Templates' },
 ] as const;
 
@@ -23,6 +31,36 @@ const DEFAULT_VALIDATION_CONFIG: ValidationConfig = {
   acceptanceCriteriaKeywords: ['acceptance criteria', 'shall', 'must', 'given', 'when', 'then'],
   minWordsForLlm: 20,
   maxGapQuestions: 4,
+};
+
+const WORKFLOW_STEP_CATALOG: ReadonlyArray<{ id: WorkflowStepId; label: string }> = [
+  { id: 'intake', label: 'Intake' },
+  { id: 'validation', label: 'Validation' },
+  { id: 'gap_analysis', label: 'Gap Analysis' },
+  { id: 'hitl_pause', label: 'HITL Pause' },
+  { id: 'jira_create', label: 'Jira Create' },
+  { id: 'servicenow_writeback', label: 'ServiceNow Writeback' },
+];
+
+const OPTIONAL_PIPELINE_STEP_IDS: WorkflowStepId[] = [
+  'gap_analysis',
+  'hitl_pause',
+  'jira_create',
+  'servicenow_writeback',
+];
+
+const DEFAULT_WORKFLOW_BLUEPRINT: WorkflowBlueprintConfig = {
+  pipelineSteps: [
+    'intake',
+    'validation',
+    'gap_analysis',
+    'hitl_pause',
+    'jira_create',
+    'servicenow_writeback',
+  ],
+  isNotReadyPathEnabled: true,
+  readyPathSteps: ['jira_create', 'servicenow_writeback'],
+  notReadyPathSteps: ['gap_analysis', 'hitl_pause'],
 };
 
 const MIN_WORDS_LOWER_BOUND = 5;
@@ -200,6 +238,392 @@ function ValidationTab({ initialConfig, isSaving, onSave }: ValidationTabProps) 
   );
 }
 
+function getStepLabel(stepId: WorkflowStepId): string {
+  const stepDefinition = WORKFLOW_STEP_CATALOG.find((candidateStep) => candidateStep.id === stepId);
+  return stepDefinition?.label ?? stepId;
+}
+
+interface WorkflowBuilderTabProps {
+  initialConfig: WorkflowBlueprintConfig;
+  isSaving: boolean;
+  onSave: (config: WorkflowBlueprintConfig) => Promise<void>;
+  saveMessage: string | null;
+  saveErrorMessage: string | null;
+}
+
+function WorkflowBuilderTab({
+  initialConfig,
+  isSaving,
+  onSave,
+  saveMessage,
+  saveErrorMessage,
+}: WorkflowBuilderTabProps) {
+  const [draftConfig, setDraftConfig] = useState<WorkflowBlueprintConfig>(initialConfig);
+
+  const prunePathStepsToPipeline = (
+    pathSteps: WorkflowStepId[],
+    pipelineSteps: WorkflowStepId[],
+  ): WorkflowStepId[] => pathSteps.filter((stepId) => pipelineSteps.includes(stepId));
+
+  const chooseDefaultPathStep = (pipelineSteps: WorkflowStepId[]): WorkflowStepId | null => {
+    if (pipelineSteps.includes('jira_create')) {
+      return 'jira_create';
+    }
+    return pipelineSteps[0] ?? null;
+  };
+
+  useEffect(() => {
+    setDraftConfig(initialConfig);
+  }, [initialConfig]);
+
+  const selectedOptionalSteps = draftConfig.pipelineSteps.filter((stepId) =>
+    OPTIONAL_PIPELINE_STEP_IDS.includes(stepId),
+  );
+
+  const togglePipelineStep = (stepId: WorkflowStepId, isEnabled: boolean) => {
+    setDraftConfig((previousConfig) => {
+      const lockedSteps: WorkflowStepId[] = ['intake', 'validation'];
+      const existingOptionalSteps = previousConfig.pipelineSteps.filter((candidateStepId) =>
+        OPTIONAL_PIPELINE_STEP_IDS.includes(candidateStepId),
+      );
+      const nextOptionalSteps = isEnabled
+        ? existingOptionalSteps.includes(stepId)
+          ? existingOptionalSteps
+          : [...existingOptionalSteps, stepId]
+        : existingOptionalSteps.filter((candidateStepId) => candidateStepId !== stepId);
+      const nextPipelineSteps: WorkflowStepId[] = [...lockedSteps, ...nextOptionalSteps];
+      return {
+        ...previousConfig,
+        pipelineSteps: nextPipelineSteps,
+        readyPathSteps: prunePathStepsToPipeline(previousConfig.readyPathSteps, nextPipelineSteps),
+        notReadyPathSteps: prunePathStepsToPipeline(previousConfig.notReadyPathSteps, nextPipelineSteps),
+      };
+    });
+  };
+
+  const moveOptionalPipelineStep = (stepId: WorkflowStepId, direction: 'up' | 'down') => {
+    setDraftConfig((previousConfig) => {
+      const lockedSteps: WorkflowStepId[] = ['intake', 'validation'];
+      const existingOptionalSteps = previousConfig.pipelineSteps.filter((candidateStepId) =>
+        OPTIONAL_PIPELINE_STEP_IDS.includes(candidateStepId),
+      );
+      const stepIndex = existingOptionalSteps.indexOf(stepId);
+      if (stepIndex < 0) {
+        return previousConfig;
+      }
+      const targetIndex = direction === 'up' ? stepIndex - 1 : stepIndex + 1;
+      if (targetIndex < 0 || targetIndex >= existingOptionalSteps.length) {
+        return previousConfig;
+      }
+      const reorderedSteps = [...existingOptionalSteps];
+      [reorderedSteps[stepIndex], reorderedSteps[targetIndex]] = [reorderedSteps[targetIndex], reorderedSteps[stepIndex]];
+      const nextPipelineSteps: WorkflowStepId[] = [...lockedSteps, ...reorderedSteps];
+      return {
+        ...previousConfig,
+        pipelineSteps: nextPipelineSteps,
+        readyPathSteps: prunePathStepsToPipeline(previousConfig.readyPathSteps, nextPipelineSteps),
+        notReadyPathSteps: prunePathStepsToPipeline(previousConfig.notReadyPathSteps, nextPipelineSteps),
+      };
+    });
+  };
+
+  const updatePathStep = (
+    pathName: 'readyPathSteps' | 'notReadyPathSteps',
+    stepIndex: number,
+    stepId: WorkflowStepId,
+  ) => {
+    setDraftConfig((previousConfig) => {
+      const nextPathSteps = [...previousConfig[pathName]];
+      nextPathSteps[stepIndex] = stepId;
+      return { ...previousConfig, [pathName]: nextPathSteps };
+    });
+  };
+
+  const addPathStep = (pathName: 'readyPathSteps' | 'notReadyPathSteps') => {
+    setDraftConfig((previousConfig) => {
+      const defaultStepId = chooseDefaultPathStep(previousConfig.pipelineSteps);
+      if (!defaultStepId) {
+        return previousConfig;
+      }
+      return {
+        ...previousConfig,
+        [pathName]: [...previousConfig[pathName], defaultStepId],
+      };
+    });
+  };
+
+  const removePathStep = (pathName: 'readyPathSteps' | 'notReadyPathSteps', stepIndex: number) => {
+    setDraftConfig((previousConfig) => ({
+      ...previousConfig,
+      [pathName]: previousConfig[pathName].filter((_, currentIndex) => currentIndex !== stepIndex),
+    }));
+  };
+
+  const movePathStep = (
+    pathName: 'readyPathSteps' | 'notReadyPathSteps',
+    stepIndex: number,
+    direction: 'up' | 'down',
+  ) => {
+    setDraftConfig((previousConfig) => {
+      const nextPathSteps = [...previousConfig[pathName]];
+      const targetIndex = direction === 'up' ? stepIndex - 1 : stepIndex + 1;
+      if (targetIndex < 0 || targetIndex >= nextPathSteps.length) {
+        return previousConfig;
+      }
+      [nextPathSteps[stepIndex], nextPathSteps[targetIndex]] = [nextPathSteps[targetIndex], nextPathSteps[stepIndex]];
+      return { ...previousConfig, [pathName]: nextPathSteps };
+    });
+  };
+
+  const pipelineStepOptions = draftConfig.pipelineSteps;
+  const canAddReadyPathStep = chooseDefaultPathStep(draftConfig.pipelineSteps) !== null;
+  const canAddNotReadyPathStep = chooseDefaultPathStep(draftConfig.pipelineSteps) !== null;
+
+  return (
+    <div className="space-y-8 max-w-4xl">
+      <section className="bg-blue-50 border border-blue-200 rounded-lg p-5 space-y-3">
+        <h3 className="text-base font-semibold text-blue-900">Workflow Builder Guide</h3>
+        <p className="text-sm text-blue-900">
+          This page controls what happens after Intake and Validation. Use it to choose which approved
+          steps are available, then define the exact step order for the <strong>Ready</strong> and
+          <strong> Not Ready</strong> paths.
+        </p>
+        <ol className="space-y-2 text-sm text-blue-900 list-decimal list-inside">
+          <li>Turn optional steps on or off in <strong>Pipeline Steps</strong>.</li>
+          <li>Use <strong>Up/Down</strong> to set the execution order.</li>
+          <li>Set the step sequence for <strong>Ready Path</strong> when a ticket is complete.</li>
+          <li>
+            Set the step sequence for <strong>Not Ready Path</strong> when details are missing and human
+            follow-up is needed.
+          </li>
+        </ol>
+      </section>
+
+      <section className="grid grid-cols-1 md:grid-cols-2 gap-4">
+        <div className="border border-green-200 bg-green-50 rounded-lg p-4">
+          <h4 className="text-sm font-semibold text-green-900 mb-2">Ready Path (complete ticket)</h4>
+          <p className="text-sm text-green-900">
+            Use this path for tickets that pass review and should move into engineering execution.
+          </p>
+        </div>
+        <div className="border border-amber-200 bg-amber-50 rounded-lg p-4">
+          <h4 className="text-sm font-semibold text-amber-900 mb-2">Not Ready Path (needs clarification)</h4>
+          <p className="text-sm text-amber-900">
+            Use this path to ask questions, pause for Product Owner input, and resume once gaps are resolved.
+          </p>
+        </div>
+      </section>
+
+      <section className="bg-gray-50 border border-gray-200 rounded-lg p-4">
+        <h4 className="text-sm font-semibold text-gray-900 mb-2">Save-time guardrails</h4>
+        <ul className="text-sm text-gray-700 space-y-1 list-disc list-inside">
+          <li>Intake and Validation stay first and cannot be removed.</li>
+          <li>Ready path must include Jira Create before ServiceNow Writeback.</li>
+          <li>If enabled, Not Ready path must include Gap Analysis and end at HITL Pause.</li>
+        </ul>
+      </section>
+
+      <section className="space-y-3">
+        <h3 className="text-sm font-semibold text-gray-700 uppercase tracking-wide">Pipeline Steps</h3>
+        <div className="bg-gray-50 border border-gray-200 rounded-md p-4 space-y-3">
+          <div className="text-sm text-gray-700">Locked steps: Intake → Validation</div>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            {OPTIONAL_PIPELINE_STEP_IDS.map((stepId) => {
+              const isEnabled = selectedOptionalSteps.includes(stepId);
+              return (
+                <label key={stepId} className="flex items-center gap-2 text-sm text-gray-800">
+                  <input
+                    type="checkbox"
+                    checked={isEnabled}
+                    onChange={(event) => togglePipelineStep(stepId, event.target.checked)}
+                    disabled={isSaving}
+                  />
+                  {getStepLabel(stepId)}
+                </label>
+              );
+            })}
+          </div>
+          <div className="space-y-2">
+            {selectedOptionalSteps.map((stepId, index) => (
+              <div key={stepId} className="flex items-center justify-between border border-gray-200 rounded-md px-3 py-2 bg-white">
+                <span className="text-sm text-gray-800">{getStepLabel(stepId)}</span>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => moveOptionalPipelineStep(stepId, 'up')}
+                    disabled={isSaving || index === 0}
+                    className="text-xs px-2 py-1 border rounded-md disabled:opacity-50"
+                  >
+                    Up
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => moveOptionalPipelineStep(stepId, 'down')}
+                    disabled={isSaving || index === selectedOptionalSteps.length - 1}
+                    className="text-xs px-2 py-1 border rounded-md disabled:opacity-50"
+                  >
+                    Down
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      </section>
+
+      <section className="space-y-3">
+        <h3 className="text-sm font-semibold text-gray-700 uppercase tracking-wide">Ready Path Steps</h3>
+        <div className="space-y-2">
+          {draftConfig.readyPathSteps.map((stepId, index) => (
+            <div key={`ready-step-${index}`} className="flex items-center gap-2">
+              <select
+                value={stepId}
+                onChange={(event) =>
+                  updatePathStep('readyPathSteps', index, event.target.value as WorkflowStepId)
+                }
+                disabled={isSaving}
+                className="px-3 py-2 border border-gray-300 rounded-md text-sm"
+              >
+                {pipelineStepOptions.map((pipelineStepId) => (
+                  <option key={`ready-option-${pipelineStepId}`} value={pipelineStepId}>
+                    {getStepLabel(pipelineStepId)}
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                onClick={() => movePathStep('readyPathSteps', index, 'up')}
+                disabled={isSaving || index === 0}
+                className="text-xs px-2 py-1 border rounded-md disabled:opacity-50"
+              >
+                Up
+              </button>
+              <button
+                type="button"
+                onClick={() => movePathStep('readyPathSteps', index, 'down')}
+                disabled={isSaving || index === draftConfig.readyPathSteps.length - 1}
+                className="text-xs px-2 py-1 border rounded-md disabled:opacity-50"
+              >
+                Down
+              </button>
+              <button
+                type="button"
+                onClick={() => removePathStep('readyPathSteps', index)}
+                disabled={isSaving || draftConfig.readyPathSteps.length <= 1}
+                className="text-xs px-2 py-1 border rounded-md disabled:opacity-50"
+              >
+                Remove
+              </button>
+            </div>
+          ))}
+          <button
+            type="button"
+            onClick={() => addPathStep('readyPathSteps')}
+            disabled={isSaving || !canAddReadyPathStep}
+            className="text-xs px-3 py-1 border rounded-md"
+          >
+            Add Ready Path Step
+          </button>
+        </div>
+      </section>
+
+      <section className="space-y-3">
+        <div className="flex items-center gap-3">
+          <h3 className="text-sm font-semibold text-gray-700 uppercase tracking-wide">Not Ready Path Steps</h3>
+          <label className="flex items-center gap-2 text-sm text-gray-700">
+            <input
+              type="checkbox"
+              checked={draftConfig.isNotReadyPathEnabled}
+              onChange={(event) =>
+                setDraftConfig((previousConfig) => ({
+                  ...previousConfig,
+                  isNotReadyPathEnabled: event.target.checked,
+                  notReadyPathSteps: event.target.checked ? previousConfig.notReadyPathSteps : [],
+                }))
+              }
+              disabled={isSaving}
+            />
+            Enable Not Ready Path
+          </label>
+        </div>
+        {draftConfig.isNotReadyPathEnabled ? (
+          <div className="space-y-2">
+            {draftConfig.notReadyPathSteps.map((stepId, index) => (
+              <div key={`not-ready-step-${index}`} className="flex items-center gap-2">
+                <select
+                  value={stepId}
+                  onChange={(event) =>
+                    updatePathStep('notReadyPathSteps', index, event.target.value as WorkflowStepId)
+                  }
+                  disabled={isSaving}
+                  className="px-3 py-2 border border-gray-300 rounded-md text-sm"
+                >
+                  {pipelineStepOptions.map((pipelineStepId) => (
+                    <option key={`not-ready-option-${pipelineStepId}`} value={pipelineStepId}>
+                      {getStepLabel(pipelineStepId)}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  onClick={() => movePathStep('notReadyPathSteps', index, 'up')}
+                  disabled={isSaving || index === 0}
+                  className="text-xs px-2 py-1 border rounded-md disabled:opacity-50"
+                >
+                  Up
+                </button>
+                <button
+                  type="button"
+                  onClick={() => movePathStep('notReadyPathSteps', index, 'down')}
+                  disabled={isSaving || index === draftConfig.notReadyPathSteps.length - 1}
+                  className="text-xs px-2 py-1 border rounded-md disabled:opacity-50"
+                >
+                  Down
+                </button>
+                <button
+                  type="button"
+                  onClick={() => removePathStep('notReadyPathSteps', index)}
+                  disabled={isSaving || draftConfig.notReadyPathSteps.length <= 1}
+                  className="text-xs px-2 py-1 border rounded-md disabled:opacity-50"
+                >
+                  Remove
+                </button>
+              </div>
+            ))}
+            <button
+              type="button"
+              onClick={() => addPathStep('notReadyPathSteps')}
+              disabled={isSaving || !canAddNotReadyPathStep}
+              className="text-xs px-3 py-1 border rounded-md"
+            >
+              Add Not Ready Path Step
+            </button>
+          </div>
+        ) : (
+          <p className="text-sm text-gray-500">Not Ready path is disabled.</p>
+        )}
+      </section>
+
+      <div className="flex items-center gap-3">
+        <button
+          type="button"
+          onClick={() => onSave(draftConfig)}
+          disabled={isSaving}
+          className="bg-blue-600 text-white px-5 py-2 rounded-md text-sm font-medium hover:bg-blue-700 disabled:opacity-50"
+        >
+          {isSaving ? 'Saving...' : 'Save Workflow Blueprint'}
+        </button>
+        {saveMessage && <span className="text-sm text-green-700">✓ {saveMessage}</span>}
+      </div>
+      {saveErrorMessage && (
+        <div className="bg-red-50 border border-red-200 text-red-800 px-3 py-2 rounded-md text-sm">
+          {saveErrorMessage}
+        </div>
+      )}
+    </div>
+  );
+}
+
 // ── Gap Analysis info panel ─────────────────────────────────────────────────
 
 /**
@@ -362,8 +786,14 @@ function LegacyWorkflowTable({ workflows, isLoading, onDelete }: LegacyWorkflowT
 export default function WorkflowEditor() {
   const [activeTabId, setActiveTabId] = useState<EditorTabId>('validation');
   const [validationConfig, setValidationConfig] = useState<ValidationConfig>(DEFAULT_VALIDATION_CONFIG);
+  const [workflowBlueprintConfig, setWorkflowBlueprintConfig] = useState<WorkflowBlueprintConfig>(
+    DEFAULT_WORKFLOW_BLUEPRINT,
+  );
   const [isLoadingConfig, setIsLoadingConfig] = useState(true);
   const [isSavingConfig, setIsSavingConfig] = useState(false);
+  const [isSavingWorkflowBlueprint, setIsSavingWorkflowBlueprint] = useState(false);
+  const [workflowBuilderSaveMessage, setWorkflowBuilderSaveMessage] = useState<string | null>(null);
+  const [workflowBuilderErrorMessage, setWorkflowBuilderErrorMessage] = useState<string | null>(null);
   const [configErrorMessage, setConfigErrorMessage] = useState<string | null>(null);
 
   const [legacyWorkflows, setLegacyWorkflows] = useState<Workflow[]>([]);
@@ -375,6 +805,7 @@ export default function WorkflowEditor() {
     try {
       const fetchedConfig = await getAdminConfig();
       setValidationConfig(fetchedConfig.validation);
+      setWorkflowBlueprintConfig(fetchedConfig.workflowBlueprint ?? DEFAULT_WORKFLOW_BLUEPRINT);
     } catch {
       setConfigErrorMessage('Failed to load validation configuration. Using defaults.');
     } finally {
@@ -417,6 +848,23 @@ export default function WorkflowEditor() {
     }
   };
 
+  const handleSaveWorkflowBlueprint = async (config: WorkflowBlueprintConfig) => {
+    setIsSavingWorkflowBlueprint(true);
+    setWorkflowBuilderSaveMessage(null);
+    setWorkflowBuilderErrorMessage(null);
+    try {
+      const savedWorkflowBlueprint = await saveWorkflowBlueprintConfig(config);
+      setWorkflowBlueprintConfig(savedWorkflowBlueprint);
+      setWorkflowBuilderSaveMessage('Workflow blueprint saved successfully.');
+    } catch (error) {
+      const message =
+        error instanceof Error ? error.message : 'Failed to save workflow blueprint. Please try again.';
+      setWorkflowBuilderErrorMessage(message);
+    } finally {
+      setIsSavingWorkflowBlueprint(false);
+    }
+  };
+
   const handleDeleteLegacyWorkflow = async (workflowId: string) => {
     await deleteWorkflow(workflowId);
     setLegacyWorkflows((previous) => previous.filter((workflow) => workflow.id !== workflowId));
@@ -427,7 +875,7 @@ export default function WorkflowEditor() {
       <div className="mb-6">
         <h1 className="text-2xl font-bold text-gray-900">Workflow Editor</h1>
         <p className="text-sm text-gray-600 mt-1">
-          Configure AI validation keyword lists, thresholds, and review the gap analysis system
+          Configure AI validation keyword lists, workflow blueprint paths, and review the gap analysis system
         </p>
       </div>
 
@@ -464,6 +912,20 @@ export default function WorkflowEditor() {
             onDelete={handleDeleteLegacyWorkflow}
           />
         </div>
+      )}
+
+      {activeTabId === 'workflow-builder' && (
+        isLoadingConfig ? (
+          <p className="text-gray-600 py-8">Loading workflow blueprint config...</p>
+        ) : (
+          <WorkflowBuilderTab
+            initialConfig={workflowBlueprintConfig}
+            isSaving={isSavingWorkflowBlueprint}
+            onSave={handleSaveWorkflowBlueprint}
+            saveMessage={workflowBuilderSaveMessage}
+            saveErrorMessage={workflowBuilderErrorMessage}
+          />
+        )
       )}
     </div>
   );

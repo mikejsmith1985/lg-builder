@@ -108,6 +108,7 @@ describe('RuntimeExperienceConfig type', () => {
         escalationSlaMinutes: 240,
         isAutoRejectEnabled: true,
         isReopenAllowed: true,
+        multiResponsePolicy: 'first_response_wins',
         plainLanguageGuidance:
           'Ask one clear question at a time in plain language and wait for the Product Owner response.',
       },

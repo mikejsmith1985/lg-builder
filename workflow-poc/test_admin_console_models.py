@@ -8,7 +8,10 @@ from admin_console_models import (
     AdminConsoleConfig,
     RunnerConfig,
     RuntimeExperienceConfig,
+    WORKFLOW_STEP_INTAKE,
+    WORKFLOW_STEP_VALIDATION,
     WorkflowDefinition,
+    WorkflowBlueprintConfig,
     WorkflowResponseAction,
     WorkflowRuleSetDefinition,
     WorkflowStopEvent,
@@ -82,6 +85,31 @@ def test_admin_console_config_defaults_runtime_when_missing():
 
     assert restored_admin_console_config.runtime.is_enabled is True
     assert restored_admin_console_config.runtime.conversation_policy.primary_channel_platform == "discord"
+
+
+def test_workflow_blueprint_default_contains_locked_intake_and_validation_steps():
+    """GIVEN default workflow blueprint WHEN created THEN intake and validation are first in locked order."""
+    workflow_blueprint = WorkflowBlueprintConfig.default()
+
+    assert workflow_blueprint.pipeline_steps[0] == WORKFLOW_STEP_INTAKE
+    assert workflow_blueprint.pipeline_steps[1] == WORKFLOW_STEP_VALIDATION
+    assert workflow_blueprint.ready_path_steps == ["jira_create", "servicenow_writeback"]
+
+
+def test_admin_console_config_from_dict_defaults_workflow_blueprint_when_missing():
+    """GIVEN legacy payload without workflow blueprint WHEN restored THEN workflow blueprint defaults are applied."""
+    restored_admin_console_config = AdminConsoleConfig.from_dict(
+        {
+            "config_id": "default",
+            "config_name": "Default",
+            "is_active": True,
+            "runner": {"poll_interval_seconds": 15.0},
+            "validation": {"max_gap_questions": 4},
+            "notification_channels": [],
+        }
+    )
+
+    assert restored_admin_console_config.workflow_blueprint == WorkflowBlueprintConfig.default()
 
 
 def test_workflow_stop_event_and_response_produce_json_ready_payloads():

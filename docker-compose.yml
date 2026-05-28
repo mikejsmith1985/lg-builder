@@ -65,6 +65,9 @@ services:
       JIRA_PROJECT_KEY: ${JIRA_PROJECT_KEY:-SDLC}
       DISCORD_BOT_TOKEN: ${DISCORD_BOT_TOKEN:-}
       DISCORD_CHANNEL_ID: ${DISCORD_CHANNEL_ID:-}
+      TEAMS_GRAPH_ACCESS_TOKEN: ${TEAMS_GRAPH_ACCESS_TOKEN:-}
+      TEAMS_TEAM_ID: ${TEAMS_TEAM_ID:-}
+      TEAMS_CHANNEL_ID: ${TEAMS_CHANNEL_ID:-}
     volumes:
       - admin_db:/data
       - workflow_checkpoints:/app/.hitl_checkpoints

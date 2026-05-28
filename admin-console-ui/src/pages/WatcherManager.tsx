@@ -2,7 +2,7 @@
 // Replaces the old key-value config form with real structured forms that match
 // the workflow engine parameters defined in the FastAPI backend.
 
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
   getAdminConfig,
   saveServiceNowConfig,
@@ -10,8 +10,18 @@ import {
   saveRunnerConfig,
   testServiceNowConnection,
   testJiraConnection,
+  getServiceNowFieldOptions,
+  createLiveScenarioIncident,
+  getStopEvents,
 } from '../api/client';
-import type { ServiceNowConfig, JiraConfig, RunnerConfig, AdminConsoleConfig } from '../types';
+import type {
+  ServiceNowConfig,
+  JiraConfig,
+  RunnerConfig,
+  AdminConsoleConfig,
+  ServiceNowFieldOption,
+  LiveScenarioResult,
+} from '../types';
 import TabBar from '../components/TabBar';
 import PasswordInput from '../components/PasswordInput';
 import TagListEditor from '../components/TagListEditor';
@@ -22,6 +32,7 @@ const CONFIGURATION_TABS = [
   { id: 'servicenow', label: 'ServiceNow' },
   { id: 'jira', label: 'Jira' },
   { id: 'runner', label: 'Runner Settings' },
+  { id: 'test', label: 'Test' },
 ] as const;
 
 type ConfigTabId = (typeof CONFIGURATION_TABS)[number]['id'];
@@ -65,6 +76,19 @@ const JIRA_ISSUE_TYPES = ['Story', 'Bug', 'Task', 'Epic'] as const;
 const JIRA_PRIORITIES = ['Low', 'Medium', 'High', 'Critical'] as const;
 const JIRA_API_VERSIONS = ['2', '3'] as const;
 const ENVIRONMENT_LABELS = ['development', 'staging', 'production'] as const;
+const LIVE_SCENARIO_READY_PATH: LiveScenarioResult['scenarioName'] = 'ready_path';
+const LIVE_SCENARIO_HITL_PATH: LiveScenarioResult['scenarioName'] = 'hitl_path';
+const TEST_EXECUTION_LOG_LIMIT = 50;
+const WORKFLOW_TRACE_POLL_INTERVAL_MS = 5000;
+const WORKFLOW_TRACE_POLL_ATTEMPTS = 18;
+
+type TestExecutionLogLevel = 'info' | 'success' | 'error';
+
+interface TestExecutionLogEntry {
+  timestamp: string;
+  level: TestExecutionLogLevel;
+  message: string;
+}
 
 // ── ServiceNow tab ──────────────────────────────────────────────────────────
 
@@ -82,6 +106,9 @@ function ServiceNowTab({ initialConfig, isSaving, onSave }: ServiceNowTabProps) 
   const [formValues, setFormValues] = useState<ServiceNowConfig>(
     initialConfig ?? DEFAULT_SERVICENOW_CONFIG
   );
+  const [serviceNowFieldOptions, setServiceNowFieldOptions] = useState<ServiceNowFieldOption[]>([]);
+  const [isLoadingFieldOptions, setIsLoadingFieldOptions] = useState(false);
+  const [fieldOptionsErrorMessage, setFieldOptionsErrorMessage] = useState<string | null>(null);
   const [isTesting, setIsTesting] = useState(false);
   const [testResult, setTestResult] = useState<{ success: boolean; message: string } | null>(null);
   const [saveSuccessMessage, setSaveSuccessMessage] = useState<string | null>(null);
@@ -92,6 +119,26 @@ function ServiceNowTab({ initialConfig, isSaving, onSave }: ServiceNowTabProps) 
       setFormValues(initialConfig);
     }
   }, [initialConfig]);
+
+  const loadServiceNowFieldOptions = useCallback(async () => {
+    setIsLoadingFieldOptions(true);
+    setFieldOptionsErrorMessage(null);
+    try {
+      const fetchedFieldOptions = await getServiceNowFieldOptions();
+      setServiceNowFieldOptions(fetchedFieldOptions);
+    } catch {
+      setFieldOptionsErrorMessage(
+        'Could not load ServiceNow field labels. Save valid credentials and use manual values if needed.'
+      );
+      setServiceNowFieldOptions([]);
+    } finally {
+      setIsLoadingFieldOptions(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    loadServiceNowFieldOptions();
+  }, [loadServiceNowFieldOptions]);
 
   const handleFieldChange = (field: keyof ServiceNowConfig, value: string | number) => {
     setFormValues((previous) => ({ ...previous, [field]: value }));
@@ -115,6 +162,19 @@ function ServiceNowTab({ initialConfig, isSaving, onSave }: ServiceNowTabProps) 
     event.preventDefault();
     await onSave(formValues);
     setSaveSuccessMessage('ServiceNow settings saved successfully.');
+  };
+
+  const buildMappingFieldOptions = (currentFieldName: string): ServiceNowFieldOption[] => {
+    const hasCurrentFieldOption = serviceNowFieldOptions.some(
+      (fieldOption) => fieldOption.fieldName === currentFieldName
+    );
+    if (!currentFieldName || hasCurrentFieldOption) {
+      return serviceNowFieldOptions;
+    }
+    return [
+      { fieldName: currentFieldName, fieldLabel: `Current value (${currentFieldName})` },
+      ...serviceNowFieldOptions,
+    ];
   };
 
   return (
@@ -236,51 +296,78 @@ function ServiceNowTab({ initialConfig, isSaving, onSave }: ServiceNowTabProps) 
       </section>
 
       <section>
-        <h3 className="text-sm font-semibold text-gray-700 uppercase tracking-wide mb-4">Field Mappings</h3>
+        <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
+          <h3 className="text-sm font-semibold text-gray-700 uppercase tracking-wide">Field Mappings</h3>
+          <button
+            type="button"
+            onClick={loadServiceNowFieldOptions}
+            disabled={isSaving || isLoadingFieldOptions}
+            className="bg-gray-100 text-gray-700 px-3 py-2 rounded-md text-xs font-medium hover:bg-gray-200 disabled:opacity-50"
+          >
+            {isLoadingFieldOptions ? 'Loading labels...' : 'Reload field labels'}
+          </button>
+        </div>
+        {fieldOptionsErrorMessage && (
+          <div className="mb-4 rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900">
+            {fieldOptionsErrorMessage}
+          </div>
+        )}
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
           <div>
             <label htmlFor="sn-field-title" className="block text-sm font-medium text-gray-700 mb-1">
               Title Field
             </label>
-            <input
+            <select
               id="sn-field-title"
-              type="text"
               value={formValues.fieldTitle}
               onChange={(e) => handleFieldChange('fieldTitle', e.target.value)}
               disabled={isSaving}
-              placeholder="short_description"
               className="w-full px-3 py-2 border border-gray-300 rounded-md text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
-            />
-            <p className="mt-1 text-xs text-gray-500">The ServiceNow field that contains the ticket title</p>
+            >
+              {buildMappingFieldOptions(formValues.fieldTitle).map((fieldOption) => (
+                <option key={`title-${fieldOption.fieldName}`} value={fieldOption.fieldName}>
+                  {fieldOption.fieldLabel} ({fieldOption.fieldName})
+                </option>
+              ))}
+            </select>
+            <p className="mt-1 text-xs text-gray-500">Select the field label business users recognize for ticket title text</p>
           </div>
           <div>
             <label htmlFor="sn-field-description" className="block text-sm font-medium text-gray-700 mb-1">
               Description Field
             </label>
-            <input
+            <select
               id="sn-field-description"
-              type="text"
               value={formValues.fieldDescription}
               onChange={(e) => handleFieldChange('fieldDescription', e.target.value)}
               disabled={isSaving}
-              placeholder="description"
               className="w-full px-3 py-2 border border-gray-300 rounded-md text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
-            />
-            <p className="mt-1 text-xs text-gray-500">The ServiceNow field that contains the full ticket description</p>
+            >
+              {buildMappingFieldOptions(formValues.fieldDescription).map((fieldOption) => (
+                <option key={`description-${fieldOption.fieldName}`} value={fieldOption.fieldName}>
+                  {fieldOption.fieldLabel} ({fieldOption.fieldName})
+                </option>
+              ))}
+            </select>
+            <p className="mt-1 text-xs text-gray-500">If your instance has no Description field, select any long-text field label instead</p>
           </div>
           <div>
             <label htmlFor="sn-field-role" className="block text-sm font-medium text-gray-700 mb-1">
               Requester Role Field
             </label>
-            <input
+            <select
               id="sn-field-role"
-              type="text"
               value={formValues.fieldRequesterRole}
               onChange={(e) => handleFieldChange('fieldRequesterRole', e.target.value)}
               disabled={isSaving}
-              placeholder="u_requester_role"
               className="w-full px-3 py-2 border border-gray-300 rounded-md text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
-            />
+            >
+              {buildMappingFieldOptions(formValues.fieldRequesterRole).map((fieldOption) => (
+                <option key={`role-${fieldOption.fieldName}`} value={fieldOption.fieldName}>
+                  {fieldOption.fieldLabel} ({fieldOption.fieldName})
+                </option>
+              ))}
+            </select>
             <p className="mt-1 text-xs text-gray-500">Custom field identifying the business role of the ticket requester</p>
           </div>
         </div>
@@ -718,6 +805,207 @@ function RunnerTab({ initialConfig, isSaving, onSave }: RunnerTabProps) {
   );
 }
 
+// ── Test tab ────────────────────────────────────────────────────────────────
+
+function TestTab() {
+  const [isStartingReadyScenario, setIsStartingReadyScenario] = useState(false);
+  const [isStartingHitlScenario, setIsStartingHitlScenario] = useState(false);
+  const [scenarioResult, setScenarioResult] = useState<LiveScenarioResult | null>(null);
+  const [scenarioErrorMessage, setScenarioErrorMessage] = useState<string | null>(null);
+  const [executionLogEntries, setExecutionLogEntries] = useState<TestExecutionLogEntry[]>([]);
+  const [isTrackingWorkflowProgress, setIsTrackingWorkflowProgress] = useState(false);
+
+  const appendExecutionLogEntry = (level: TestExecutionLogLevel, message: string) => {
+    setExecutionLogEntries((previousEntries) => {
+      const nextEntry: TestExecutionLogEntry = {
+        timestamp: new Date().toISOString(),
+        level,
+        message,
+      };
+      return [nextEntry, ...previousEntries].slice(0, TEST_EXECUTION_LOG_LIMIT);
+    });
+  };
+
+  const sleep = (delayMs: number) => new Promise((resolve) => {
+    window.setTimeout(resolve, delayMs);
+  });
+
+  const trackWorkflowProgressForIncident = async (incidentNumber: string) => {
+    setIsTrackingWorkflowProgress(true);
+    appendExecutionLogEntry(
+      'info',
+      `Tracking workflow progression for ${incidentNumber} (polling stop events every ${Math.round(WORKFLOW_TRACE_POLL_INTERVAL_MS / 1000)}s).`,
+    );
+
+    let hasObservedStopEventForIncident = false;
+    const seenStopEventKeys = new Set<string>();
+    for (let attemptIndex = 0; attemptIndex < WORKFLOW_TRACE_POLL_ATTEMPTS; attemptIndex += 1) {
+      try {
+        const stopEvents = await getStopEvents();
+        const matchingStopEvents = stopEvents.filter((stopEvent) => {
+          const workflowNameMatchesIncident = stopEvent.workflowName.trim().toLowerCase() === incidentNumber.toLowerCase();
+          const payloadTicketMatchesIncident = stopEvent.payload.ticketId?.trim().toLowerCase() === incidentNumber.toLowerCase();
+          return workflowNameMatchesIncident || payloadTicketMatchesIncident;
+        });
+
+        if (matchingStopEvents.length > 0) {
+          hasObservedStopEventForIncident = true;
+        }
+
+        for (const stopEvent of matchingStopEvents) {
+          const stopEventStageKey = `${stopEvent.id}:${stopEvent.status}:${stopEvent.resolvedAt ?? ''}`;
+          if (seenStopEventKeys.has(stopEventStageKey)) {
+            continue;
+          }
+          seenStopEventKeys.add(stopEventStageKey);
+          if (stopEvent.status === 'pending') {
+            appendExecutionLogEntry(
+              'info',
+              `Workflow paused for PO input at checkpoint ${stopEvent.checkpointId ?? stopEvent.id}. Reason: ${stopEvent.summary || stopEvent.reason}.`,
+            );
+          } else {
+            appendExecutionLogEntry(
+              'success',
+              `PO response recorded (${stopEvent.status}). Workflow can resume from checkpoint ${stopEvent.checkpointId ?? stopEvent.id}.`,
+            );
+          }
+        }
+      } catch {
+        appendExecutionLogEntry('error', 'Unable to fetch workflow stop-event status while tracking this incident.');
+        break;
+      }
+
+      await sleep(WORKFLOW_TRACE_POLL_INTERVAL_MS);
+    }
+
+    if (!hasObservedStopEventForIncident) {
+      appendExecutionLogEntry(
+        'info',
+        `No stop event found for ${incidentNumber}. This usually means the ticket either has not been polled yet or continued on the ready path without human checkpoint.`,
+      );
+    }
+    setIsTrackingWorkflowProgress(false);
+  };
+
+  const startScenario = async (scenarioName: LiveScenarioResult['scenarioName']) => {
+    setScenarioErrorMessage(null);
+    setScenarioResult(null);
+    appendExecutionLogEntry('info', `Starting ${scenarioName} scenario test run.`);
+    appendExecutionLogEntry('info', `Calling /api/test/live-scenarios/${scenarioName}.`);
+    if (scenarioName === LIVE_SCENARIO_READY_PATH) {
+      setIsStartingReadyScenario(true);
+    } else {
+      setIsStartingHitlScenario(true);
+    }
+    try {
+      const createdScenarioResult = await createLiveScenarioIncident(scenarioName);
+      setScenarioResult(createdScenarioResult);
+      appendExecutionLogEntry(
+        'success',
+        `Created incident ${createdScenarioResult.incidentNumber} (${createdScenarioResult.incidentSysId}).`
+      );
+      appendExecutionLogEntry('success', createdScenarioResult.expectedBehavior);
+      void trackWorkflowProgressForIncident(createdScenarioResult.incidentNumber);
+    } catch (scenarioError) {
+      const fallbackErrorMessage = 'Unable to create the ServiceNow test incident. Verify ServiceNow settings and retry.';
+      const errorMessage = scenarioError instanceof Error && scenarioError.message
+        ? scenarioError.message
+        : fallbackErrorMessage;
+      setScenarioErrorMessage(errorMessage);
+      appendExecutionLogEntry('error', errorMessage);
+    } finally {
+      setIsStartingReadyScenario(false);
+      setIsStartingHitlScenario(false);
+    }
+  };
+
+  return (
+    <div className="space-y-6 max-w-3xl">
+      <div className="rounded-lg border border-gray-200 bg-white p-5">
+        <h3 className="text-sm font-semibold text-gray-700 uppercase tracking-wide mb-3">PO-UAT Live Scenarios</h3>
+        <p className="text-sm text-gray-600 mb-4">
+          Use these one-click tests to create real ServiceNow incidents that validate the end-to-end workflow behavior.
+        </p>
+        <p className="text-sm text-gray-600 mb-4">
+          Workflow path: Intake ➜ Validation ➜ (Ready path to Jira) or (HITL pause waiting for Product Owner input). The execution log below will track which path your incident takes.
+        </p>
+        <div className="flex flex-wrap gap-3">
+          <button
+            type="button"
+            onClick={() => startScenario(LIVE_SCENARIO_READY_PATH)}
+            disabled={isStartingReadyScenario || isStartingHitlScenario}
+            className="bg-blue-600 text-white px-4 py-2 rounded-md text-sm font-medium hover:bg-blue-700 disabled:opacity-50"
+          >
+            {isStartingReadyScenario ? 'Creating Ready incident...' : 'Run Ready Path Test'}
+          </button>
+          <button
+            type="button"
+            onClick={() => startScenario(LIVE_SCENARIO_HITL_PATH)}
+            disabled={isStartingReadyScenario || isStartingHitlScenario}
+            className="bg-indigo-600 text-white px-4 py-2 rounded-md text-sm font-medium hover:bg-indigo-700 disabled:opacity-50"
+          >
+            {isStartingHitlScenario ? 'Creating HITL incident...' : 'Run HITL Path Test'}
+          </button>
+        </div>
+      </div>
+
+      {scenarioErrorMessage && (
+        <div className="rounded-md border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800">
+          {scenarioErrorMessage}
+        </div>
+      )}
+
+      {scenarioResult && (
+        <div className="rounded-md border border-green-200 bg-green-50 px-4 py-3 text-sm text-green-900">
+          <p className="font-semibold">Incident {scenarioResult.incidentNumber} created.</p>
+          <p className="mt-1">{scenarioResult.expectedBehavior}</p>
+        </div>
+      )}
+
+      <div className="rounded-lg border border-gray-200 bg-white p-5">
+        <div className="mb-3 flex items-center justify-between">
+          <h4 className="text-sm font-semibold text-gray-700 uppercase tracking-wide">Execution Log</h4>
+          {isTrackingWorkflowProgress && (
+            <span className="mr-2 text-xs font-medium text-blue-700">Tracking workflow progress…</span>
+          )}
+          <button
+            type="button"
+            onClick={() => setExecutionLogEntries([])}
+            className="rounded-md border border-gray-300 bg-white px-2.5 py-1 text-xs font-medium text-gray-700 hover:bg-gray-50"
+            disabled={executionLogEntries.length === 0}
+          >
+            Clear
+          </button>
+        </div>
+        {executionLogEntries.length === 0 ? (
+          <p className="text-sm text-gray-500">No test runs yet. Start a scenario to capture step-by-step timing.</p>
+        ) : (
+          <div className="max-h-72 space-y-2 overflow-auto rounded-md border border-gray-100 bg-gray-50 p-3">
+            {executionLogEntries.map((executionLogEntry, executionLogIndex) => (
+              <div key={`${executionLogEntry.timestamp}-${executionLogIndex}`} className="text-xs">
+                <span className="mr-2 font-mono text-gray-500">
+                  {new Date(executionLogEntry.timestamp).toLocaleString()}
+                </span>
+                <span
+                  className={
+                    executionLogEntry.level === 'error'
+                      ? 'font-medium text-red-700'
+                      : executionLogEntry.level === 'success'
+                        ? 'font-medium text-green-700'
+                        : 'text-blue-700'
+                  }
+                >
+                  {executionLogEntry.message}
+                </span>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
 // ── Main page component ─────────────────────────────────────────────────────
 
 /**
@@ -817,7 +1105,7 @@ export default function WatcherManager() {
       <div className="mb-6">
         <h1 className="text-2xl font-bold text-gray-900">System Configuration</h1>
         <p className="text-sm text-gray-600 mt-1">
-          Configure your ServiceNow connection, Jira integration, and workflow runner settings
+          Configure integrations, runner settings, and one-click PO-UAT runtime tests
         </p>
       </div>
 
@@ -854,6 +1142,7 @@ export default function WatcherManager() {
           onSave={handleSaveRunner}
         />
       )}
+      {activeTabId === 'test' && <TestTab />}
     </div>
   );
 }

@@ -8,10 +8,13 @@ Run with: uvicorn admin_console_api:app --reload
 
 from __future__ import annotations
 
+import base64
 import dataclasses
+import json
 import logging
 import os
 import urllib.error
+import urllib.parse
 import urllib.request
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
@@ -39,10 +42,14 @@ from admin_console_api_models import (
     RuntimeStatusResponse,
     ServiceNowConfigRequest,
     ServiceNowConfigResponse,
+    ServiceNowFieldOptionResponse,
     StatusResponse,
     StopEventResponse,
+    LiveScenarioCreateResponse,
     ValidationConfigRequest,
     ValidationConfigResponse,
+    WorkflowBlueprintConfigRequest,
+    WorkflowBlueprintConfigResponse,
     WatcherRequest,
     WatcherResponse,
     WorkflowRequest,
@@ -50,12 +57,20 @@ from admin_console_api_models import (
 )
 from admin_console_models import (
     AdminConsoleConfig,
+    ALLOWED_WORKFLOW_STEP_IDS,
     JiraConnectionConfig,
     NotificationChannelConfig,
     RuntimeExperienceConfig,
     RunnerConfig,
     ServiceNowConnectionConfig,
     ValidationKeywordConfig,
+    WORKFLOW_STEP_GAP_ANALYSIS,
+    WORKFLOW_STEP_HITL_PAUSE,
+    WORKFLOW_STEP_INTAKE,
+    WORKFLOW_STEP_JIRA_CREATE,
+    WORKFLOW_STEP_SERVICENOW_WRITEBACK,
+    WORKFLOW_STEP_VALIDATION,
+    WorkflowBlueprintConfig,
     WorkflowDefinition,
     WorkflowNotificationRouteDefinition,
     WorkflowResponseAction,
@@ -84,6 +99,10 @@ DEFAULT_FULL_CONFIG_NAME = "Default Workflow Configuration"
 
 # Short timeout for connectivity test pings — we only need to know if the host is reachable.
 CONNECTIVITY_TEST_TIMEOUT_SECONDS = 5
+SERVICENOW_FIELD_DISCOVERY_LIMIT = 200
+LIVE_TEST_SCENARIO_READY_PATH = "ready_path"
+LIVE_TEST_SCENARIO_HITL_PATH = "hitl_path"
+SUPPORTED_LIVE_TEST_SCENARIOS = frozenset({LIVE_TEST_SCENARIO_READY_PATH, LIVE_TEST_SCENARIO_HITL_PATH})
 
 logger = logging.getLogger(__name__)
 logging.basicConfig(level=logging.INFO)
@@ -299,6 +318,16 @@ def _validation_to_response(config: ValidationKeywordConfig) -> ValidationConfig
     )
 
 
+def _workflow_blueprint_to_response(config: WorkflowBlueprintConfig) -> WorkflowBlueprintConfigResponse:
+    """Convert workflow blueprint domain config to its API response shape."""
+    return WorkflowBlueprintConfigResponse(
+        pipeline_steps=list(config.pipeline_steps),
+        is_not_ready_path_enabled=config.is_not_ready_path_enabled,
+        ready_path_steps=list(config.ready_path_steps),
+        not_ready_path_steps=list(config.not_ready_path_steps),
+    )
+
+
 def _channel_to_response(config: NotificationChannelConfig) -> NotificationChannelResponse:
     """Convert a notification channel domain config to its API response shape."""
     return NotificationChannelResponse(
@@ -322,6 +351,7 @@ def _runtime_to_response(config: RuntimeExperienceConfig) -> RuntimeExperienceRe
             escalation_sla_minutes=config.conversation_policy.escalation_sla_minutes,
             is_auto_reject_enabled=config.conversation_policy.is_auto_reject_enabled,
             is_reopen_allowed=config.conversation_policy.is_reopen_allowed,
+            multi_response_policy=config.conversation_policy.multi_response_policy,
             plain_language_guidance=config.conversation_policy.plain_language_guidance,
         ),
         ai_runtime=AIRuntimeResponse(
@@ -346,6 +376,7 @@ def _full_config_to_response(config: AdminConsoleConfig) -> FullConfigResponse:
         runner=_runner_to_response(config.runner),
         validation=_validation_to_response(config.validation),
         runtime=_runtime_to_response(config.runtime),
+        workflow_blueprint=_workflow_blueprint_to_response(config.workflow_blueprint),
         notification_channels=[_channel_to_response(ch) for ch in config.notification_channels],
     )
 
@@ -389,6 +420,69 @@ def _get_or_create_default_full_config(store: AdminConsoleStore) -> AdminConsole
     return default_config
 
 
+def _validate_no_duplicates(step_ids: list[str], field_name: str) -> None:
+    """Ensure a workflow step list does not contain duplicate step IDs."""
+    if len(set(step_ids)) != len(step_ids):
+        raise ValueError(f"{field_name} cannot contain duplicate step IDs.")
+
+
+def _has_ordered_step_sequence(step_ids: list[str], first_step_id: str, second_step_id: str) -> bool:
+    """Return True when both step IDs exist and first appears earlier than second."""
+    if first_step_id not in step_ids or second_step_id not in step_ids:
+        return False
+    return step_ids.index(first_step_id) < step_ids.index(second_step_id)
+
+
+def _validate_workflow_blueprint_payload(workflow_blueprint: WorkflowBlueprintConfigRequest) -> None:
+    """Validate Workflow Builder input against strict MVP step and branching rules."""
+    pipeline_steps = list(workflow_blueprint.pipeline_steps)
+    ready_path_steps = list(workflow_blueprint.ready_path_steps)
+    not_ready_path_steps = list(workflow_blueprint.not_ready_path_steps)
+    allowed_step_ids = set(ALLOWED_WORKFLOW_STEP_IDS)
+
+    for field_name, step_list in (
+        ("pipeline_steps", pipeline_steps),
+        ("ready_path_steps", ready_path_steps),
+        ("not_ready_path_steps", not_ready_path_steps),
+    ):
+        unknown_steps = [step_id for step_id in step_list if step_id not in allowed_step_ids]
+        if unknown_steps:
+            raise ValueError(f"{field_name} contains unknown step IDs: {', '.join(unknown_steps)}.")
+        _validate_no_duplicates(step_list, field_name)
+
+    if WORKFLOW_STEP_INTAKE not in pipeline_steps or WORKFLOW_STEP_VALIDATION not in pipeline_steps:
+        raise ValueError("pipeline_steps must include required locked steps: intake and validation.")
+
+    if len(pipeline_steps) < 2 or pipeline_steps[0] != WORKFLOW_STEP_INTAKE or pipeline_steps[1] != WORKFLOW_STEP_VALIDATION:
+        raise ValueError("pipeline_steps must start with intake then validation in locked order.")
+
+    pipeline_step_set = set(pipeline_steps)
+    if not set(ready_path_steps).issubset(pipeline_step_set):
+        raise ValueError("ready_path_steps must be a subset of pipeline_steps.")
+    if not set(not_ready_path_steps).issubset(pipeline_step_set):
+        raise ValueError("not_ready_path_steps must be a subset of pipeline_steps.")
+    if WORKFLOW_STEP_INTAKE in ready_path_steps or WORKFLOW_STEP_VALIDATION in ready_path_steps:
+        raise ValueError("ready_path_steps cannot include locked intake or validation steps.")
+    if WORKFLOW_STEP_INTAKE in not_ready_path_steps or WORKFLOW_STEP_VALIDATION in not_ready_path_steps:
+        raise ValueError("not_ready_path_steps cannot include locked intake or validation steps.")
+
+    is_ready_completion_path_valid = _has_ordered_step_sequence(
+        ready_path_steps, WORKFLOW_STEP_JIRA_CREATE, WORKFLOW_STEP_SERVICENOW_WRITEBACK
+    )
+    if not is_ready_completion_path_valid:
+        raise ValueError("ready_path_steps must include jira_create before servicenow_writeback.")
+
+    if workflow_blueprint.is_not_ready_path_enabled:
+        if not _has_ordered_step_sequence(
+            not_ready_path_steps, WORKFLOW_STEP_GAP_ANALYSIS, WORKFLOW_STEP_HITL_PAUSE
+        ):
+            raise ValueError("not_ready_path_steps must include gap_analysis before hitl_pause when Not Ready path is enabled.")
+        if not_ready_path_steps[-1] != WORKFLOW_STEP_HITL_PAUSE:
+            raise ValueError("not_ready_path_steps must end with hitl_pause so the workflow can wait for Product Owner input.")
+    elif not_ready_path_steps:
+        raise ValueError("not_ready_path_steps must be empty when is_not_ready_path_enabled is false.")
+
+
 # ── Connectivity test helper ───────────────────────────────────────────────────
 
 
@@ -409,6 +503,161 @@ def _ping_url(
         return True, f"Server reachable (HTTP {http_error.code}).", http_error.code
     except Exception as connectivity_error:
         return False, f"Connection failed: {type(connectivity_error).__name__}: {connectivity_error}", None
+
+
+def _normalize_servicenow_instance_base_url(instance_url: str) -> str:
+    """Normalize a ServiceNow instance URL to an API-ready base URL."""
+    parsed_instance_url = urllib.parse.urlparse(instance_url.strip())
+    if not parsed_instance_url.scheme or not parsed_instance_url.netloc:
+        raise ValueError("ServiceNow instance URL must include scheme and host (for example https://your-instance.service-now.com).")
+    return f"{parsed_instance_url.scheme}://{parsed_instance_url.netloc}"
+
+
+def _build_servicenow_request_headers(username: str, password: str) -> dict[str, str]:
+    """Build JSON + basic-auth headers for ServiceNow REST API calls."""
+    encoded_credentials = base64.b64encode(f"{username}:{password}".encode("utf-8")).decode("ascii")
+    return {
+        "Accept": "application/json",
+        "Authorization": f"Basic {encoded_credentials}",
+        "Content-Type": "application/json",
+    }
+
+
+def _fetch_servicenow_table_fields(servicenow_config: ServiceNowConfig) -> list[ServiceNowFieldOptionResponse]:
+    """Fetch table fields so UI can show labels while storing real API field names."""
+    normalized_base_url = _normalize_servicenow_instance_base_url(servicenow_config.instance_url)
+    metadata_url = (
+        f"{normalized_base_url}/api/now/table/sys_dictionary"
+        f"?sysparm_query=name={urllib.parse.quote_plus(servicenow_config.table_name)}"
+        f"&sysparm_fields=element,column_label"
+        f"&sysparm_limit={SERVICENOW_FIELD_DISCOVERY_LIMIT}"
+    )
+    field_options_by_name: dict[str, ServiceNowFieldOptionResponse] = {}
+    metadata_request = urllib.request.Request(
+        metadata_url,
+        headers=_build_servicenow_request_headers(servicenow_config.username, servicenow_config.password),
+        method="GET",
+    )
+    try:
+        with urllib.request.urlopen(metadata_request, timeout=CONNECTIVITY_TEST_TIMEOUT_SECONDS) as metadata_response:
+            raw_payload = json.loads(metadata_response.read().decode("utf-8"))
+    except urllib.error.HTTPError as metadata_error:
+        error_message = metadata_error.read().decode("utf-8", errors="ignore")
+        raise RuntimeError(f"ServiceNow field lookup failed (HTTP {metadata_error.code}): {error_message}")
+    except Exception as metadata_exception:
+        raise RuntimeError(f"ServiceNow field lookup failed: {metadata_exception}")
+
+    raw_results = raw_payload.get("result")
+    if not isinstance(raw_results, list):
+        raise RuntimeError("ServiceNow field lookup response did not include a result list.")
+
+    for raw_result in raw_results:
+        if not isinstance(raw_result, dict):
+            continue
+        field_name = str(raw_result.get("element") or "").strip()
+        if not field_name:
+            continue
+        field_label = str(raw_result.get("column_label") or field_name).strip()
+        if field_name not in field_options_by_name:
+            field_options_by_name[field_name] = ServiceNowFieldOptionResponse(
+                field_name=field_name,
+                field_label=field_label or field_name,
+            )
+
+    if not field_options_by_name:
+        raise RuntimeError(
+            f"No fields were returned for table '{servicenow_config.table_name}'. "
+            "Verify table name and ServiceNow API permissions."
+        )
+
+    return sorted(field_options_by_name.values(), key=lambda field_option: field_option.field_label.lower())
+
+
+def _build_live_scenario_ticket_payload(servicenow_config: ServiceNowConfig, scenario_name: str) -> dict[str, str]:
+    """Build ServiceNow incident payload for deterministic PO-UAT scenarios."""
+    title_field_name = servicenow_config.field_title.strip()
+    description_field_name = servicenow_config.field_description.strip()
+    requester_role_field_name = servicenow_config.field_requester_role.strip()
+
+    if scenario_name == LIVE_TEST_SCENARIO_READY_PATH:
+        incident_title = "PO-UAT Ready Scenario: automated acceptance should pass"
+        incident_description = (
+            "As a Product Owner, I want ServiceNow incident intake automation so that customer trust is protected by reducing triage time.\n"
+            "Business value: Protect customer trust by reducing incident triage time.\n"
+            "Acceptance criteria: create test coverage, publish rollback plan, and confirm audit logging.\n"
+            "System constraints: workflow depends on ServiceNow API dependency limits, must respect rate limit and SLA boundaries, and must enforce encryption with RBAC compliance controls."
+        )
+        requester_role_value = "Product Owner"
+    else:
+        incident_title = "PO-UAT HITL Scenario: clarification required before execution"
+        incident_description = (
+            "Need help soon.\n"
+            "Details intentionally incomplete to trigger clarification question in Product Owner channel."
+        )
+        requester_role_value = "Business Stakeholder"
+
+    has_description_field_mapping = bool(description_field_name)
+    title_field_value = incident_title
+    if not has_description_field_mapping and scenario_name == LIVE_TEST_SCENARIO_READY_PATH:
+        # Some ServiceNow environments do not expose a writable description field.
+        # In that case, fold essential DOR-ready details into the title so the
+        # ready-path scenario still carries enough validation context.
+        title_field_value = (
+            "PO-UAT Ready Scenario: as a Product Owner, protect customer trust; acceptance criteria include test coverage, rollback, and audit logging; system depends on ServiceNow API rate limit, SLA, encryption, and RBAC compliance."
+        )
+
+    incident_payload: dict[str, str] = {
+        title_field_name: title_field_value,
+        requester_role_field_name: requester_role_value,
+    }
+    if has_description_field_mapping:
+        incident_payload[description_field_name] = incident_description
+    return incident_payload
+
+
+def _create_servicenow_incident_record(
+    servicenow_config: ServiceNowConfig, scenario_name: str
+) -> LiveScenarioCreateResponse:
+    """Create a ServiceNow incident that exercises either ready-path or HITL-path workflow behavior."""
+    normalized_base_url = _normalize_servicenow_instance_base_url(servicenow_config.instance_url)
+    incident_url = f"{normalized_base_url}/api/now/table/{urllib.parse.quote(servicenow_config.table_name)}"
+    incident_payload = _build_live_scenario_ticket_payload(servicenow_config, scenario_name)
+    incident_request = urllib.request.Request(
+        incident_url,
+        data=json.dumps(incident_payload).encode("utf-8"),
+        headers=_build_servicenow_request_headers(servicenow_config.username, servicenow_config.password),
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(incident_request, timeout=CONNECTIVITY_TEST_TIMEOUT_SECONDS) as incident_response:
+            raw_payload = json.loads(incident_response.read().decode("utf-8"))
+    except urllib.error.HTTPError as incident_http_error:
+        error_payload = incident_http_error.read().decode("utf-8", errors="ignore")
+        raise RuntimeError(
+            f"ServiceNow incident creation failed (HTTP {incident_http_error.code}): {error_payload}"
+        )
+    except Exception as incident_exception:
+        raise RuntimeError(f"ServiceNow incident creation failed: {incident_exception}")
+
+    created_record = raw_payload.get("result") if isinstance(raw_payload, dict) else None
+    if not isinstance(created_record, dict):
+        raise RuntimeError("ServiceNow incident creation response did not include a result object.")
+    incident_number = str(created_record.get("number") or "").strip()
+    incident_sys_id = str(created_record.get("sys_id") or "").strip()
+    if not incident_number or not incident_sys_id:
+        raise RuntimeError("ServiceNow incident creation response is missing number/sys_id fields.")
+
+    expected_behavior = (
+        "This ticket should pass validation and continue without Product Owner intervention."
+        if scenario_name == LIVE_TEST_SCENARIO_READY_PATH
+        else "This ticket should trigger a Product Owner clarification question on the configured route."
+    )
+    return LiveScenarioCreateResponse(
+        scenario_name=scenario_name,
+        incident_number=incident_number,
+        incident_sys_id=incident_sys_id,
+        expected_behavior=expected_behavior,
+    )
 
 
 # ── Workflow endpoints ─────────────────────────────────────────────────────────
@@ -825,6 +1074,24 @@ async def update_servicenow_config(
     return _servicenow_to_response(new_servicenow)
 
 
+@app.get("/api/config/servicenow/fields", response_model=list[ServiceNowFieldOptionResponse])
+async def get_servicenow_field_options(store: StoreDep) -> list[ServiceNowFieldOptionResponse]:
+    """Return ServiceNow field labels for watcher mapping dropdowns in the PO admin UI."""
+    logger.info("GET /api/config/servicenow/fields")
+    active_config = store.get_active_config()
+    if active_config is None or active_config.servicenow is None:
+        raise HTTPException(
+            status_code=400,
+            detail="No ServiceNow configuration found. Save ServiceNow settings first.",
+        )
+    try:
+        return _fetch_servicenow_table_fields(active_config.servicenow)
+    except ValueError as input_validation_error:
+        raise HTTPException(status_code=400, detail=str(input_validation_error))
+    except RuntimeError as lookup_error:
+        raise HTTPException(status_code=502, detail=str(lookup_error))
+
+
 @app.put("/api/config/jira", response_model=JiraConfigResponse)
 async def update_jira_config(
     jira_request: JiraConfigRequest, store: StoreDep
@@ -885,6 +1152,29 @@ async def update_validation_config(
     return _validation_to_response(new_validation)
 
 
+@app.put("/api/config/workflow-blueprint", response_model=WorkflowBlueprintConfigResponse)
+async def update_workflow_blueprint_config(
+    workflow_blueprint_request: WorkflowBlueprintConfigRequest, store: StoreDep
+) -> WorkflowBlueprintConfigResponse:
+    """Save no-freeform Workflow Builder structure with strict branch-path validation."""
+    logger.info("PUT /api/config/workflow-blueprint")
+    try:
+        _validate_workflow_blueprint_payload(workflow_blueprint_request)
+    except ValueError as workflow_validation_error:
+        raise HTTPException(status_code=422, detail=str(workflow_validation_error))
+
+    active_config = _get_or_create_default_full_config(store)
+    new_workflow_blueprint = WorkflowBlueprintConfig(
+        pipeline_steps=list(workflow_blueprint_request.pipeline_steps),
+        is_not_ready_path_enabled=workflow_blueprint_request.is_not_ready_path_enabled,
+        ready_path_steps=list(workflow_blueprint_request.ready_path_steps),
+        not_ready_path_steps=list(workflow_blueprint_request.not_ready_path_steps),
+    )
+    updated_config = dataclasses.replace(active_config, workflow_blueprint=new_workflow_blueprint)
+    store.upsert_full_config(updated_config)
+    return _workflow_blueprint_to_response(new_workflow_blueprint)
+
+
 @app.put("/api/config/runtime", response_model=RuntimeExperienceResponse)
 async def update_runtime_config(
     runtime_request: RuntimeExperienceRequest, store: StoreDep
@@ -896,6 +1186,30 @@ async def update_runtime_config(
     updated_config = dataclasses.replace(active_config, runtime=new_runtime)
     store.upsert_full_config(updated_config)
     return _runtime_to_response(new_runtime)
+
+
+@app.post("/api/test/live-scenarios/{scenario_name}", response_model=LiveScenarioCreateResponse, status_code=201)
+async def create_live_test_scenario_incident(
+    scenario_name: str,
+    store: StoreDep,
+) -> LiveScenarioCreateResponse:
+    """Create a real ServiceNow incident for ready-path or HITL-path runtime validation."""
+    logger.info("POST /api/test/live-scenarios/%s", scenario_name)
+    if scenario_name not in SUPPORTED_LIVE_TEST_SCENARIOS:
+        supported_list = ", ".join(sorted(SUPPORTED_LIVE_TEST_SCENARIOS))
+        raise HTTPException(status_code=400, detail=f"Unsupported scenario '{scenario_name}'. Supported values: {supported_list}.")
+    active_config = store.get_active_config()
+    if active_config is None or active_config.servicenow is None:
+        raise HTTPException(
+            status_code=400,
+            detail="No ServiceNow configuration found. Save ServiceNow settings first.",
+        )
+    try:
+        return _create_servicenow_incident_record(active_config.servicenow, scenario_name)
+    except ValueError as input_validation_error:
+        raise HTTPException(status_code=400, detail=str(input_validation_error))
+    except RuntimeError as creation_error:
+        raise HTTPException(status_code=502, detail=str(creation_error))
 
 
 @app.post("/api/config/channels", response_model=NotificationChannelResponse, status_code=201)

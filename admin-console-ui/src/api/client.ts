@@ -14,6 +14,7 @@ import type {
   JiraConfig,
   RunnerConfig,
   ValidationConfig,
+  WorkflowBlueprintConfig,
   NotificationChannel,
   AdminConsoleConfig,
   ConversationPolicyConfig,
@@ -21,12 +22,28 @@ import type {
   RuntimeExperienceConfig,
   RuntimeStatus,
   LifecycleTimelineEntry,
+  ServiceNowFieldOption,
+  LiveScenarioResult,
 } from '../types';
 
 // ── Constants ──────────────────────────────────────────────────────────────
 
 const API_BASE_URL = '/api';
 const REQUEST_TIMEOUT_MS = 10_000;
+type ConnectionTestResult = { success: boolean; message: string };
+
+function extractApiDetailMessage(rawDetail: unknown): string | null {
+  if (typeof rawDetail === 'string' && rawDetail.trim().length > 0) {
+    return rawDetail;
+  }
+  if (Array.isArray(rawDetail) && rawDetail.length > 0) {
+    const firstDetail = rawDetail[0] as Record<string, unknown>;
+    if (typeof firstDetail?.msg === 'string' && firstDetail.msg.trim().length > 0) {
+      return firstDetail.msg;
+    }
+  }
+  return null;
+}
 
 // ── Mock data (used only for pages that are not being rebuilt) ────────────
 
@@ -161,7 +178,7 @@ function buildUserFriendlyErrorMessage(error: unknown): string {
       return 'The requested item was not found.';
     }
     if (error.response?.status === 422) {
-      return 'Invalid data submitted. Please check your input.';
+      return extractApiDetailMessage(error.response?.data?.detail) ?? 'Invalid data submitted. Please check your input.';
     }
     if (error.response?.status && error.response.status >= 500) {
       return 'A server error occurred. Please try again later.';
@@ -382,6 +399,32 @@ function mapValidationToApi(config: ValidationConfig): Record<string, unknown> {
   };
 }
 
+/** Maps workflow blueprint config from API snake_case shape to TypeScript interface */
+function mapWorkflowBlueprintFromApi(raw: Record<string, unknown>): WorkflowBlueprintConfig {
+  return {
+    pipelineSteps: Array.isArray(raw['pipeline_steps'])
+      ? (raw['pipeline_steps'] as WorkflowBlueprintConfig['pipelineSteps'])
+      : ['intake', 'validation', 'gap_analysis', 'hitl_pause', 'jira_create', 'servicenow_writeback'],
+    isNotReadyPathEnabled: Boolean(raw['is_not_ready_path_enabled'] ?? true),
+    readyPathSteps: Array.isArray(raw['ready_path_steps'])
+      ? (raw['ready_path_steps'] as WorkflowBlueprintConfig['readyPathSteps'])
+      : ['jira_create', 'servicenow_writeback'],
+    notReadyPathSteps: Array.isArray(raw['not_ready_path_steps'])
+      ? (raw['not_ready_path_steps'] as WorkflowBlueprintConfig['notReadyPathSteps'])
+      : ['gap_analysis', 'hitl_pause'],
+  };
+}
+
+/** Maps workflow blueprint config from TypeScript interface to API snake_case shape */
+function mapWorkflowBlueprintToApi(config: WorkflowBlueprintConfig): Record<string, unknown> {
+  return {
+    pipeline_steps: config.pipelineSteps,
+    is_not_ready_path_enabled: config.isNotReadyPathEnabled,
+    ready_path_steps: config.readyPathSteps,
+    not_ready_path_steps: config.notReadyPathSteps,
+  };
+}
+
 /** Maps a notification channel from the API's snake_case shape to our TypeScript interface */
 function mapChannelFromApi(raw: Record<string, unknown>): NotificationChannel {
   return {
@@ -416,6 +459,7 @@ function mapConversationPolicyFromApi(raw: Record<string, unknown>): Conversatio
     escalationSlaMinutes: Number(raw['escalation_sla_minutes'] ?? 240),
     isAutoRejectEnabled: Boolean(raw['is_auto_reject_enabled'] ?? true),
     isReopenAllowed: Boolean(raw['is_reopen_allowed'] ?? true),
+    multiResponsePolicy: String(raw['multi_response_policy'] ?? 'first_response_wins') as ConversationPolicyConfig['multiResponsePolicy'],
     plainLanguageGuidance: String(
       raw['plain_language_guidance'] ??
       'Ask one clear question at a time in plain language and wait for the Product Owner response.',
@@ -431,6 +475,7 @@ function mapConversationPolicyToApi(config: ConversationPolicyConfig): Record<st
     escalation_sla_minutes: config.escalationSlaMinutes,
     is_auto_reject_enabled: config.isAutoRejectEnabled,
     is_reopen_allowed: config.isReopenAllowed,
+    multi_response_policy: config.multiResponsePolicy,
     plain_language_guidance: config.plainLanguageGuidance,
   };
 }
@@ -470,6 +515,20 @@ function mapRuntimeFromApi(raw: Record<string, unknown>): RuntimeExperienceConfi
       (raw['conversation_policy'] as Record<string, unknown>) ?? {},
     ),
     aiRuntime: mapAiRuntimeFromApi((raw['ai_runtime'] as Record<string, unknown>) ?? {}),
+  };
+}
+
+/** Maps connectivity test responses from API shape to the UI-friendly result shape. */
+function mapConnectionTestFromApi(raw: Record<string, unknown>): ConnectionTestResult {
+  if ('success' in raw || 'message' in raw) {
+    return {
+      success: Boolean(raw['success'] ?? false),
+      message: String(raw['message'] ?? ''),
+    };
+  }
+  return {
+    success: Boolean(raw['is_reachable'] ?? false),
+    message: String(raw['status_message'] ?? ''),
   };
 }
 
@@ -600,6 +659,9 @@ export async function getAdminConfig(): Promise<AdminConsoleConfig> {
       (raw['validation'] as Record<string, unknown>) ?? {}
     ),
     runtime: mapRuntimeFromApi((raw['runtime'] as Record<string, unknown>) ?? {}),
+    workflowBlueprint: mapWorkflowBlueprintFromApi(
+      (raw['workflow_blueprint'] as Record<string, unknown>) ?? {},
+    ),
     notificationChannels: Array.isArray(raw['notification_channels'])
       ? (raw['notification_channels'] as Record<string, unknown>[]).map(mapChannelFromApi)
       : [],
@@ -613,6 +675,15 @@ export async function saveServiceNowConfig(config: ServiceNowConfig): Promise<Se
     mapServiceNowToApi(config),
   );
   return mapServiceNowFromApi(response.data);
+}
+
+/** Retrieves ServiceNow field labels for dropdown-based field mapping in the UI */
+export async function getServiceNowFieldOptions(): Promise<ServiceNowFieldOption[]> {
+  const response = await httpClient.get<Array<Record<string, unknown>>>('/config/servicenow/fields');
+  return response.data.map((rawFieldOption) => ({
+    fieldName: String(rawFieldOption['field_name'] ?? ''),
+    fieldLabel: String(rawFieldOption['field_label'] ?? ''),
+  }));
 }
 
 /** Saves the Jira connection settings and returns the updated config */
@@ -640,6 +711,21 @@ export async function saveValidationConfig(config: ValidationConfig): Promise<Va
     mapValidationToApi(config),
   );
   return mapValidationFromApi(response.data);
+}
+
+/** Saves Workflow Builder blueprint settings and returns validated saved config */
+export async function saveWorkflowBlueprintConfig(
+  config: WorkflowBlueprintConfig,
+): Promise<WorkflowBlueprintConfig> {
+  try {
+    const response = await httpClient.put<Record<string, unknown>>(
+      '/config/workflow-blueprint',
+      mapWorkflowBlueprintToApi(config),
+    );
+    return mapWorkflowBlueprintFromApi(response.data);
+  } catch (error) {
+    throw new Error(buildUserFriendlyErrorMessage(error));
+  }
 }
 
 /** Saves PO-facing runtime settings and returns the updated runtime configuration */
@@ -679,29 +765,45 @@ export async function deleteNotificationChannel(channelName: string): Promise<vo
 }
 
 /** Tests the ServiceNow connection using the currently saved credentials */
-export async function testServiceNowConnection(): Promise<{ success: boolean; message: string }> {
-  const response = await httpClient.post<{ success: boolean; message: string }>(
+export async function testServiceNowConnection(): Promise<ConnectionTestResult> {
+  const response = await httpClient.post<Record<string, unknown>>(
     '/config/test-servicenow',
   );
-  return response.data;
+  return mapConnectionTestFromApi(response.data);
 }
 
 /** Tests the Jira connection using the currently saved credentials */
-export async function testJiraConnection(): Promise<{ success: boolean; message: string }> {
-  const response = await httpClient.post<{ success: boolean; message: string }>(
+export async function testJiraConnection(): Promise<ConnectionTestResult> {
+  const response = await httpClient.post<Record<string, unknown>>(
     '/config/test-jira',
   );
-  return response.data;
+  return mapConnectionTestFromApi(response.data);
 }
 
 /** Sends a test message to the named notification channel */
 export async function testNotificationChannel(
   channelName: string,
-): Promise<{ success: boolean; message: string }> {
-  const response = await httpClient.post<{ success: boolean; message: string }>(
+): Promise<ConnectionTestResult> {
+  const response = await httpClient.post<Record<string, unknown>>(
     `/config/test-notification/${encodeURIComponent(channelName)}`,
   );
-  return response.data;
+  return mapConnectionTestFromApi(response.data);
+}
+
+/** Creates a real ServiceNow incident for the requested live runtime scenario */
+export async function createLiveScenarioIncident(
+  scenarioName: LiveScenarioResult['scenarioName'],
+): Promise<LiveScenarioResult> {
+  const response = await httpClient.post<Record<string, unknown>>(
+    `/test/live-scenarios/${encodeURIComponent(scenarioName)}`,
+  );
+  const raw = response.data;
+  return {
+    scenarioName: String(raw['scenario_name'] ?? scenarioName) as LiveScenarioResult['scenarioName'],
+    incidentNumber: String(raw['incident_number'] ?? ''),
+    incidentSysId: String(raw['incident_sys_id'] ?? ''),
+    expectedBehavior: String(raw['expected_behavior'] ?? ''),
+  };
 }
 
 // ── Notification Routes API ───────────────────────────────────────────────

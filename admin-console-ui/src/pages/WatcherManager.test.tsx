@@ -84,6 +84,34 @@ vi.mock('../api/client', () => ({
   saveRunnerConfig: vi.fn().mockResolvedValue(mockAdminConfig.runner),
   testServiceNowConnection: vi.fn().mockResolvedValue({ success: true, message: 'Connected' }),
   testJiraConnection: vi.fn().mockResolvedValue({ success: true, message: 'Connected' }),
+  getStopEvents: vi.fn().mockResolvedValue([
+    {
+      id: 'se-001',
+      workflowId: 'INC0012345',
+      workflowName: 'INC0012345',
+      reason: 'Missing criteria',
+      summary: 'Need PO clarification',
+      checkpointId: 'checkpoint-se-001',
+      createdAt: new Date().toISOString(),
+      status: 'pending',
+      resolvedAt: null,
+      resolvedAction: null,
+      resolutionNotes: null,
+      responderEmail: null,
+      payload: {
+        poQuestions: ['What is the launch date?'],
+        poResponses: null,
+        poResponseTimestamp: null,
+        ticketId: 'INC0012345',
+      },
+    },
+  ]),
+  createLiveScenarioIncident: vi.fn().mockResolvedValue({
+    scenarioName: 'ready_path',
+    incidentNumber: 'INC0012345',
+    incidentSysId: 'sysid-ready-123',
+    expectedBehavior: 'This ticket should pass validation and continue without Product Owner intervention.',
+  }),
 }));
 
 function renderPage() {
@@ -172,5 +200,23 @@ describe('WatcherManager (System Configuration) page', () => {
       expect(testServiceNowConnection).toHaveBeenCalledOnce();
     });
     expect(await screen.findByText(/Connected/i)).toBeInTheDocument();
+  });
+
+  it('Test tab shows execution log entries after running a live scenario', async () => {
+    const { createLiveScenarioIncident } = await import('../api/client');
+    renderPage();
+    await screen.findByText('System Configuration');
+
+    await userEvent.click(screen.getByRole('tab', { name: 'Test' }));
+    await userEvent.click(screen.getByRole('button', { name: /Run Ready Path Test/i }));
+
+    await waitFor(() => {
+      expect(createLiveScenarioIncident).toHaveBeenCalledWith('ready_path');
+    });
+    expect((await screen.findAllByText(/Execution Log/i)).length).toBeGreaterThan(0);
+    expect(screen.getByText(/Starting ready_path scenario test run/i)).toBeInTheDocument();
+    expect(screen.getByText(/Calling \/api\/test\/live-scenarios\/ready_path/i)).toBeInTheDocument();
+    expect(screen.getByText(/Created incident INC0012345/i)).toBeInTheDocument();
+    expect(await screen.findByText(/Tracking workflow progression for INC0012345/i)).toBeInTheDocument();
   });
 });

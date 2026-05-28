@@ -52,6 +52,12 @@ const { mockAdminConfig, mockValidationConfig } = vi.hoisted(() => {
           temperature: 0.2,
         },
       },
+      workflowBlueprint: {
+        pipelineSteps: ['intake', 'validation', 'gap_analysis', 'hitl_pause', 'jira_create', 'servicenow_writeback'],
+        isNotReadyPathEnabled: true,
+        readyPathSteps: ['jira_create', 'servicenow_writeback'],
+        notReadyPathSteps: ['gap_analysis', 'hitl_pause'],
+      },
       notificationChannels: [],
     },
   };
@@ -60,6 +66,7 @@ const { mockAdminConfig, mockValidationConfig } = vi.hoisted(() => {
 vi.mock('../api/client', () => ({
   getAdminConfig: vi.fn().mockResolvedValue(mockAdminConfig),
   saveValidationConfig: vi.fn().mockResolvedValue(mockValidationConfig),
+  saveWorkflowBlueprintConfig: vi.fn().mockResolvedValue(mockAdminConfig.workflowBlueprint),
   getWorkflows: vi.fn().mockResolvedValue([
     {
       id: 'wf-1',
@@ -163,5 +170,45 @@ describe('WorkflowEditor page', () => {
 
     await userEvent.click(screen.getByRole('tab', { name: 'Gap Analysis Templates' }));
     expect(await screen.findByText('Incident Triage Workflow')).toBeInTheDocument();
+  });
+
+  it('renders Workflow Builder tab', async () => {
+    renderPage();
+    await screen.findByText('Save Rules');
+
+    await userEvent.click(screen.getByRole('tab', { name: 'Workflow Builder' }));
+    expect(await screen.findByText(/Save Workflow Blueprint/i)).toBeInTheDocument();
+    expect(await screen.findByText(/Workflow Builder Guide/i)).toBeInTheDocument();
+    expect(await screen.findByText(/Save-time guardrails/i)).toBeInTheDocument();
+  });
+
+  it('Workflow Builder save calls saveWorkflowBlueprintConfig and shows success message', async () => {
+    const { saveWorkflowBlueprintConfig } = await import('../api/client');
+    renderPage();
+    await screen.findByText('Save Rules');
+
+    await userEvent.click(screen.getByRole('tab', { name: 'Workflow Builder' }));
+    await userEvent.click(screen.getByRole('button', { name: /Save Workflow Blueprint/i }));
+
+    await waitFor(() => {
+      expect(saveWorkflowBlueprintConfig).toHaveBeenCalledOnce();
+    });
+    expect(await screen.findByText(/Workflow blueprint saved successfully/i)).toBeInTheDocument();
+  });
+
+  it('Workflow Builder shows backend validation error details', async () => {
+    const { saveWorkflowBlueprintConfig } = await import('../api/client');
+    vi.mocked(saveWorkflowBlueprintConfig).mockRejectedValueOnce(
+      new Error('ready_path_steps must include jira_create before servicenow_writeback.'),
+    );
+
+    renderPage();
+    await screen.findByText('Save Rules');
+    await userEvent.click(screen.getByRole('tab', { name: 'Workflow Builder' }));
+    await userEvent.click(screen.getByRole('button', { name: /Save Workflow Blueprint/i }));
+
+    expect(
+      await screen.findByText(/ready_path_steps must include jira_create before servicenow_writeback/i),
+    ).toBeInTheDocument();
   });
 });

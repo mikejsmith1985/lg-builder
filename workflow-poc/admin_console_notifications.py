@@ -18,6 +18,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 import json
 import logging
+import time
 from typing import TYPE_CHECKING, Protocol
 
 import requests
@@ -49,6 +50,7 @@ ADMIN_CONSOLE_BASE_URL = "http://localhost:3000"
 
 # Default HTTP timeout for all outbound webhook POST calls.
 WEBHOOK_REQUEST_TIMEOUT_SECONDS = 10.0
+DEFAULT_DUPLICATE_CHECKPOINT_COOLDOWN_SECONDS = 120.0
 
 from admin_console_models import (
     WorkflowNotificationRouteDefinition,
@@ -140,11 +142,14 @@ def _build_discord_checkpoint_message(checkpoint: WorkflowCheckpoint) -> str:
     checkpoint_state = _extract_checkpoint_state(checkpoint)
     question_lines = _format_checkpoint_questions(checkpoint_state.get("po_questions", []))
     return (
+        "👋 Hi team — I need Product Owner input before I can continue this workflow.\n"
         f"\u23f8 **Workflow paused for review:** {checkpoint.task_name}\n"
         f"Checkpoint: `{checkpoint.checkpoint_id}`\n"
         f"Agent: {checkpoint.agent_role} | Status: {checkpoint.approval_status}\n"
         f"Review at: {ADMIN_CONSOLE_BASE_URL}\n"
-        f"Reply format: `checkpoint: {checkpoint.checkpoint_id} approve|modify|reject <your notes>`\n"
+        "Reply options:\n"
+        f"- Conversational (recommended): `checkpoint: {checkpoint.checkpoint_id} approve|modify|reject <answer to Question 1>`\n"
+        "- Batch: reply once with all answers if you already have them.\n"
         f"Questions:\n{question_lines}"
     )
 
@@ -161,10 +166,25 @@ def _extract_checkpoint_state(checkpoint: WorkflowCheckpoint) -> dict[str, objec
 
 
 def _format_checkpoint_questions(gap_questions: list[str] | object) -> str:
-    """Render the workflow questions as a human-friendly numbered list."""
+    """Render conversational first-question focus with optional full list for power users."""
     if not isinstance(gap_questions, list) or not gap_questions:
         return "1. No additional clarification questions were generated."
-    return "\n".join(f"{question_index}. {question_text}" for question_index, question_text in enumerate(gap_questions, start=1))
+
+    total_question_count = len(gap_questions)
+    first_question_text = str(gap_questions[0]).strip()
+    if total_question_count == 1:
+        return f"Question 1 of 1:\n1. {first_question_text}"
+
+    remaining_question_lines = "\n".join(
+        f"{question_index}. {str(question_text).strip()}"
+        for question_index, question_text in enumerate(gap_questions[1:], start=2)
+    )
+    return (
+        f"Question 1 of {total_question_count}:\n"
+        f"1. {first_question_text}\n"
+        "Remaining questions (optional to answer now):\n"
+        f"{remaining_question_lines}"
+    )
 
 
 class ConsoleNotifier:
@@ -382,12 +402,27 @@ class MultiChannelNotifier:
     operators know exactly which channels delivered the message.
     """
 
-    def __init__(self, notifiers: list):
+    def __init__(
+        self,
+        notifiers: list,
+        duplicate_checkpoint_cooldown_seconds: float = DEFAULT_DUPLICATE_CHECKPOINT_COOLDOWN_SECONDS,
+    ):
         # Accept any list of objects that satisfy HITLNotificationAdapter structurally
         self._notifiers = notifiers
+        self._duplicate_checkpoint_cooldown_seconds = max(0.0, duplicate_checkpoint_cooldown_seconds)
+        self._checkpoint_dispatch_timestamps: dict[str, float] = {}
 
     def notify_checkpoint_created(self, checkpoint: WorkflowCheckpoint) -> None:
         """Fan out to every configured notifier, isolating individual failures."""
+        checkpoint_identifier = str(checkpoint.checkpoint_id).strip()
+        if self._should_skip_duplicate_checkpoint_notification(checkpoint_identifier):
+            logger.info(
+                "Skipping duplicate HITL notification for checkpoint %s within %.1fs cooldown window.",
+                checkpoint_identifier,
+                self._duplicate_checkpoint_cooldown_seconds,
+            )
+            return
+
         for notifier in self._notifiers:
             notifier_class_name = type(notifier).__name__
             try:
@@ -405,6 +440,20 @@ class MultiChannelNotifier:
                     checkpoint.checkpoint_id,
                     dispatch_error,
                 )
+
+        if checkpoint_identifier:
+            self._checkpoint_dispatch_timestamps[checkpoint_identifier] = time.monotonic()
+
+    def _should_skip_duplicate_checkpoint_notification(self, checkpoint_identifier: str) -> bool:
+        """Block duplicate sends for the same checkpoint ID during a short cooldown window."""
+        if not checkpoint_identifier or self._duplicate_checkpoint_cooldown_seconds <= 0:
+            return False
+
+        now_monotonic_seconds = time.monotonic()
+        last_dispatch_timestamp = self._checkpoint_dispatch_timestamps.get(checkpoint_identifier)
+        if last_dispatch_timestamp is None:
+            return False
+        return (now_monotonic_seconds - last_dispatch_timestamp) < self._duplicate_checkpoint_cooldown_seconds
 
 
 # ── Factory ────────────────────────────────────────────────────────────────────

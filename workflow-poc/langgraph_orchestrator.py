@@ -20,6 +20,15 @@ from intake_logic import ServiceNowApiError
 from langgraph.graph import END, StateGraph
 from hitl_coordinator import HITLCoordinator
 from observability import WorkflowObservabilityTracer
+from admin_console_models import (
+    WORKFLOW_STEP_GAP_ANALYSIS,
+    WORKFLOW_STEP_HITL_PAUSE,
+    WORKFLOW_STEP_INTAKE,
+    WORKFLOW_STEP_JIRA_CREATE,
+    WORKFLOW_STEP_SERVICENOW_WRITEBACK,
+    WORKFLOW_STEP_VALIDATION,
+    WorkflowBlueprintConfig,
+)
 from schemas import (
     GapAnalysisResult,
     JiraContent,
@@ -147,6 +156,7 @@ class LangGraphWorkflowOrchestrator:
         hitl_coordinator: Optional[HITLCoordinator] = None,
         servicenow_outbound: Optional[Any] = None,
         observability_tracer: Optional[WorkflowObservabilityTracer] = None,
+        workflow_blueprint: Optional[WorkflowBlueprintConfig] = None,
     ):
         self.intake_service = intake_service
         self.validator_service = validator_service
@@ -156,6 +166,7 @@ class LangGraphWorkflowOrchestrator:
         self.hitl_coordinator = hitl_coordinator
         self.servicenow_outbound = servicenow_outbound
         self.observability_tracer = observability_tracer or WorkflowObservabilityTracer.from_environment()
+        self.workflow_blueprint = workflow_blueprint or WorkflowBlueprintConfig.default()
         self.compiled_workflow_graph = self._create_compiled_workflow_graph()
 
     async def run_workflow(
@@ -187,13 +198,16 @@ class LangGraphWorkflowOrchestrator:
             if finalized_route_name == "ready_path":
                 await self._persist_state(run_id, finalized_ticket_state)
                 self._emit_trace_event(run_id, "WORKFLOW_COMPLETED", "ORCHESTRATION", {"route": "ready_path"})
-            else:
+            elif was_interrupted:
                 self._emit_trace_event(
                     run_id,
                     "WORKFLOW_INTERRUPTED",
                     "ORCHESTRATION",
                     {"route": "not_ready_path", "checkpoint_id": final_checkpoint_id},
                 )
+            else:
+                await self._persist_state(run_id, finalized_ticket_state)
+                self._emit_trace_event(run_id, "WORKFLOW_FAILED", "ORCHESTRATION", {"route": finalized_route_name})
 
             return WorkflowExecutionResult(
                 run_id=run_id,
@@ -248,13 +262,16 @@ class LangGraphWorkflowOrchestrator:
             if finalized_route_name == "ready_path":
                 await self._persist_state(run_id, finalized_ticket_state)
                 self._emit_trace_event(run_id, "WORKFLOW_COMPLETED", "ORCHESTRATION", {"route": "ready_path"})
-            else:
+            elif was_interrupted:
                 self._emit_trace_event(
                     run_id,
                     "WORKFLOW_INTERRUPTED",
                     "ORCHESTRATION",
                     {"route": "not_ready_path", "checkpoint_id": final_checkpoint_id},
                 )
+            else:
+                await self._persist_state(run_id, finalized_ticket_state)
+                self._emit_trace_event(run_id, "WORKFLOW_FAILED", "ORCHESTRATION", {"route": finalized_route_name})
 
             return WorkflowExecutionResult(
                 run_id=run_id,
@@ -309,21 +326,57 @@ class LangGraphWorkflowOrchestrator:
         )
 
     def _create_compiled_workflow_graph(self):
+        step_id_to_node_name = {
+            WORKFLOW_STEP_INTAKE: "intake_node",
+            WORKFLOW_STEP_VALIDATION: "validation_node",
+            WORKFLOW_STEP_GAP_ANALYSIS: "gap_analysis_node",
+            WORKFLOW_STEP_HITL_PAUSE: "hitl_pause_node",
+            WORKFLOW_STEP_JIRA_CREATE: "jira_create_node",
+            WORKFLOW_STEP_SERVICENOW_WRITEBACK: "servicenow_writeback_node",
+        }
+        ready_path_node_names = [
+            step_id_to_node_name[step_id]
+            for step_id in self.workflow_blueprint.ready_path_steps
+            if step_id in step_id_to_node_name
+        ]
+        not_ready_path_node_names = [
+            step_id_to_node_name[step_id]
+            for step_id in self.workflow_blueprint.not_ready_path_steps
+            if step_id in step_id_to_node_name
+        ]
         workflow_graph = StateGraph(OrchestrationGraphState)
         workflow_graph.add_node("intake_node", self._run_graph_intake_node)
         workflow_graph.add_node("validation_node", self._run_graph_validation_node)
-        workflow_graph.add_node("jira_node", self._run_graph_jira_node)
-        workflow_graph.add_node("gap_node", self._run_graph_gap_node)
+        workflow_graph.add_node("gap_analysis_node", self._run_graph_gap_analysis_node)
+        workflow_graph.add_node("hitl_pause_node", self._run_graph_hitl_pause_node)
+        workflow_graph.add_node("jira_create_node", self._run_graph_jira_create_node)
+        workflow_graph.add_node("servicenow_writeback_node", self._run_graph_servicenow_writeback_node)
+        workflow_graph.add_node("error_node", self._run_graph_error_node)
         workflow_graph.set_entry_point("intake_node")
         workflow_graph.add_edge("intake_node", "validation_node")
+        ready_path_entry_node_name = ready_path_node_names[0] if ready_path_node_names else "error_node"
+        not_ready_path_entry_node_name = (
+            not_ready_path_node_names[0]
+            if self.workflow_blueprint.is_not_ready_path_enabled and not_ready_path_node_names
+            else "error_node"
+        )
         workflow_graph.add_conditional_edges(
             "validation_node",
             self._determine_post_validation_route,
-            {"jira_node": "jira_node", "gap_node": "gap_node"},
+            {"ready_path": ready_path_entry_node_name, "not_ready_path": not_ready_path_entry_node_name, "error_path": "error_node"},
         )
-        workflow_graph.add_edge("jira_node", END)
-        workflow_graph.add_edge("gap_node", END)
+        self._add_linear_path_edges(workflow_graph, ready_path_node_names)
+        self._add_linear_path_edges(workflow_graph, not_ready_path_node_names)
+        workflow_graph.add_edge("error_node", END)
         return workflow_graph.compile()
+
+    def _add_linear_path_edges(self, workflow_graph: StateGraph, path_node_names: list[str]) -> None:
+        """Attach consecutive edges for one route path and terminate at END."""
+        if not path_node_names:
+            return
+        for current_node_name, next_node_name in zip(path_node_names, path_node_names[1:]):
+            workflow_graph.add_edge(current_node_name, next_node_name)
+        workflow_graph.add_edge(path_node_names[-1], END)
 
     async def _run_graph_intake_node(self, graph_state: OrchestrationGraphState) -> OrchestrationGraphState:
         if graph_state.get("should_skip_intake"):
@@ -340,24 +393,46 @@ class LangGraphWorkflowOrchestrator:
         await self._run_validation_phase(graph_state["ticket_state"])
         return graph_state
 
-    async def _run_graph_jira_node(self, graph_state: OrchestrationGraphState) -> OrchestrationGraphState:
+    async def _run_graph_jira_create_node(self, graph_state: OrchestrationGraphState) -> OrchestrationGraphState:
         await self._run_jira_phase(graph_state["ticket_state"])
+        return graph_state
+
+    async def _run_graph_servicenow_writeback_node(self, graph_state: OrchestrationGraphState) -> OrchestrationGraphState:
+        await self._run_servicenow_writeback_phase(graph_state["ticket_state"])
+        graph_state["ticket_state"].workflow_status = WorkflowStatus.COMPLETED
         graph_state["route_name"] = "ready_path"
         graph_state["is_interrupted"] = False
         graph_state["interruption_checkpoint_id"] = None
         return graph_state
 
-    async def _run_graph_gap_node(self, graph_state: OrchestrationGraphState) -> OrchestrationGraphState:
-        checkpoint_id = await self._run_not_ready_phase(graph_state["run_id"], graph_state["ticket_state"])
+    async def _run_graph_gap_analysis_node(self, graph_state: OrchestrationGraphState) -> OrchestrationGraphState:
+        await self._run_gap_analysis_phase(graph_state["ticket_state"])
+        return graph_state
+
+    async def _run_graph_hitl_pause_node(self, graph_state: OrchestrationGraphState) -> OrchestrationGraphState:
+        checkpoint_id = await self._run_hitl_pause_phase(graph_state["run_id"], graph_state["ticket_state"])
         graph_state["route_name"] = "not_ready_path"
         graph_state["is_interrupted"] = True
         graph_state["interruption_checkpoint_id"] = checkpoint_id
         return graph_state
 
+    async def _run_graph_error_node(self, graph_state: OrchestrationGraphState) -> OrchestrationGraphState:
+        self._set_error_state(
+            graph_state["ticket_state"],
+            "WORKFLOW_BLUEPRINT",
+            "Workflow blueprint cannot execute this route. Update Workflow Builder configuration.",
+        )
+        graph_state["route_name"] = "error_path"
+        graph_state["is_interrupted"] = False
+        graph_state["interruption_checkpoint_id"] = None
+        return graph_state
+
     def _determine_post_validation_route(self, graph_state: OrchestrationGraphState) -> str:
         if graph_state["ticket_state"].is_ready:
-            return "jira_node"
-        return "gap_node"
+            return "ready_path"
+        if self.workflow_blueprint.is_not_ready_path_enabled:
+            return "not_ready_path"
+        return "error_path"
 
     async def _run_validation_phase(self, ticket_state: TicketState) -> None:
         ticket_state.workflow_status = WorkflowStatus.VALIDATING
@@ -389,7 +464,7 @@ class LangGraphWorkflowOrchestrator:
             },
         )
 
-    async def _run_not_ready_phase(self, run_id: str, ticket_state: TicketState) -> str:
+    async def _run_gap_analysis_phase(self, ticket_state: TicketState) -> None:
         gap_response = await self.gap_service.process_request(
             {
                 "ticket_title": ticket_state.raw_title,
@@ -404,6 +479,10 @@ class LangGraphWorkflowOrchestrator:
         gap_analysis = GapAnalysisResult.model_validate(gap_response["gap_analysis"])
         ticket_state.gap_analysis = gap_analysis
         ticket_state.po_questions = [question.question_text for question in gap_analysis.questions]
+        ticket_state.workflow_status = WorkflowStatus.NOT_READY
+
+    async def _run_hitl_pause_phase(self, run_id: str, ticket_state: TicketState) -> str:
+        """Pause a not-ready workflow and persist the interruption checkpoint."""
         ticket_state.workflow_status = WorkflowStatus.WAITING_PO_INPUT
         checkpoint_id = self._create_interrupt_checkpoint(ticket_state)
         self._append_audit_entry(ticket_state, "INTERRUPT_FOR_PO_INPUT", f"Checkpoint: {checkpoint_id}")
@@ -438,9 +517,7 @@ class LangGraphWorkflowOrchestrator:
         ticket_state.jira_issue_id = jira_response.get("jira_issue_id")
         ticket_state.jira_issue_url = jira_response.get("jira_issue_url")
         ticket_state.jira_creation_timestamp = self._create_timestamp()
-        ticket_state.workflow_status = WorkflowStatus.COMPLETED
-        if self._should_run_servicenow_writeback(ticket_state):
-            await self._run_servicenow_writeback_phase(ticket_state)
+        ticket_state.workflow_status = WorkflowStatus.CREATING_JIRA
         self._append_audit_entry(
             ticket_state,
             "JIRA_COMPLETE",

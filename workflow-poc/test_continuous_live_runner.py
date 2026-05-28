@@ -6,12 +6,16 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
+import os
 from pathlib import Path
 import sys
 
 import pytest
 
 from continuous_live_runner import (
+    _apply_runtime_ai_environment_settings,
+    _apply_runtime_live_integration_environment_settings,
+    _build_hitl_notification_adapter,
     SQLiteActiveWorkflowRunRegistry,
     SQLiteProcessedTicketRegistry,
     _parse_arguments,
@@ -20,6 +24,16 @@ from continuous_live_runner import (
     wait_for_checkpoint_resolution,
 )
 from schemas import TicketState, WorkflowStatus
+from admin_console_models import (
+    AdminConsoleConfig,
+    AIRuntimeConfig,
+    ConversationPolicyConfig,
+    JiraConnectionConfig,
+    NotificationChannelConfig,
+    RuntimeExperienceConfig,
+    ServiceNowConnectionConfig,
+)
+from admin_console_notifications import ConsoleNotifier, MultiChannelNotifier
 
 
 @dataclass
@@ -51,6 +65,19 @@ class _FakeServiceNowApiClient:
     def fetch_recent_tickets(self, limit: int = 10, query: str = "active=true") -> list[dict]:
         del limit, query
         return self.recent_ticket_payloads
+
+
+class _FakeServiceNowApiClientWithQueryCapture:
+    """Stub ServiceNow client that records the requested query and limit."""
+
+    def __init__(self):
+        self.recorded_limit: int | None = None
+        self.recorded_query: str | None = None
+
+    def fetch_recent_tickets(self, limit: int = 10, query: str = "active=true") -> list[dict]:
+        self.recorded_limit = limit
+        self.recorded_query = query
+        return []
 
 
 class _FakeStateCheckpointer:
@@ -161,6 +188,27 @@ async def test_single_poll_iteration_processes_only_new_tickets():
     assert {outcome.ticket_identifier for outcome in iteration_outcomes} == {"INC-001", "INC-002"}
     assert processed_ticket_identifiers == {"INC-001", "INC-002", "INC-003"}
     assert orchestrator.resume_invocations == ["run-interrupted"]
+
+
+@pytest.mark.asyncio
+async def test_single_poll_iteration_uses_configured_query_filter_and_limit():
+    """GIVEN poll query settings WHEN iteration runs THEN ServiceNow fetch uses the configured values."""
+    service_now_api_client = _FakeServiceNowApiClientWithQueryCapture()
+    orchestrator = _FakeWorkflowOrchestrator()
+    processed_ticket_identifiers: set[str] = set()
+
+    iteration_outcomes = await run_single_poll_iteration(
+        service_now_api_client=service_now_api_client,
+        workflow_orchestrator=orchestrator,
+        processed_ticket_identifiers=processed_ticket_identifiers,
+        auto_resume_not_ready=False,
+        poll_ticket_limit=3,
+        poll_query_filter="active=true^ORDERBYDESCsys_created_on",
+    )
+
+    assert iteration_outcomes == []
+    assert service_now_api_client.recorded_limit == 3
+    assert service_now_api_client.recorded_query == "active=true^ORDERBYDESCsys_created_on"
 
 
 def test_parse_arguments_defaults_auto_resume_to_false(monkeypatch):
@@ -321,6 +369,119 @@ async def test_single_poll_iteration_resumes_persisted_interrupted_workflow_afte
 
 
 @pytest.mark.asyncio
+async def test_single_poll_iteration_non_blocking_wait_continues_polling_new_tickets(monkeypatch, tmp_path):
+    """GIVEN an unresolved active run WHEN wait-forever mode is enabled THEN polling still processes new tickets."""
+    service_now_api_client = _FakeServiceNowApiClient([{"number": "INC-001"}])
+    workflow_orchestrator = _FakeWorkflowOrchestrator(
+        persisted_states={
+            "run-interrupted": TicketState(
+                ticket_id="INC-002",
+                raw_title="Pending review",
+                raw_description="Awaiting Product Owner response.",
+                po_questions=["What is the launch date?"],
+                workflow_status=WorkflowStatus.WAITING_PO_INPUT,
+                created_timestamp="2026-05-27T19:00:00Z",
+                updated_timestamp="2026-05-27T19:00:00Z",
+            ).model_dump(mode="json"),
+        }
+    )
+    processed_ticket_identifiers: set[str] = set()
+    active_workflow_run_registry = SQLiteActiveWorkflowRunRegistry(str(tmp_path / "workflow_state.sqlite3"))
+    active_workflow_run_registry.upsert_active_run(
+        ticket_identifier="INC-002",
+        run_id="run-interrupted",
+        checkpoint_id="checkpoint-interrupted",
+        route_name="not_ready_path",
+    )
+
+    async def fake_wait_for_checkpoint_resolution(
+        checkpoint_directory: str,
+        checkpoint_id: str,
+        wait_timeout_seconds: float = 0.0,
+        poll_interval_seconds: float = 15.0,
+        external_resolution_refresh=None,
+    ):
+        del checkpoint_directory, checkpoint_id, wait_timeout_seconds, poll_interval_seconds, external_resolution_refresh
+        return None
+
+    monkeypatch.setattr(
+        "continuous_live_runner.wait_for_checkpoint_resolution",
+        fake_wait_for_checkpoint_resolution,
+    )
+
+    iteration_outcomes = await run_single_poll_iteration(
+        service_now_api_client=service_now_api_client,
+        workflow_orchestrator=workflow_orchestrator,
+        processed_ticket_identifiers=processed_ticket_identifiers,
+        auto_resume_not_ready=False,
+        active_workflow_run_registry=active_workflow_run_registry,
+        checkpoint_directory=str(tmp_path),
+        human_decision_wait_seconds=0.0,
+    )
+
+    assert len(iteration_outcomes) == 1
+    assert iteration_outcomes[0].ticket_identifier == "INC-001"
+    assert active_workflow_run_registry.list_active_runs()[0].ticket_identifier == "INC-002"
+    assert "INC-001" in processed_ticket_identifiers
+
+
+@pytest.mark.asyncio
+async def test_single_poll_iteration_skips_recent_ticket_that_already_has_active_run(monkeypatch, tmp_path):
+    """GIVEN an unresolved active run WHEN polling returns the same ticket THEN runner does not re-run it."""
+    service_now_api_client = _FakeServiceNowApiClient([{"number": "INC-002"}])
+    workflow_orchestrator = _FakeWorkflowOrchestrator(
+        persisted_states={
+            "run-interrupted": TicketState(
+                ticket_id="INC-002",
+                raw_title="Pending review",
+                raw_description="Awaiting Product Owner response.",
+                po_questions=["What is the launch date?"],
+                workflow_status=WorkflowStatus.WAITING_PO_INPUT,
+                created_timestamp="2026-05-27T19:00:00Z",
+                updated_timestamp="2026-05-27T19:00:00Z",
+            ).model_dump(mode="json"),
+        }
+    )
+    processed_ticket_identifiers: set[str] = set()
+    active_workflow_run_registry = SQLiteActiveWorkflowRunRegistry(str(tmp_path / "workflow_state.sqlite3"))
+    active_workflow_run_registry.upsert_active_run(
+        ticket_identifier="INC-002",
+        run_id="run-interrupted",
+        checkpoint_id="checkpoint-interrupted",
+        route_name="not_ready_path",
+    )
+
+    async def fake_wait_for_checkpoint_resolution(
+        checkpoint_directory: str,
+        checkpoint_id: str,
+        wait_timeout_seconds: float = 0.0,
+        poll_interval_seconds: float = 15.0,
+        external_resolution_refresh=None,
+    ):
+        del checkpoint_directory, checkpoint_id, wait_timeout_seconds, poll_interval_seconds, external_resolution_refresh
+        return None
+
+    monkeypatch.setattr(
+        "continuous_live_runner.wait_for_checkpoint_resolution",
+        fake_wait_for_checkpoint_resolution,
+    )
+
+    iteration_outcomes = await run_single_poll_iteration(
+        service_now_api_client=service_now_api_client,
+        workflow_orchestrator=workflow_orchestrator,
+        processed_ticket_identifiers=processed_ticket_identifiers,
+        auto_resume_not_ready=False,
+        active_workflow_run_registry=active_workflow_run_registry,
+        checkpoint_directory=str(tmp_path),
+        human_decision_wait_seconds=0.0,
+    )
+
+    assert iteration_outcomes == []
+    assert workflow_orchestrator.run_invocations == []
+    assert active_workflow_run_registry.list_active_runs()[0].ticket_identifier == "INC-002"
+
+
+@pytest.mark.asyncio
 async def test_single_poll_iteration_keeps_waiting_when_resume_interrupts_again(monkeypatch, tmp_path):
     """GIVEN a resumed workflow interrupts again WHEN human approval continues THEN the new checkpoint is also resolved."""
     service_now_api_client = _FakeServiceNowApiClient([{"number": "INC-002"}])
@@ -406,6 +567,7 @@ async def test_single_poll_iteration_leaves_ticket_pending_when_follow_up_checkp
         processed_ticket_identifiers=processed_ticket_identifiers,
         auto_resume_not_ready=False,
         checkpoint_directory=str(tmp_path),
+        human_decision_wait_seconds=300.0,
         is_auto_reject_enabled=False,
     )
 
@@ -451,6 +613,7 @@ async def test_single_poll_iteration_auto_rejects_when_follow_up_checkpoint_time
         processed_ticket_identifiers=processed_ticket_identifiers,
         auto_resume_not_ready=False,
         checkpoint_directory=str(tmp_path),
+        human_decision_wait_seconds=300.0,
         is_auto_reject_enabled=True,
     )
 
@@ -582,3 +745,208 @@ async def test_run_continuous_live_runner_surfaces_mcp_block_reason(monkeypatch,
             auto_resume_not_ready=False,
             checkpoint_directory=str(tmp_path),
         )
+
+
+@pytest.mark.asyncio
+async def test_run_continuous_live_runner_loads_store_before_live_env_check(monkeypatch, tmp_path):
+    """GIVEN live env vars are set by store loader WHEN runner starts THEN readiness check sees hydrated values."""
+    for environment_name in (
+        "JIRA_BASE_URL",
+        "JIRA_USERNAME",
+        "JIRA_API_TOKEN",
+        "SERVICE_NOW_INSTANCE_URL",
+        "SERVICE_NOW_USERNAME",
+        "SERVICE_NOW_PASSWORD",
+        "JIRA_PROJECT_KEY",
+    ):
+        monkeypatch.delenv(environment_name, raising=False)
+
+    def fake_load_runner_config_from_store():
+        os.environ["JIRA_BASE_URL"] = "https://example.atlassian.net"
+        os.environ["JIRA_USERNAME"] = "jira-admin"
+        os.environ["JIRA_API_TOKEN"] = "jira-token"
+        os.environ["SERVICE_NOW_INSTANCE_URL"] = "https://example.service-now.com"
+        os.environ["SERVICE_NOW_USERNAME"] = "snow-admin"
+        os.environ["SERVICE_NOW_PASSWORD"] = "snow-password"
+        os.environ["JIRA_PROJECT_KEY"] = "SBRO"
+        return (15.0, 0.0, 0, True, "anthropic", "ANTHROPIC_API_KEY")
+
+    def fake_ensure_live_integration_environment():
+        assert os.getenv("JIRA_BASE_URL") == "https://example.atlassian.net"
+        assert os.getenv("SERVICE_NOW_INSTANCE_URL") == "https://example.service-now.com"
+        return {
+            "can_use_live_integrations": True,
+            "missing_required_runtime_items": [],
+        }
+
+    class _FakeLiveServiceNowClient:
+        """Placeholder live client so the runner can be constructed in isolation."""
+
+    class _FakeLiveWorkflowOrchestrator:
+        """Placeholder orchestrator so the runner can be constructed in isolation."""
+
+        def __init__(self, *args, **kwargs):
+            del args, kwargs
+
+    async def fake_run_single_poll_iteration(**kwargs):
+        del kwargs
+        raise KeyboardInterrupt()
+
+    async def fake_sleep(seconds: float):
+        del seconds
+        return None
+
+    monkeypatch.setattr("continuous_live_runner._load_runner_config_from_store", fake_load_runner_config_from_store)
+    monkeypatch.setattr(
+        "continuous_live_runner.ensure_live_integration_environment",
+        fake_ensure_live_integration_environment,
+    )
+    monkeypatch.setattr("continuous_live_runner._create_live_service", lambda *args, **kwargs: object())
+    monkeypatch.setattr("continuous_live_runner.create_service_now_record_client", lambda: _FakeLiveServiceNowClient())
+    monkeypatch.setattr("continuous_live_runner.ServiceNowOutboundIntegration", lambda: object())
+    monkeypatch.setattr("continuous_live_runner.SQLiteProcessedTicketRegistry", lambda database_path: object())
+    monkeypatch.setattr("continuous_live_runner.LangGraphWorkflowOrchestrator", _FakeLiveWorkflowOrchestrator)
+    monkeypatch.setattr("continuous_live_runner.run_single_poll_iteration", fake_run_single_poll_iteration)
+    monkeypatch.setattr("continuous_live_runner.asyncio.sleep", fake_sleep)
+
+    await run_continuous_live_runner(
+        poll_interval_seconds=1.0,
+        auto_resume_not_ready=False,
+        checkpoint_directory=str(tmp_path),
+    )
+
+
+def test_apply_runtime_ai_environment_settings_sets_selected_provider(monkeypatch):
+    """GIVEN runtime config provider selection WHEN applied THEN only selected provider key remains active."""
+    monkeypatch.setenv("OPENAI_API_KEY", "openai-live-key")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "anthropic-old-key")
+    monkeypatch.setenv("GEMINI_API_KEY", "gemini-old-key")
+    config = AdminConsoleConfig(
+        config_id="test-config",
+        config_name="Test Config",
+        runtime=RuntimeExperienceConfig(
+            ai_runtime=AIRuntimeConfig(
+                ai_provider="openai",
+                model_name="gpt-4.1",
+                credential_reference="FORGE_VAULT:OPENAI_API_KEY",
+            ),
+            conversation_policy=ConversationPolicyConfig(),
+        )
+    )
+
+    selected_provider, credential_reference = _apply_runtime_ai_environment_settings(config)
+
+    assert selected_provider == "openai"
+    assert credential_reference == "OPENAI_API_KEY"
+    assert os.getenv("MODEL_NAME") == "gpt-4.1"
+    assert os.getenv("OPENAI_API_KEY") == "openai-live-key"
+    assert os.getenv("ANTHROPIC_API_KEY") is None
+    assert os.getenv("GEMINI_API_KEY") is None
+
+
+def test_apply_runtime_live_integration_environment_settings_sets_missing_env_from_store(monkeypatch):
+    """GIVEN missing live integration env vars WHEN store config exists THEN env vars are hydrated from config."""
+    for environment_name in (
+        "JIRA_BASE_URL",
+        "JIRA_USERNAME",
+        "JIRA_API_TOKEN",
+        "JIRA_PROJECT_KEY",
+        "SERVICE_NOW_INSTANCE_URL",
+        "SERVICE_NOW_USERNAME",
+        "SERVICE_NOW_PASSWORD",
+        "SNOW_DEV_ADMIN_URL",
+        "SNOW_DEV_ADMIN_USERNAME",
+        "SNOW_DEV_ADMIN_PASSWORD",
+    ):
+        monkeypatch.delenv(environment_name, raising=False)
+
+    active_config = AdminConsoleConfig(
+        config_id="live-config",
+        config_name="Live Config",
+        jira=JiraConnectionConfig(
+            base_url="https://example.atlassian.net",
+            username="jira-admin",
+            api_token="jira-token",
+            project_key="SBRO",
+        ),
+        servicenow=ServiceNowConnectionConfig(
+            instance_url="https://example.service-now.com",
+            username="snow-admin",
+            password="snow-password",
+        ),
+    )
+
+    update_summary = _apply_runtime_live_integration_environment_settings(active_config)
+
+    assert update_summary["was_jira_base_url_set_from_store"] is True
+    assert update_summary["was_service_now_url_set_from_store"] is True
+    assert os.getenv("JIRA_BASE_URL") == "https://example.atlassian.net"
+    assert os.getenv("JIRA_USERNAME") == "jira-admin"
+    assert os.getenv("JIRA_API_TOKEN") == "jira-token"
+    assert os.getenv("JIRA_PROJECT_KEY") == "SBRO"
+    assert os.getenv("SERVICE_NOW_INSTANCE_URL") == "https://example.service-now.com"
+    assert os.getenv("SERVICE_NOW_USERNAME") == "snow-admin"
+    assert os.getenv("SERVICE_NOW_PASSWORD") == "snow-password"
+    assert os.getenv("SNOW_DEV_ADMIN_URL") == "https://example.service-now.com"
+    assert os.getenv("SNOW_DEV_ADMIN_USERNAME") == "snow-admin"
+    assert os.getenv("SNOW_DEV_ADMIN_PASSWORD") == "snow-password"
+
+
+def test_build_hitl_notification_adapter_uses_full_config_channels(monkeypatch):
+    """GIVEN full config has enabled stop-notify channel WHEN building adapter THEN full-config channels are used."""
+    configured_channels = [
+        NotificationChannelConfig(
+            channel_name="discord-main",
+            platform="discord",
+            webhook_url="https://discord.test/webhook",
+            is_enabled=True,
+            notify_on_stop=True,
+        )
+    ]
+    active_config = AdminConsoleConfig(
+        config_id="cfg-live",
+        config_name="Live Config",
+        notification_channels=configured_channels,
+    )
+
+    class _FakeStore:
+        def get_active_config(self):
+            return active_config
+
+        def list_notification_routes(self):
+            return []
+
+    notifier_calls: list[tuple[str, str]] = []
+
+    def fake_create_notifier(platform: str, webhook_url: str):
+        notifier_calls.append((platform, webhook_url))
+        return object()
+
+    monkeypatch.setattr("continuous_live_runner.AdminConsoleStore", lambda: _FakeStore())
+    monkeypatch.setattr("continuous_live_runner.NotifierFactory.create_notifier", fake_create_notifier)
+
+    adapter = _build_hitl_notification_adapter("unused")
+
+    assert isinstance(adapter, MultiChannelNotifier)
+    assert notifier_calls == [("discord", "https://discord.test/webhook")]
+
+
+def test_build_hitl_notification_adapter_falls_back_to_console_when_no_channels(monkeypatch):
+    """GIVEN no configured channels WHEN building adapter THEN console fallback is used."""
+
+    class _FakeStore:
+        def get_active_config(self):
+            return AdminConsoleConfig(
+                config_id="cfg-empty",
+                config_name="Empty Config",
+                notification_channels=[],
+            )
+
+        def list_notification_routes(self):
+            return []
+
+    monkeypatch.setattr("continuous_live_runner.AdminConsoleStore", lambda: _FakeStore())
+
+    adapter = _build_hitl_notification_adapter("unused")
+
+    assert isinstance(adapter, ConsoleNotifier)

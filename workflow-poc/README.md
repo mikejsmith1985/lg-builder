@@ -229,6 +229,25 @@ DISCORD_CHANNEL_ID=123456789012345678
 
 When configured, the runner posts the checkpoint questions to Discord, watches the channel for a human reply that includes the checkpoint id, and writes that reply back into the checkpoint file so the workflow can resume from the same response.
 
+### Teams reply bridge
+
+If you want Product Owners or architects to respond from Microsoft Teams, configure the Graph polling bridge:
+
+```bash
+TEAMS_GRAPH_ACCESS_TOKEN=your_graph_access_token
+TEAMS_TEAM_ID=your_team_id
+TEAMS_CHANNEL_ID=your_channel_id
+```
+
+The runner will poll Teams messages for checkpoint replies and apply them to workflow checkpoints the same way as Discord.
+
+### Multi-channel HITL response policy
+
+Runtime settings now support `multi_response_policy` with these values:
+- `first_response_wins` (default): first valid response resolves the checkpoint; later responses are ignored
+- `latest_response_wins`: later responses can override earlier ones when they arrive later in time
+- `primary_channel_only`: only replies from the configured `primary_channel_platform` are accepted
+
 ## Cost Estimate
 
 For this POC (per run):

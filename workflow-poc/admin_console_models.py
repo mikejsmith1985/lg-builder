@@ -24,6 +24,22 @@ DEFAULT_CHECKPOINT_DIRECTORY = ".hitl_checkpoints"
 LEGACY_HUMAN_WAIT_TIMEOUT_SECONDS = 300.0
 LEGACY_MAX_AUTO_RESUME_ATTEMPTS = 3
 DEFAULT_STORAGE_FILE_NAME = "admin_console.sqlite3"
+WORKFLOW_STEP_INTAKE = "intake"
+WORKFLOW_STEP_VALIDATION = "validation"
+WORKFLOW_STEP_GAP_ANALYSIS = "gap_analysis"
+WORKFLOW_STEP_HITL_PAUSE = "hitl_pause"
+WORKFLOW_STEP_JIRA_CREATE = "jira_create"
+WORKFLOW_STEP_SERVICENOW_WRITEBACK = "servicenow_writeback"
+ALLOWED_WORKFLOW_STEP_IDS = frozenset(
+    {
+        WORKFLOW_STEP_INTAKE,
+        WORKFLOW_STEP_VALIDATION,
+        WORKFLOW_STEP_GAP_ANALYSIS,
+        WORKFLOW_STEP_HITL_PAUSE,
+        WORKFLOW_STEP_JIRA_CREATE,
+        WORKFLOW_STEP_SERVICENOW_WRITEBACK,
+    }
+)
 
 
 class WorkflowResponseAction(str, Enum):
@@ -584,6 +600,7 @@ class ConversationPolicyConfig:
     escalation_sla_minutes: int = 240
     is_auto_reject_enabled: bool = True
     is_reopen_allowed: bool = True
+    multi_response_policy: str = "first_response_wins"
     plain_language_guidance: str = (
         "Ask one clear question at a time in plain language and wait for the Product Owner response."
     )
@@ -601,6 +618,7 @@ class ConversationPolicyConfig:
             escalation_sla_minutes=int(payload.get("escalation_sla_minutes", 240)),
             is_auto_reject_enabled=bool(payload.get("is_auto_reject_enabled", True)),
             is_reopen_allowed=bool(payload.get("is_reopen_allowed", True)),
+            multi_response_policy=str(payload.get("multi_response_policy", "first_response_wins")),
             plain_language_guidance=str(
                 payload.get(
                     "plain_language_guidance",
@@ -666,6 +684,51 @@ class RuntimeExperienceConfig:
 
 
 @dataclass(frozen=True)
+class WorkflowBlueprintConfig:
+    """Workflow Builder structure for selecting and ordering the fixed MVP workflow step catalog."""
+
+    pipeline_steps: list[str] = field(default_factory=list)
+    is_not_ready_path_enabled: bool = True
+    ready_path_steps: list[str] = field(default_factory=list)
+    not_ready_path_steps: list[str] = field(default_factory=list)
+
+    @classmethod
+    def default(cls) -> WorkflowBlueprintConfig:
+        """Return the default workflow blueprint matching existing intake/validation/gap/Jira flow behavior."""
+        return cls(
+            pipeline_steps=[
+                WORKFLOW_STEP_INTAKE,
+                WORKFLOW_STEP_VALIDATION,
+                WORKFLOW_STEP_GAP_ANALYSIS,
+                WORKFLOW_STEP_HITL_PAUSE,
+                WORKFLOW_STEP_JIRA_CREATE,
+                WORKFLOW_STEP_SERVICENOW_WRITEBACK,
+            ],
+            is_not_ready_path_enabled=True,
+            ready_path_steps=[WORKFLOW_STEP_JIRA_CREATE, WORKFLOW_STEP_SERVICENOW_WRITEBACK],
+            not_ready_path_steps=[WORKFLOW_STEP_GAP_ANALYSIS, WORKFLOW_STEP_HITL_PAUSE],
+        )
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize the workflow blueprint to JSON-friendly data."""
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, payload: dict[str, Any]) -> WorkflowBlueprintConfig:
+        """Rehydrate workflow blueprint settings from a JSON-compatible payload."""
+        if not payload:
+            return cls.default()
+        return cls(
+            pipeline_steps=list(payload.get("pipeline_steps", cls.default().pipeline_steps)),
+            is_not_ready_path_enabled=bool(
+                payload.get("is_not_ready_path_enabled", cls.default().is_not_ready_path_enabled)
+            ),
+            ready_path_steps=list(payload.get("ready_path_steps", cls.default().ready_path_steps)),
+            not_ready_path_steps=list(payload.get("not_ready_path_steps", cls.default().not_ready_path_steps)),
+        )
+
+
+@dataclass(frozen=True)
 class AdminConsoleConfig:
     """
     Top-level config object combining all sub-configs for the workflow.
@@ -683,6 +746,7 @@ class AdminConsoleConfig:
     runner: RunnerConfig = field(default_factory=RunnerConfig)
     validation: ValidationKeywordConfig = field(default_factory=ValidationKeywordConfig)
     runtime: RuntimeExperienceConfig = field(default_factory=RuntimeExperienceConfig)
+    workflow_blueprint: WorkflowBlueprintConfig = field(default_factory=WorkflowBlueprintConfig.default)
     # Typed as plain list so JSON round-trips remain simple; elements are NotificationChannelConfig.
     notification_channels: list = field(default_factory=list)
 
@@ -700,6 +764,7 @@ class AdminConsoleConfig:
         runner = RunnerConfig.from_dict(payload.get("runner") or {})
         validation = ValidationKeywordConfig.from_dict(payload.get("validation") or {})
         runtime = RuntimeExperienceConfig.from_dict(payload.get("runtime") or {})
+        workflow_blueprint = WorkflowBlueprintConfig.from_dict(payload.get("workflow_blueprint") or {})
         channels = [
             NotificationChannelConfig.from_dict(channel_data)
             for channel_data in payload.get("notification_channels", [])
@@ -713,5 +778,6 @@ class AdminConsoleConfig:
             runner=runner,
             validation=validation,
             runtime=runtime,
+            workflow_blueprint=workflow_blueprint,
             notification_channels=channels,
         )

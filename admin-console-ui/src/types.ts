@@ -97,6 +97,20 @@ export interface ServiceNowConfig {
   webhookSecret: string;
 }
 
+/** ServiceNow table field metadata used to render PO-friendly mapping dropdowns */
+export interface ServiceNowFieldOption {
+  fieldName: string;
+  fieldLabel: string;
+}
+
+/** Response payload for one-click live ServiceNow test scenarios */
+export interface LiveScenarioResult {
+  scenarioName: 'ready_path' | 'hitl_path';
+  incidentNumber: string;
+  incidentSysId: string;
+  expectedBehavior: string;
+}
+
 /** Connection settings for the Jira issue tracker integration */
 export interface JiraConfig {
   baseUrl: string;
@@ -128,6 +142,23 @@ export interface ValidationConfig {
   maxGapQuestions: number;
 }
 
+/** Fixed step catalog IDs supported by the Workflow Builder MVP */
+export type WorkflowStepId =
+  | 'intake'
+  | 'validation'
+  | 'gap_analysis'
+  | 'hitl_pause'
+  | 'jira_create'
+  | 'servicenow_writeback';
+
+/** Saved workflow blueprint structure managed by the no-freeform Workflow Builder UI */
+export interface WorkflowBlueprintConfig {
+  pipelineSteps: WorkflowStepId[];
+  isNotReadyPathEnabled: boolean;
+  readyPathSteps: WorkflowStepId[];
+  notReadyPathSteps: WorkflowStepId[];
+}
+
 /** Platform values supported for webhook notification channels */
 export type NotificationPlatform = 'discord' | 'teams' | 'slack' | 'webex';
 
@@ -149,6 +180,7 @@ export interface ConversationPolicyConfig {
   escalationSlaMinutes: number;
   isAutoRejectEnabled: boolean;
   isReopenAllowed: boolean;
+  multiResponsePolicy: 'first_response_wins' | 'latest_response_wins' | 'primary_channel_only';
   plainLanguageGuidance: string;
 }
 
@@ -188,5 +220,6 @@ export interface AdminConsoleConfig {
   runner: RunnerConfig;
   validation: ValidationConfig;
   runtime: RuntimeExperienceConfig;
+  workflowBlueprint: WorkflowBlueprintConfig;
   notificationChannels: NotificationChannel[];
 }
