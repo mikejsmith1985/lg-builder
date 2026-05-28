@@ -35,16 +35,30 @@ from admin_console_models import (
 
 
 DEFAULT_ADMIN_CONSOLE_STORAGE_DIRECTORY = ".workflow_admin"
+DEFAULT_STORAGE_ENVIRONMENT_VARIABLE_NAME = "ADMIN_CONSOLE_DB_PATH"
+DEFAULT_SHARED_DATABASE_FILE_NAME = "admin.sqlite3"
+MODULE_DIRECTORY_PATH = os.path.dirname(os.path.abspath(__file__))
+DEFAULT_SHARED_DATABASE_PATH = os.path.join(MODULE_DIRECTORY_PATH, DEFAULT_SHARED_DATABASE_FILE_NAME)
+LEGACY_DEFAULT_DATABASE_PATH = os.path.join(DEFAULT_ADMIN_CONSOLE_STORAGE_DIRECTORY, DEFAULT_STORAGE_FILE_NAME)
+
+
+def resolve_default_database_path() -> str:
+    """Resolve the default SQLite path shared across API and runner processes."""
+    configured_database_path = os.environ.get(DEFAULT_STORAGE_ENVIRONMENT_VARIABLE_NAME)
+    if configured_database_path:
+        return configured_database_path
+    if os.path.exists(DEFAULT_SHARED_DATABASE_PATH):
+        return DEFAULT_SHARED_DATABASE_PATH
+    if os.path.exists(LEGACY_DEFAULT_DATABASE_PATH):
+        return LEGACY_DEFAULT_DATABASE_PATH
+    return DEFAULT_SHARED_DATABASE_PATH
 
 
 class AdminConsoleStore:
     """Persist admin-console configuration and workflow stop history in SQLite."""
 
     def __init__(self, database_path: str | None = None):
-        self.database_path = database_path or os.path.join(
-            DEFAULT_ADMIN_CONSOLE_STORAGE_DIRECTORY,
-            DEFAULT_STORAGE_FILE_NAME,
-        )
+        self.database_path = database_path or resolve_default_database_path()
         database_directory = os.path.dirname(self.database_path)
         if database_directory:
             os.makedirs(database_directory, exist_ok=True)

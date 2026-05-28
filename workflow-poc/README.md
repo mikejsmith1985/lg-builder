@@ -97,7 +97,12 @@ The admin console provides a full-featured web interface for managing workflows,
 docker-compose up -d
 ```
 
-The web UI will be available at **http://localhost:3000**.
+This starts:
+- **admin-ui** at `http://localhost:3000`
+- **admin-api** at `http://localhost:8000`
+- **workflow-runner** (continuous ServiceNow polling, stop-event generation, and Discord bridge loop)
+
+The runner requires live integration credentials (ServiceNow, Jira, and optional Discord bot/channel) in environment variables or vault auto-injection.
 
 **Local Development:**
 

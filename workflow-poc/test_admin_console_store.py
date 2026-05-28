@@ -4,6 +4,7 @@ Tests for the SQLite-backed admin console store.
 
 from __future__ import annotations
 
+import os
 import tempfile
 
 from admin_console_models import (
@@ -13,7 +14,12 @@ from admin_console_models import (
     WorkflowStopResponse,
     WorkflowWatcherDefinition,
 )
-from admin_console_store import AdminConsoleStore
+from admin_console_store import (
+    AdminConsoleStore,
+    DEFAULT_SHARED_DATABASE_PATH,
+    LEGACY_DEFAULT_DATABASE_PATH,
+    resolve_default_database_path,
+)
 
 
 def test_store_seeds_default_configuration_when_empty():
@@ -65,3 +71,37 @@ def test_store_persists_watchers_routes_and_stop_history():
         assert store.list_watchers()[0].watcher_name == "servicenow"
         assert store.list_notification_routes()[0].route_name == "discord"
         assert store.list_pending_stop_events()[0].workflow_name == "default"
+
+
+def test_resolve_default_database_path_prefers_environment_override(monkeypatch):
+    """GIVEN ADMIN_CONSOLE_DB_PATH is set WHEN resolving defaults THEN that path is used."""
+    configured_database_path = r"C:\temp\custom-admin.sqlite3"
+    monkeypatch.setenv("ADMIN_CONSOLE_DB_PATH", configured_database_path)
+
+    resolved_database_path = resolve_default_database_path()
+
+    assert resolved_database_path == configured_database_path
+
+
+def test_resolve_default_database_path_defaults_to_shared_path_when_no_files_exist(monkeypatch):
+    """GIVEN no env override and no existing db files WHEN resolving defaults THEN shared path is selected."""
+    monkeypatch.delenv("ADMIN_CONSOLE_DB_PATH", raising=False)
+    monkeypatch.setattr(os.path, "exists", lambda candidate_path: False)
+
+    resolved_database_path = resolve_default_database_path()
+
+    assert resolved_database_path == DEFAULT_SHARED_DATABASE_PATH
+
+
+def test_resolve_default_database_path_uses_legacy_path_when_shared_missing(monkeypatch):
+    """GIVEN legacy db exists and shared db missing WHEN resolving defaults THEN legacy path is reused."""
+    monkeypatch.delenv("ADMIN_CONSOLE_DB_PATH", raising=False)
+
+    def fake_path_exists(candidate_path: str) -> bool:
+        return candidate_path == LEGACY_DEFAULT_DATABASE_PATH
+
+    monkeypatch.setattr(os.path, "exists", fake_path_exists)
+
+    resolved_database_path = resolve_default_database_path()
+
+    assert resolved_database_path == LEGACY_DEFAULT_DATABASE_PATH

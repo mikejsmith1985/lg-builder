@@ -63,12 +63,9 @@ from admin_console_models import (
     WorkflowStopResponse,
     WorkflowWatcherDefinition,
 )
-from admin_console_store import AdminConsoleStore
+from admin_console_store import AdminConsoleStore, resolve_default_database_path
 
 # ── Constants ──────────────────────────────────────────────────────────────────
-
-# Production database lives alongside the rest of the workflow-poc artefacts.
-PRODUCTION_DATABASE_PATH = r"C:\ProjectsWin\DBAI\workflow-poc\admin.sqlite3"
 
 # Vite dev server origin added automatically so local frontend development works out of the box.
 CORS_DEV_ORIGIN = "http://localhost:5173"
@@ -107,7 +104,7 @@ async def _application_lifespan(fastapi_app: FastAPI):
     pattern since version 0.93 for managing startup side-effects.
     """
     global _console_store
-    database_path = os.environ.get("ADMIN_CONSOLE_DB_PATH", PRODUCTION_DATABASE_PATH)
+    database_path = resolve_default_database_path()
     _console_store = AdminConsoleStore(database_path=database_path)
     logger.info("Admin console store initialized at %s", database_path)
     yield
@@ -1107,4 +1104,3 @@ async def clear_test_stop_events(store: StoreDep) -> None:
         # The store doesn't have a delete method, so we'll need to work around this
         # For now, just log that we're clearing
         logger.info("Would clear event: %s", event.id)
-
