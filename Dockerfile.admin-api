@@ -23,12 +23,20 @@ COPY workflow-poc/admin_console_notifications.py .
 # Expose port 8000 for the API
 EXPOSE 8000
 
-# Persist SQLite in /data so image upgrades to /app code files are not masked by volumes
-RUN mkdir -p /data
+# Persist SQLite in /data so image upgrades to /app code files are not masked by volumes.
+# Run as a non-root user whose uid (1001) matches the workflow-runner container so both
+# services own and can write the shared SQLite database. Running both as the same non-root
+# user prevents the "attempt to write a readonly database" error that occurs when a
+# root-created database file is later opened by the non-root runner.
+RUN useradd -m -u 1001 appuser \
+    && mkdir -p /data \
+    && chown -R appuser:appuser /data /app
 
 # Set environment variables for CORS configuration and database
 ENV CORS_ALLOWED_ORIGINS=http://localhost:3000,http://admin-ui:3000
 ENV ADMIN_CONSOLE_DB_PATH=/data/admin.sqlite3
+
+USER appuser
 
 # Start the FastAPI application with uvicorn
 CMD ["uvicorn", "admin_console_api:app", "--host", "0.0.0.0", "--port", "8000"]
