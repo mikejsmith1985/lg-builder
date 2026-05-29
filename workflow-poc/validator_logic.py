@@ -342,7 +342,11 @@ class RequirementsValidatorOrchestrator:
         if llm_result is None:
             return rule_result
 
-        return self._merge_results(rule_result, llm_result)
+        # The LLM is the semantic Definition of Ready judge: when it returns a verdict it is
+        # authoritative, so a well-described requirement is accepted on meaning even when it
+        # lacks the exact keywords the rule-based check looks for. The deterministic rules
+        # remain the fallback whenever no model is configured or the call fails.
+        return llm_result
 
     def get_validation_schema(self) -> dict[str, Any]:
         """Return the ValidationResult schema for external enforcement and documentation."""
@@ -351,42 +355,3 @@ class RequirementsValidatorOrchestrator:
     def _should_skip_llm(self, raw_description: str) -> bool:
         word_count = len(raw_description.split())
         return word_count < self.min_word_count_for_llm_validation
-
-    def _merge_results(
-        self,
-        rule_result: ValidationResult,
-        llm_result: ValidationResult,
-    ) -> ValidationResult:
-        merged_business_value = rule_result.business_value_found and llm_result.business_value_found
-        merged_user_persona = (
-            rule_result.user_persona_identified and llm_result.user_persona_identified
-        )
-        merged_acceptance_criteria = (
-            rule_result.acceptance_criteria_explicit and llm_result.acceptance_criteria_explicit
-        )
-        merged_system_constraints = (
-            rule_result.system_constraints_identified and llm_result.system_constraints_identified
-        )
-
-        merged_missing_criteria = sorted(
-            set(rule_result.missing_criteria).union(llm_result.missing_criteria)
-        )
-        merged_is_ready = not merged_missing_criteria
-        merged_justification = (
-            "Rule-based and LLM validation agree that all criteria are satisfied."
-            if merged_is_ready
-            else "Combined validation failed. Missing criteria: "
-            + ", ".join(merged_missing_criteria)
-            + "."
-        )
-
-        return ValidationResult(
-            is_ready=merged_is_ready,
-            business_value_found=merged_business_value,
-            user_persona_identified=merged_user_persona,
-            acceptance_criteria_explicit=merged_acceptance_criteria,
-            system_constraints_identified=merged_system_constraints,
-            missing_criteria=merged_missing_criteria,
-            justification=merged_justification,
-            criteria_details=rule_result.criteria_details,
-        )

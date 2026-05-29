@@ -90,8 +90,9 @@ def test_orchestrator_is_deterministic_for_incomplete_requests():
     assert first_result.model_dump() == second_result.model_dump()
 
 
-def test_orchestrator_combines_rule_and_llm_results_conservatively():
-    """GIVEN LLM + rules WHEN merged THEN the final result remains strict and safe."""
+def test_orchestrator_treats_llm_verdict_as_authoritative_when_available():
+    """GIVEN an LLM verdict WHEN validating THEN the LLM's semantic judgment decides readiness,
+    even rescuing a requirement the keyword-only rules would have marked not-ready."""
     llm_response_payload = {
         "is_ready": True,
         "business_value_found": True,
@@ -99,28 +100,41 @@ def test_orchestrator_combines_rule_and_llm_results_conservatively():
         "acceptance_criteria_explicit": True,
         "system_constraints_identified": True,
         "missing_criteria": [],
-        "justification": "Looks complete from model analysis.",
+        "justification": "All criteria are clearly satisfied in plain language.",
         "criteria_details": [],
     }
     llm_client = MockStructuredLlmClient(llm_response_payload)
     validator_orchestrator = RequirementsValidatorOrchestrator(llm_client=llm_client)
 
+    # Description is long enough to trigger the LLM path but phrased without rule keywords
+    # like "acceptance criteria" — the rules alone would mark this not-ready.
     validation_result = validator_orchestrator.validate_ticket(
         raw_title="Customer profile sync to CRM",
         raw_description=(
-            "This request improves support productivity for account managers. "
-            "As a support manager, I need profile updates to sync. "
-            "Acceptance criteria: 1) profile changes sync in 5 minutes. "
-            "2) failures are visible in monitoring."
+            "Account managers lose time because customer profile changes are not reflected "
+            "in the CRM, so this work lets them rely on up to date records when they call clients. "
+            "When a profile changes it should appear in the CRM within five minutes, and any "
+            "failure should be visible to the operations team within the same window."
         ),
     )
 
-    assert validation_result.business_value_found is True
-    assert validation_result.user_persona_identified is True
-    assert validation_result.acceptance_criteria_explicit is True
-    assert validation_result.system_constraints_identified is False
+    # The LLM's verdict is authoritative — readiness reflects semantic judgment, not keywords.
+    assert validation_result.is_ready is True
+    assert validation_result.missing_criteria == []
+
+
+def test_orchestrator_falls_back_to_rules_when_no_llm_configured():
+    """GIVEN no LLM client WHEN validating a keyword-free incomplete ticket THEN deterministic
+    rules still apply and the ticket is not ready."""
+    validator_orchestrator = RequirementsValidatorOrchestrator()
+
+    validation_result = validator_orchestrator.validate_ticket(
+        raw_title="Fix login bug",
+        raw_description="Please fix the login problem soon because it is annoying our users a lot.",
+    )
+
     assert validation_result.is_ready is False
-    assert "System Constraints" in validation_result.missing_criteria
+    assert validation_result.missing_criteria
 
 
 def test_constraint_rules_are_extensible():

@@ -28,6 +28,7 @@ from integration_adapters import (
 )
 from jira_integration import JiraApiError
 from jira_logic import JiraStoryComposer
+from llm_validation_client import build_validation_llm_client_from_environment
 from validator_logic import RequirementsValidatorOrchestrator
 
 logger = logging.getLogger(__name__)
@@ -129,9 +130,16 @@ class ValidatorAgentService(BaseAgentService):
         config: AgentServiceConfig,
         workflow_rule_set: WorkflowRuleSetDefinition | None = None,
     ):
-        """Initialize validator dependencies and deterministic validation orchestrator."""
+        """Initialize the validation orchestrator with semantic LLM judgment when configured.
+
+        The LLM client is built from runtime config (the admin-selected provider/model), so
+        Definition of Ready is judged by meaning using the operator's chosen low-tier model.
+        When no model/key is configured the client is None and validation stays purely
+        deterministic — no LLM call and no token cost.
+        """
         super().__init__(config)
         self.validator_orchestrator = RequirementsValidatorOrchestrator(
+            llm_client=build_validation_llm_client_from_environment(),
             workflow_rule_set=workflow_rule_set,
         )
 
