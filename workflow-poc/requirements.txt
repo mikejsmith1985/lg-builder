@@ -1,7 +1,3 @@
-# CrewAI and dependencies
-crewai>=0.1.0
-crewai-tools>=0.1.0
-
 # API Framework for agent services
 fastapi>=0.104.0
 uvicorn>=0.24.0

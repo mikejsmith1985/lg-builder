@@ -18,7 +18,7 @@ The end goal is faster delivery, higher code consistency, fewer production issue
 ## Repository Structure
 
 - `/diagrams` - Architecture diagrams (Mermaid)
-- `/workflow-poc` - Proof of concept implementation (CrewAI)
+- `/workflow-poc` - Workflow runner + admin console backend (LangGraph orchestration)
 - `VISION.md` - Full vision document
 - `GOVERNANCE.md` - Governance and security policies
 - `IMPLEMENTATION.md` - Phased rollout plan

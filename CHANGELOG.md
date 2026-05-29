@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Removed
+- **[POC] Deleted the stale CrewAI code** — The runtime workflow runs on LangGraph (`langgraph_orchestrator.py` + deterministic `agent_services.py`); the original CrewAI code-generation POC was dead weight never imported by the runner or admin console. Removed `agents.py`, `crew.py`, `tasks.py`, `tools.py`, `config.py`, `main.py`, `main_with_hitl.py`, `pausable_workflow.py`, `validate.py`, and their tests, and dropped `crewai`/`crewai-tools` from `requirements.txt`. Verified: full test suite green (apart from two pre-existing, unrelated failures), the runner image rebuilds without crewai, and the container boots cleanly on LangGraph with semantic Haiku validation. (The stdlib-based HITL TUI files — `hitl_tui*`, `hitl_ui_server` — are also unused by the current system but are not CrewAI and were left in place.)
+
 ### Changed
 - **[ADMIN-UI] Model dropdown now fetches available models dynamically** — The AI model selection dropdown on the Runtime page no longer uses a hardcoded list. It now fetches available models from the provider API based on the selected provider and credential, ensuring the list is always current and accurate. Handles loading and error states gracefully.
 - **[DOCKER] Zero-setup team credentials** — Shared ServiceNow and Jira credentials are now committed in `team.env` and loaded via `env_file` in `docker-compose.yml`. Team members can run `docker compose up` with no environment variable setup. The workflow-runner now starts unconditionally instead of requiring `SERVICE_NOW_INSTANCE_URL`/`JIRA_BASE_URL` to be set in the host shell. AI provider API keys are intentionally excluded — each user must configure their own key through the admin UI (Settings → AI Runtime).
