@@ -838,6 +838,24 @@ export async function createLiveScenarioIncident(
   };
 }
 
+// ── AI Model Discovery API ───────────────────────────────────────────────
+/**
+ * Fetches available models for a given AI provider and credential reference.
+ * Returns an array of model names as strings.
+ */
+export async function getAvailableModels(aiProvider: string, credentialReference: string): Promise<string[]> {
+  try {
+    const response = await httpClient.post<{ models: string[] }>('/config/ai-models', {
+      ai_provider: aiProvider,
+      credential_reference: credentialReference,
+    });
+    return Array.isArray(response.data.models) ? response.data.models : [];
+  } catch (error) {
+    // If the backend is unreachable, return an empty array
+    return [];
+  }
+}
+
 // ── Notification Routes API ───────────────────────────────────────────────
 
 // (Legacy route functions removed — replaced by config channel API above)

@@ -8,6 +8,7 @@ import {
   getStopEvents,
   saveRuntimeConfig,
   testAiConnection,
+  getAvailableModels,
 } from '../api/client';
 import type {
   RuntimeExperienceConfig,
@@ -24,11 +25,7 @@ const AI_PROVIDER_LABEL_BY_KEY: Record<string, string> = {
   openai: 'OpenAI',
   gemini: 'Google Gemini',
 };
-const AI_PROVIDER_MODEL_OPTIONS: Record<string, string[]> = {
-  anthropic: ['claude-sonnet-4.5', 'claude-opus-4.1', 'claude-haiku-3.5'],
-  openai: ['gpt-5.4', 'gpt-5.3-codex', 'gpt-4.1'],
-  gemini: ['gemini-2.5-pro', 'gemini-2.0-flash', 'gemini-1.5-pro'],
-};
+// Model options are now fetched dynamically from the backend API based on provider and credential.
 
 const DEFAULT_RUNTIME_CONFIG: RuntimeExperienceConfig = {
   isEnabled: true,
@@ -114,15 +111,12 @@ export default function Runtime() {
   const providerOptionKeys = !configuredProviderKey || availableProviderKeys.includes(configuredProviderKey)
     ? availableProviderKeys
     : [configuredProviderKey, ...availableProviderKeys];
-  const availableModelsForConfiguredProvider = AI_PROVIDER_MODEL_OPTIONS[configuredProviderKey] ?? [];
+  const [availableModels, setAvailableModels] = useState<string[]>([]);
+  const [isLoadingModels, setIsLoadingModels] = useState<boolean>(false);
   const configuredModelName = runtimeConfig.aiRuntime.modelName.trim();
-  const modelOptionNames = configuredModelName
-    ? (
-        availableModelsForConfiguredProvider.includes(configuredModelName)
-          ? availableModelsForConfiguredProvider
-          : [configuredModelName, ...availableModelsForConfiguredProvider]
-      )
-    : availableModelsForConfiguredProvider;
+  const modelOptionNames = configuredModelName && !availableModels.includes(configuredModelName)
+    ? [configuredModelName, ...availableModels]
+    : availableModels;
 
   async function loadRuntimePageData(): Promise<void> {
     setErrorMessage(null);
@@ -159,6 +153,26 @@ export default function Runtime() {
     loadRuntimePageData();
   }, []);
 
+  // Fetch available models when provider or credential changes
+  useEffect(() => {
+    async function fetchModels() {
+      setIsLoadingModels(true);
+      try {
+        const models = await getAvailableModels(runtimeConfig.aiRuntime.aiProvider, runtimeConfig.aiRuntime.credentialReference);
+        setAvailableModels(models);
+      } catch (err) {
+        setAvailableModels([]);
+      } finally {
+        setIsLoadingModels(false);
+      }
+    }
+    if (runtimeConfig.aiRuntime.aiProvider && runtimeConfig.aiRuntime.credentialReference) {
+      fetchModels();
+    } else {
+      setAvailableModels([]);
+    }
+  }, [runtimeConfig.aiRuntime.aiProvider, runtimeConfig.aiRuntime.credentialReference]);
+
   const handleRuntimeFieldChange = (
     fieldName: keyof RuntimeExperienceConfig['aiRuntime'],
     fieldValue: string | number,
@@ -175,20 +189,15 @@ export default function Runtime() {
 
   const handleRuntimeProviderChange = (selectedProviderKey: string): void => {
     const normalizedProviderKey = selectedProviderKey.trim().toLowerCase();
-    const providerModelOptions = AI_PROVIDER_MODEL_OPTIONS[normalizedProviderKey] ?? [];
-    setRuntimeConfig((previousConfig) => {
-      const hasCurrentModelInProvider = providerModelOptions.includes(previousConfig.aiRuntime.modelName);
-      return {
-        ...previousConfig,
-        aiRuntime: {
-          ...previousConfig.aiRuntime,
-          aiProvider: normalizedProviderKey,
-          modelName: hasCurrentModelInProvider
-            ? previousConfig.aiRuntime.modelName
-            : (providerModelOptions[0] ?? previousConfig.aiRuntime.modelName),
-        },
-      };
-    });
+    setRuntimeConfig((previousConfig) => ({
+      ...previousConfig,
+      aiRuntime: {
+        ...previousConfig.aiRuntime,
+        aiProvider: normalizedProviderKey,
+        modelName: '', // Clear model selection when provider changes
+      },
+    }));
+    setAvailableModels([]);
     setSuccessMessage(null);
   };
 
@@ -463,13 +472,19 @@ export default function Runtime() {
                 value={runtimeConfig.aiRuntime.modelName}
                 onChange={(event) => handleRuntimeFieldChange('modelName', event.target.value)}
                 className="w-full rounded-md border border-gray-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
-                disabled={isSaving}
+                disabled={isSaving || isLoadingModels}
               >
-                {modelOptionNames.map((modelOptionName) => (
-                  <option key={modelOptionName} value={modelOptionName}>
-                    {modelOptionName}
-                  </option>
-                ))}
+                {isLoadingModels ? (
+                  <option>Loading models...</option>
+                ) : modelOptionNames.length === 0 ? (
+                  <option>No models available</option>
+                ) : (
+                  modelOptionNames.map((modelOptionName) => (
+                    <option key={modelOptionName} value={modelOptionName}>
+                      {modelOptionName}
+                    </option>
+                  ))
+                )}
               </select>
             </div>
             <div>
