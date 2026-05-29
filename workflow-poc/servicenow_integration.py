@@ -28,6 +28,10 @@ SERVICENOW_WEBHOOK_SECRET_ENV_CANDIDATES = (
 )
 SERVICE_NOW_READY_STATE_ENVIRONMENT_NAME = "SERVICE_NOW_READY_STATE"
 DEFAULT_SERVICE_NOW_READY_STATE = "2"
+SERVICE_NOW_REJECTED_STATE_ENVIRONMENT_NAME = "SERVICE_NOW_REJECTED_STATE"
+# Default to ServiceNow's standard "Canceled" incident state (8). Canceling moves the
+# incident out of the active=true poll, so an auto-rejected ticket stops being re-picked up.
+DEFAULT_SERVICE_NOW_REJECTED_STATE = "8"
 
 
 def _resolve_webhook_secret(candidate_secret: Optional[str]) -> Optional[str]:
@@ -157,11 +161,16 @@ class ServiceNowOutboundIntegration:
         self,
         api_client: Optional[ServiceNowApiClient] = None,
         ready_state_value: Optional[str] = None,
+        rejected_state_value: Optional[str] = None,
     ):
         self.api_client = api_client or create_service_now_record_client()
         self.ready_state_value = ready_state_value or os.getenv(
             SERVICE_NOW_READY_STATE_ENVIRONMENT_NAME,
             DEFAULT_SERVICE_NOW_READY_STATE,
+        )
+        self.rejected_state_value = rejected_state_value or os.getenv(
+            SERVICE_NOW_REJECTED_STATE_ENVIRONMENT_NAME,
+            DEFAULT_SERVICE_NOW_REJECTED_STATE,
         )
 
     def mark_ticket_ready_for_development(
@@ -180,5 +189,24 @@ class ServiceNowOutboundIntegration:
             {
                 "comments": "\n".join(comment_lines),
                 "state": self.ready_state_value,
+            },
+        )
+
+    def mark_ticket_auto_rejected(
+        self,
+        ticket_record_identifier: str,
+        rejection_reason: str,
+    ) -> None:
+        """Record an auto-rejection on the source ticket and move it to the rejected state.
+
+        Used when the workflow gives up on a ticket (e.g. the Product Owner did not respond
+        within the SLA). Moving the incident to a non-active state stops the runner from
+        re-polling it and makes the terminal decision visible to the requester.
+        """
+        self.api_client.patch_ticket_record(
+            ticket_record_identifier,
+            {
+                "comments": f"Workflow auto-rejected: {rejection_reason}",
+                "state": self.rejected_state_value,
             },
         )

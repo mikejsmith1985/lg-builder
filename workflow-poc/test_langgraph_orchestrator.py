@@ -38,6 +38,7 @@ class StaticServiceNowOutboundStub:
     def __init__(self, should_raise_error: bool = False):
         self.should_raise_error = should_raise_error
         self.mark_ready_invocations: list[dict] = []
+        self.auto_reject_invocations: list[dict] = []
 
     def mark_ticket_ready_for_development(
         self,
@@ -50,6 +51,20 @@ class StaticServiceNowOutboundStub:
                 "ticket_record_identifier": ticket_record_identifier,
                 "jira_issue_id": jira_issue_id,
                 "jira_issue_url": jira_issue_url,
+            }
+        )
+        if self.should_raise_error:
+            raise ServiceNowApiError("ServiceNow write-back failed")
+
+    def mark_ticket_auto_rejected(
+        self,
+        ticket_record_identifier: str,
+        rejection_reason: str,
+    ) -> None:
+        self.auto_reject_invocations.append(
+            {
+                "ticket_record_identifier": ticket_record_identifier,
+                "rejection_reason": rejection_reason,
             }
         )
         if self.should_raise_error:
@@ -529,3 +544,80 @@ async def test_orchestrator_transitions_to_error_status_when_service_fails():
 
         assert execution_result.route_name == "error_path"
         assert persisted_state["workflow_status"] == "ERROR"
+
+
+@pytest.mark.asyncio
+async def test_writeback_auto_rejection_updates_servicenow_ticket():
+    """GIVEN a ServiceNow-sourced ticket WHEN auto-rejected THEN the orchestrator writes the
+    rejection back to ServiceNow and records the write-back timestamp."""
+    from schemas import NormalizedTicketData, TicketState
+
+    with tempfile.TemporaryDirectory() as temporary_directory:
+        servicenow_outbound = StaticServiceNowOutboundStub()
+        workflow_orchestrator = LangGraphWorkflowOrchestrator(
+            intake_service=StaticAsyncService([]),
+            validator_service=StaticAsyncService([]),
+            gap_service=StaticAsyncService([]),
+            jira_service=StaticAsyncService([]),
+            state_checkpointer=FileStateCheckpointer(checkpoint_directory=temporary_directory),
+            servicenow_outbound=servicenow_outbound,
+        )
+        ticket_state = TicketState(
+            ticket_id="INC200001",
+            raw_title="Warehouse notification hardening",
+            raw_description="Needs clarification.",
+            created_timestamp="2026-05-29T00:00:00+00:00",
+            updated_timestamp="2026-05-29T00:00:00+00:00",
+            normalized_data=NormalizedTicketData(
+                title="Warehouse notification hardening",
+                description="Needs clarification.",
+                additional_metadata={"source": "ServiceNow", "source_ticket_id": "sys-id-123"},
+            ),
+        )
+
+        did_write_back = await workflow_orchestrator.writeback_auto_rejection(
+            ticket_state, "No Product Owner response within the SLA."
+        )
+
+        assert did_write_back is True
+        assert servicenow_outbound.auto_reject_invocations == [
+            {
+                "ticket_record_identifier": "sys-id-123",
+                "rejection_reason": "No Product Owner response within the SLA.",
+            }
+        ]
+        assert ticket_state.servicenow_writeback_timestamp is not None
+
+
+@pytest.mark.asyncio
+async def test_writeback_auto_rejection_skips_non_servicenow_ticket():
+    """GIVEN a non-ServiceNow ticket WHEN auto-rejected THEN no ServiceNow write-back is attempted."""
+    from schemas import NormalizedTicketData, TicketState
+
+    with tempfile.TemporaryDirectory() as temporary_directory:
+        servicenow_outbound = StaticServiceNowOutboundStub()
+        workflow_orchestrator = LangGraphWorkflowOrchestrator(
+            intake_service=StaticAsyncService([]),
+            validator_service=StaticAsyncService([]),
+            gap_service=StaticAsyncService([]),
+            jira_service=StaticAsyncService([]),
+            state_checkpointer=FileStateCheckpointer(checkpoint_directory=temporary_directory),
+            servicenow_outbound=servicenow_outbound,
+        )
+        ticket_state = TicketState(
+            ticket_id="MANUAL-1",
+            raw_title="Manual request",
+            raw_description="No source system.",
+            created_timestamp="2026-05-29T00:00:00+00:00",
+            updated_timestamp="2026-05-29T00:00:00+00:00",
+            normalized_data=NormalizedTicketData(
+                title="Manual request",
+                description="No source system.",
+                additional_metadata={"source": "Manual", "source_ticket_id": "manual-1"},
+            ),
+        )
+
+        did_write_back = await workflow_orchestrator.writeback_auto_rejection(ticket_state, "Timed out.")
+
+        assert did_write_back is False
+        assert servicenow_outbound.auto_reject_invocations == []

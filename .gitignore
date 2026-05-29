@@ -108,3 +108,6 @@ admin-console-ui/test-results/
 *.cert
 secrets/
 credentials/
+
+# Local Claude Code agent worktrees and session state
+.claude/worktrees/

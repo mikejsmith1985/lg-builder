@@ -777,6 +777,22 @@ async def _resolve_interrupted_execution(
                     pending_reason="human_review_rejected",
                 )
             )
+            # Reflect the terminal rejection on the source ServiceNow ticket (comment + rejected
+            # state) so it leaves the active poll instead of silently staying open.
+            rejection_reason = (
+                resolved_checkpoint_payload.get("approval_notes")
+                or "Rejected without a Product Owner approval."
+            )
+            try:
+                await workflow_orchestrator.writeback_auto_rejection(
+                    selected_execution.ticket_state, rejection_reason
+                )
+            except Exception as writeback_error:
+                logger.warning(
+                    "ServiceNow auto-reject writeback failed for %s: %s",
+                    ticket_identifier,
+                    writeback_error,
+                )
             if active_workflow_run_registry is not None:
                 active_workflow_run_registry.delete_active_run(ticket_identifier)
             return selected_execution, was_auto_resumed, True

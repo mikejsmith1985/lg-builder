@@ -170,3 +170,27 @@ def test_outbound_integration_marks_ticket_ready_for_development():
             },
         )
     ]
+
+
+def test_outbound_integration_marks_ticket_auto_rejected():
+    """GIVEN an auto-rejected ticket WHEN write-back runs THEN ServiceNow gets the rejection
+    comment and is moved to the configured rejected (non-active) state so it leaves the poll."""
+    outbound_api_client = OutboundApiClientStub()
+    outbound_integration = ServiceNowOutboundIntegration(
+        api_client=outbound_api_client, rejected_state_value="8"
+    )
+
+    outbound_integration.mark_ticket_auto_rejected(
+        ticket_record_identifier="sys-id-789",
+        rejection_reason="No Product Owner response within the configured 300-minute SLA.",
+    )
+
+    assert outbound_api_client.field_updates == [
+        (
+            "sys-id-789",
+            {
+                "comments": "Workflow auto-rejected: No Product Owner response within the configured 300-minute SLA.",
+                "state": "8",
+            },
+        )
+    ]

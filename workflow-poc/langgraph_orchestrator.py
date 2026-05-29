@@ -582,6 +582,43 @@ class LangGraphWorkflowOrchestrator:
                 str(service_now_error),
             )
 
+    async def writeback_auto_rejection(self, ticket_state: TicketState, rejection_reason: str) -> bool:
+        """Write a terminal auto-rejection back to the source ServiceNow ticket.
+
+        Called when a ticket is given up on (e.g. the Product Owner response SLA elapsed): adds a
+        rejection comment and moves the incident to the rejected state so it leaves the active
+        poll. No-ops when the ticket did not originate in ServiceNow or no outbound integration
+        is configured, and is idempotent via the writeback timestamp. Returns True on a successful
+        write.
+        """
+        source_ticket_identifier = self._extract_servicenow_source_ticket_id(ticket_state)
+        if source_ticket_identifier is None or self.servicenow_outbound is None:
+            return False
+        if ticket_state.servicenow_writeback_timestamp:
+            return False
+
+        try:
+            self.servicenow_outbound.mark_ticket_auto_rejected(
+                ticket_record_identifier=source_ticket_identifier,
+                rejection_reason=rejection_reason,
+            )
+            ticket_state.servicenow_writeback_timestamp = self._create_timestamp()
+            ticket_state.servicenow_writeback_error = None
+            self._append_audit_entry(
+                ticket_state,
+                "SERVICENOW_AUTO_REJECT_WRITEBACK",
+                f"ServiceNow ticket moved to rejected state: {rejection_reason}",
+            )
+            return True
+        except ServiceNowApiError as service_now_error:
+            ticket_state.servicenow_writeback_error = str(service_now_error)
+            self._append_audit_entry(
+                ticket_state,
+                "SERVICENOW_AUTO_REJECT_WRITEBACK_FAILED",
+                str(service_now_error),
+            )
+            return False
+
     async def _persist_state(self, run_id: str, ticket_state: TicketState) -> None:
         ticket_state.updated_timestamp = self._create_timestamp()
         self.state_checkpointer.save_state(run_id, ticket_state.model_dump())
