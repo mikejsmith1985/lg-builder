@@ -22,6 +22,7 @@ from admin_console_store import AdminConsoleStore
 from agent_service import AgentServiceConfig, AgentType
 from agent_services import GapAgentService, IntakeAgentService, JiraAgentService, ValidatorAgentService
 from checkpoint_maintenance import resolve_retention_days, run_checkpoint_maintenance
+from sla_enforcement import enforce_pending_checkpoint_sla, resolve_response_sla_total_minutes
 from discord_reply_bridge import build_discord_reply_bridge_from_environment, build_teams_reply_bridge_from_environment
 from hitl_coordinator import HITLCoordinator
 from integration_adapters import create_service_now_record_client
@@ -1090,6 +1091,21 @@ async def run_continuous_live_runner(
     maintenance_every_n_iterations = (
         max(1, int(3600 / effective_poll_interval)) if effective_poll_interval > 0 else 1
     )
+
+    # Product Owner response-SLA rule (configured in the console's conversation policy):
+    # auto-reject checkpoints left unanswered past response+escalation minutes so stale tickets
+    # reach a terminal state and leave the poll instead of accumulating. Loaded at startup; the
+    # scale-to-zero deployment re-reads it on each cold start, so console changes take effect then.
+    sla_total_minutes = 0
+    sla_auto_reject_enabled = False
+    if active_admin_console_config is not None and active_admin_console_config.runtime is not None:
+        conversation_policy = active_admin_console_config.runtime.conversation_policy
+        sla_total_minutes = resolve_response_sla_total_minutes(
+            conversation_policy.response_sla_minutes,
+            conversation_policy.escalation_sla_minutes,
+        )
+        sla_auto_reject_enabled = bool(conversation_policy.is_auto_reject_enabled)
+
     poll_iteration_index = 0
     # Tracks the last-applied AI model/key so we only rebuild the validator when it changes.
     ai_configuration_signature: str | None = None
@@ -1099,6 +1115,17 @@ async def run_continuous_live_runner(
             ai_configuration_signature = _refresh_validator_ai_configuration(
                 workflow_orchestrator, ai_configuration_signature
             )
+            # Enforce the response-SLA rule: auto-reject checkpoints unanswered past the window.
+            if sla_auto_reject_enabled and sla_total_minutes > 0:
+                try:
+                    enforce_pending_checkpoint_sla(
+                        checkpoint_directory=resolved_checkpoint_directory,
+                        now=datetime.now(timezone.utc),
+                        total_sla_minutes=sla_total_minutes,
+                        is_auto_reject_enabled=sla_auto_reject_enabled,
+                    )
+                except Exception as sla_enforcement_error:
+                    logger.warning("Response-SLA enforcement failed: %s", sla_enforcement_error)
             if poll_iteration_index % maintenance_every_n_iterations == 0:
                 try:
                     run_checkpoint_maintenance(
