@@ -846,7 +846,7 @@ def test_apply_runtime_ai_environment_settings_sets_selected_provider(monkeypatc
 
 def test_apply_runtime_live_integration_environment_settings_sets_missing_env_from_store(monkeypatch):
     """GIVEN missing live integration env vars WHEN store config exists THEN env vars are hydrated from config."""
-    for environment_name in (
+    hydrated_environment_names = (
         "JIRA_BASE_URL",
         "JIRA_USERNAME",
         "JIRA_API_TOKEN",
@@ -857,7 +857,8 @@ def test_apply_runtime_live_integration_environment_settings_sets_missing_env_fr
         "SNOW_DEV_ADMIN_URL",
         "SNOW_DEV_ADMIN_USERNAME",
         "SNOW_DEV_ADMIN_PASSWORD",
-    ):
+    )
+    for environment_name in hydrated_environment_names:
         monkeypatch.delenv(environment_name, raising=False)
 
     active_config = AdminConsoleConfig(
@@ -876,20 +877,27 @@ def test_apply_runtime_live_integration_environment_settings_sets_missing_env_fr
         ),
     )
 
-    update_summary = _apply_runtime_live_integration_environment_settings(active_config)
+    try:
+        update_summary = _apply_runtime_live_integration_environment_settings(active_config)
 
-    assert update_summary["was_jira_base_url_set_from_store"] is True
-    assert update_summary["was_service_now_url_set_from_store"] is True
-    assert os.getenv("JIRA_BASE_URL") == "https://example.atlassian.net"
-    assert os.getenv("JIRA_USERNAME") == "jira-admin"
-    assert os.getenv("JIRA_API_TOKEN") == "jira-token"
-    assert os.getenv("JIRA_PROJECT_KEY") == "SBRO"
-    assert os.getenv("SERVICE_NOW_INSTANCE_URL") == "https://example.service-now.com"
-    assert os.getenv("SERVICE_NOW_USERNAME") == "snow-admin"
-    assert os.getenv("SERVICE_NOW_PASSWORD") == "snow-password"
-    assert os.getenv("SNOW_DEV_ADMIN_URL") == "https://example.service-now.com"
-    assert os.getenv("SNOW_DEV_ADMIN_USERNAME") == "snow-admin"
-    assert os.getenv("SNOW_DEV_ADMIN_PASSWORD") == "snow-password"
+        assert update_summary["was_jira_base_url_set_from_store"] is True
+        assert update_summary["was_service_now_url_set_from_store"] is True
+        assert os.getenv("JIRA_BASE_URL") == "https://example.atlassian.net"
+        assert os.getenv("JIRA_USERNAME") == "jira-admin"
+        assert os.getenv("JIRA_API_TOKEN") == "jira-token"
+        assert os.getenv("JIRA_PROJECT_KEY") == "SBRO"
+        assert os.getenv("SERVICE_NOW_INSTANCE_URL") == "https://example.service-now.com"
+        assert os.getenv("SERVICE_NOW_USERNAME") == "snow-admin"
+        assert os.getenv("SERVICE_NOW_PASSWORD") == "snow-password"
+        assert os.getenv("SNOW_DEV_ADMIN_URL") == "https://example.service-now.com"
+        assert os.getenv("SNOW_DEV_ADMIN_USERNAME") == "snow-admin"
+        assert os.getenv("SNOW_DEV_ADMIN_PASSWORD") == "snow-password"
+    finally:
+        # The function under test writes directly to os.environ (not via monkeypatch),
+        # so monkeypatch cannot auto-restore the newly-added keys. Explicitly unset them
+        # to avoid polluting later tests (e.g. runtime_env_bootstrap relies on a clean env).
+        for environment_name in hydrated_environment_names:
+            os.environ.pop(environment_name, None)
 
 
 def test_build_hitl_notification_adapter_uses_full_config_channels(monkeypatch):

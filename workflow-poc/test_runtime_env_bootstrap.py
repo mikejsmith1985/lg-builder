@@ -31,6 +31,10 @@ def test_bootstrap_sets_urls_and_default_project_key_from_vault_metadata(monkeyp
     monkeypatch.delenv("JIRA_BASE_URL", raising=False)
     monkeypatch.delenv("SERVICE_NOW_INSTANCE_URL", raising=False)
     monkeypatch.delenv("JIRA_PROJECT_KEY", raising=False)
+    # SNOW_DEV_ADMIN_URL is aliased onto SERVICE_NOW_INSTANCE_URL during bootstrap, so it must
+    # be cleared too; otherwise a leaked value pre-sets the URL and the vault-metadata path is
+    # skipped, making this test order-dependent under the full suite.
+    monkeypatch.delenv("SNOW_DEV_ADMIN_URL", raising=False)
     monkeypatch.setenv("JIRA_USERNAME", "jira-user")
     monkeypatch.setenv("JIRA_API_TOKEN", "jira-token")
     monkeypatch.setenv("SERVICE_NOW_USERNAME", "service-now-user")
