@@ -954,10 +954,36 @@ def test_build_hitl_notification_adapter_falls_back_to_console_when_no_channels(
             return []
 
     monkeypatch.setattr("continuous_live_runner.AdminConsoleStore", lambda: _FakeStore())
+    monkeypatch.delenv("DISCORD_WEBHOOK_URL", raising=False)
 
     adapter = _build_hitl_notification_adapter("unused")
 
     assert isinstance(adapter, ConsoleNotifier)
+
+
+def test_build_hitl_notification_adapter_uses_discord_webhook_env_when_no_channels(monkeypatch):
+    """GIVEN no stored channels but DISCORD_WEBHOOK_URL set WHEN building the adapter THEN it
+    posts to that Discord webhook (cold-start fallback for the ephemeral-DB deployment)."""
+    from admin_console_notifications import DiscordWebhookNotifier
+
+    class _FakeStore:
+        def get_active_config(self):
+            return AdminConsoleConfig(
+                config_id="cfg-empty",
+                config_name="Empty Config",
+                notification_channels=[],
+            )
+
+        def list_notification_routes(self):
+            return []
+
+    monkeypatch.setattr("continuous_live_runner.AdminConsoleStore", lambda: _FakeStore())
+    monkeypatch.setenv("DISCORD_WEBHOOK_URL", "https://discord.com/api/webhooks/123/abc")
+
+    adapter = _build_hitl_notification_adapter("unused")
+
+    assert isinstance(adapter, DiscordWebhookNotifier)
+    assert adapter.webhook_url == "https://discord.com/api/webhooks/123/abc"
 
 
 def test_refresh_validator_rebuilds_only_when_ai_config_changes(monkeypatch):

@@ -17,7 +17,7 @@ import sqlite3
 from typing import Any, Callable, Protocol
 
 from admin_console_models import AdminConsoleConfig
-from admin_console_notifications import ConsoleNotifier, MultiChannelNotifier, NotifierFactory
+from admin_console_notifications import ConsoleNotifier, MultiChannelNotifier, NotifierFactory, PLATFORM_DISCORD
 from admin_console_store import AdminConsoleStore
 from agent_service import AgentServiceConfig, AgentType
 from agent_services import GapAgentService, IntakeAgentService, JiraAgentService, ValidatorAgentService
@@ -39,6 +39,10 @@ DEFAULT_POLL_TICKET_LIMIT = 10
 DEFAULT_POLL_QUERY_FILTER = "active=true^ORDERBYDESCsys_created_on"
 DEFAULT_CHECKPOINT_DIRECTORY = ".hitl_checkpoints"
 HITL_CHECKPOINTS_DIRECTORY_ENV_NAME = "HITL_CHECKPOINTS_DIR"
+# Optional Discord webhook for outbound HITL notifications. Lets the deployment post checkpoint
+# questions to Discord on every cold start without a UI-configured channel — necessary because
+# the cloud deployment uses an ephemeral database where UI-configured channels do not persist.
+DISCORD_WEBHOOK_URL_ENV_NAME = "DISCORD_WEBHOOK_URL"
 WORKFLOW_STATE_DATABASE_FILE_NAME = "workflow_state.sqlite3"
 PROCESSED_TICKETS_TABLE_NAME = "processed_tickets"
 ACTIVE_WORKFLOW_RUNS_TABLE_NAME = "active_workflow_runs"
@@ -397,6 +401,19 @@ def _load_runner_config_from_store() -> tuple[float, float, int, bool, str | Non
     )
 
 
+def _build_discord_notifier_from_environment():
+    """Build a Discord webhook notifier from DISCORD_WEBHOOK_URL, or None when it is unset.
+
+    This is the cold-start fallback for the scale-to-zero deployment: its database is ephemeral,
+    so a notification channel configured in the UI would not survive a restart. Supplying the
+    webhook as an environment secret makes outbound HITL notifications work on every cold start.
+    """
+    discord_webhook_url = (os.getenv(DISCORD_WEBHOOK_URL_ENV_NAME) or "").strip()
+    if not discord_webhook_url:
+        return None
+    return NotifierFactory.create_notifier(PLATFORM_DISCORD, discord_webhook_url)
+
+
 def _build_hitl_notification_adapter(checkpoint_directory: str):
     """Load active notification channels from the admin store and return a fan-out adapter.
 
@@ -439,6 +456,13 @@ def _build_hitl_notification_adapter(checkpoint_directory: str):
         # Backward-compatible fallback: older builds stored channel definitions as legacy routes.
         legacy_active_routes = [route for route in admin_store.list_notification_routes() if route.is_enabled]
         if not legacy_active_routes:
+            environment_discord_notifier = _build_discord_notifier_from_environment()
+            if environment_discord_notifier is not None:
+                logger.info(
+                    "No stored notification channels; using the Discord webhook from %s for HITL checkpoints.",
+                    DISCORD_WEBHOOK_URL_ENV_NAME,
+                )
+                return environment_discord_notifier
             logger.info(
                 "No active notification channels found in full config or legacy routes; using console output for HITL checkpoints."
             )

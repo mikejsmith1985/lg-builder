@@ -1665,3 +1665,47 @@ def test_obfuscation_roundtrip_decodes_to_original_key():
     assert original_key not in obfuscated  # Must not appear in plaintext.
     recovered = _deobfuscate_stored_api_key(obfuscated)
     assert recovered == original_key
+
+
+def test_seed_servicenow_config_from_environment_populates_active_config(monkeypatch):
+    """GIVEN ServiceNow env secrets and an empty store WHEN seeding THEN the active config gets
+    the ServiceNow connection settings (prefers admin creds + clean instance URL)."""
+    import tempfile
+    from admin_console_api import _seed_servicenow_config_from_environment
+    from admin_console_store import AdminConsoleStore
+
+    with tempfile.TemporaryDirectory() as temporary_directory:
+        store = AdminConsoleStore(database_path=f"{temporary_directory}/admin.sqlite3")
+        monkeypatch.setenv("SERVICE_NOW_INSTANCE_URL", "https://dev123.service-now.com")
+        monkeypatch.setenv("SNOW_DEV_ADMIN_USERNAME", "admin")
+        monkeypatch.setenv("SNOW_DEV_ADMIN_PASSWORD", "s3cret")
+
+        _seed_servicenow_config_from_environment(store)
+
+        active_config = store.get_active_config()
+        assert active_config is not None
+        assert active_config.servicenow is not None
+        assert active_config.servicenow.instance_url == "https://dev123.service-now.com"
+        assert active_config.servicenow.username == "admin"
+        assert active_config.servicenow.password == "s3cret"
+        assert active_config.servicenow.table_name == "incident"
+
+
+def test_seed_servicenow_config_noop_without_environment(monkeypatch):
+    """GIVEN no ServiceNow env credentials WHEN seeding THEN nothing is written."""
+    import tempfile
+    from admin_console_api import _seed_servicenow_config_from_environment
+    from admin_console_store import AdminConsoleStore
+
+    for env_var in (
+        "SERVICE_NOW_INSTANCE_URL", "SNOW_DEV_ADMIN_URL",
+        "SNOW_DEV_ADMIN_USERNAME", "SERVICE_NOW_USERNAME",
+        "SNOW_DEV_ADMIN_PASSWORD", "SERVICE_NOW_PASSWORD",
+    ):
+        monkeypatch.delenv(env_var, raising=False)
+
+    with tempfile.TemporaryDirectory() as temporary_directory:
+        store = AdminConsoleStore(database_path=f"{temporary_directory}/admin.sqlite3")
+        _seed_servicenow_config_from_environment(store)
+        active_config = store.get_active_config()
+        assert active_config is None or active_config.servicenow is None

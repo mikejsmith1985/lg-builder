@@ -131,6 +131,12 @@ async def _application_lifespan(fastapi_app: FastAPI):
     database_path = resolve_default_database_path()
     _console_store = AdminConsoleStore(database_path=database_path)
     logger.info("Admin console store initialized at %s", database_path)
+    # Pre-populate ServiceNow settings from environment secrets so the console works on a cold
+    # start of the ephemeral-database deployment instead of showing an empty, unusable form.
+    try:
+        _seed_servicenow_config_from_environment(_console_store)
+    except Exception as seed_error:
+        logger.warning("Could not seed ServiceNow config from environment: %s", seed_error)
     yield
     logger.info("Admin console API shutting down")
 
@@ -428,6 +434,45 @@ def _get_or_create_default_full_config(store: AdminConsoleStore) -> AdminConsole
     )
     store.upsert_full_config(default_config)
     return default_config
+
+
+def _seed_servicenow_config_from_environment(store: AdminConsoleStore) -> None:
+    """Seed the ServiceNow connection config from environment secrets when none is configured.
+
+    The cloud deployment uses an ephemeral database, so ServiceNow settings an operator would
+    normally enter in the UI do not survive a cold start — leaving the console with an empty form
+    and failing field-label loads. When the active config has no ServiceNow credentials but the
+    runtime environment provides them, this seeds the config so the console works on every cold
+    start. Prefers the dev-admin credentials. No-op when already configured or when the
+    environment has no credentials.
+    """
+    active_config = store.get_active_config()
+    if (
+        active_config is not None
+        and active_config.servicenow is not None
+        and active_config.servicenow.username.strip()
+    ):
+        return  # already configured (operator-entered this session, or a persisted database)
+
+    # Prefer the clean instance base URL and the admin credentials; fall back to the service account.
+    instance_url = (os.getenv("SERVICE_NOW_INSTANCE_URL") or os.getenv("SNOW_DEV_ADMIN_URL") or "").strip()
+    username = (os.getenv("SNOW_DEV_ADMIN_USERNAME") or os.getenv("SERVICE_NOW_USERNAME") or "").strip()
+    password = (os.getenv("SNOW_DEV_ADMIN_PASSWORD") or os.getenv("SERVICE_NOW_PASSWORD") or "").strip()
+    if not (instance_url and username and password):
+        return  # nothing to seed
+
+    base_config = active_config or AdminConsoleConfig(
+        config_id=DEFAULT_FULL_CONFIG_ID, config_name=DEFAULT_FULL_CONFIG_NAME
+    )
+    seeded_servicenow = ServiceNowConnectionConfig(
+        instance_url=instance_url, username=username, password=password
+    )
+    store.upsert_full_config(dataclasses.replace(base_config, servicenow=seeded_servicenow))
+    logger.info(
+        "Seeded ServiceNow connection config from environment (instance=%s, username=%s).",
+        instance_url,
+        username,
+    )
 
 
 def _validate_no_duplicates(step_ids: list[str], field_name: str) -> None:
