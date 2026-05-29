@@ -179,8 +179,8 @@ def test_discord_checkpoint_message_includes_gap_questions_and_reply_template():
     assert "What is the target launch date?" in message_text
     assert "Which acceptance criteria must the PO confirm?" in message_text
     assert "checkpoint:" in message_text.lower()
-    assert "Conversational" in message_text
-    assert "Batch" in message_text
+    # The message guides the Product Owner to reply directly to this message in Discord.
+    assert "Reply to this message" in message_text
 
 
 def test_build_stop_response_preserves_requested_action():
