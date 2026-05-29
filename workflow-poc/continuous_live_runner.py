@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import base64
 from contextlib import closing
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -254,22 +255,35 @@ def _apply_runtime_ai_environment_settings(active_config: AdminConsoleConfig | N
         os.environ["MODEL_NAME"] = configured_model_name
 
     configured_credential_reference = ai_runtime_config.credential_reference.strip()
-    configured_credential_environment_name = (
-        configured_credential_reference.split(":")[-1].strip() if configured_credential_reference else None
-    )
 
     selected_provider_api_key_name = SUPPORTED_AI_PROVIDER_API_KEY_NAMES[configured_provider]
-    if configured_credential_environment_name:
-        configured_credential_value = os.getenv(configured_credential_environment_name)
-        if configured_credential_value:
-            os.environ[selected_provider_api_key_name] = configured_credential_value
+
+    if configured_credential_reference.startswith("RAW_KEY:"):
+        # Obfuscated raw key stored in the admin console DB — decode and apply directly.
+        encoded_part = configured_credential_reference[len("RAW_KEY:"):]
+        raw_api_key = base64.b64decode(encoded_part.encode()).decode()
+        os.environ[selected_provider_api_key_name] = raw_api_key
+        credential_log_label = "[key: stored]"
+    elif configured_credential_reference == "__KEY_STORED__":
+        # Sentinel should never reach the runner, but guard gracefully if it does.
+        credential_log_label = "[key: pending]"
+    else:
+        # Legacy env-var reference (e.g. FORGE_VAULT:VAR_NAME or bare VAR_NAME).
+        configured_credential_environment_name = (
+            configured_credential_reference.split(":")[-1].strip() if configured_credential_reference else None
+        )
+        if configured_credential_environment_name:
+            configured_credential_value = os.getenv(configured_credential_environment_name)
+            if configured_credential_value:
+                os.environ[selected_provider_api_key_name] = configured_credential_value
+        credential_log_label = configured_credential_environment_name
 
     for provider_name, provider_api_key_name in SUPPORTED_AI_PROVIDER_API_KEY_NAMES.items():
         if provider_name == configured_provider:
             continue
         os.environ.pop(provider_api_key_name, None)
 
-    return configured_provider, configured_credential_environment_name
+    return configured_provider, credential_log_label
 
 
 def _apply_runtime_live_integration_environment_settings(active_config: AdminConsoleConfig | None) -> dict[str, bool]:

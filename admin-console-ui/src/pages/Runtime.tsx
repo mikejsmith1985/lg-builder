@@ -105,6 +105,9 @@ export default function Runtime() {
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
   const [isTestingAiConnection, setIsTestingAiConnection] = useState<boolean>(false);
   const [aiConnectionTestResult, setAiConnectionTestResult] = useState<AiConnectionTestResult | null>(null);
+  // True when the backend has a stored (obfuscated) key — the input field shows empty
+  // so the user can type a replacement, but saving with an empty field preserves the key.
+  const [hasStoredApiKey, setHasStoredApiKey] = useState<boolean>(false);
   const configuredProviderKey = runtimeConfig.aiRuntime.aiProvider.trim().toLowerCase();
   const availableProviderKeys = Object.keys(AI_PROVIDER_LABEL_BY_KEY);
   const hasCustomProvider = Boolean(configuredProviderKey) && !availableProviderKeys.includes(configuredProviderKey);
@@ -130,7 +133,18 @@ export default function Runtime() {
         getRuntimeStatus(),
         getStopEvents(),
       ]);
-      setRuntimeConfig(adminConfig.runtime ?? DEFAULT_RUNTIME_CONFIG);
+      const loadedRuntime = adminConfig.runtime ?? DEFAULT_RUNTIME_CONFIG;
+      // When the backend returns the sentinel, the raw key is stored — show empty field
+      // with a "key stored" badge so the user knows they don't need to re-enter it.
+      const isKeyAlreadyStored = loadedRuntime.aiRuntime.credentialReference === '__KEY_STORED__';
+      setHasStoredApiKey(isKeyAlreadyStored);
+      setRuntimeConfig({
+        ...loadedRuntime,
+        aiRuntime: {
+          ...loadedRuntime.aiRuntime,
+          credentialReference: isKeyAlreadyStored ? '' : loadedRuntime.aiRuntime.credentialReference,
+        },
+      });
       setRuntimeStatus(loadedRuntimeStatus);
       setTimelineStopEvents(stopEvents.slice(0, 5));
     } catch (runtimeLoadError) {
@@ -196,11 +210,16 @@ export default function Runtime() {
   const handleTestAiConnection = async (): Promise<void> => {
     setIsTestingAiConnection(true);
     setAiConnectionTestResult(null);
+    // When a key is stored and the field is blank, send the sentinel so the backend
+    // loads the stored key rather than failing with "no API key found".
+    const credentialForTest = (hasStoredApiKey && !runtimeConfig.aiRuntime.credentialReference)
+      ? '__KEY_STORED__'
+      : runtimeConfig.aiRuntime.credentialReference;
     try {
       const testResult = await testAiConnection(
         runtimeConfig.aiRuntime.aiProvider,
         runtimeConfig.aiRuntime.modelName,
-        runtimeConfig.aiRuntime.credentialReference,
+        credentialForTest,
       );
       setAiConnectionTestResult(testResult);
     } catch (testError) {
@@ -222,8 +241,26 @@ export default function Runtime() {
     setErrorMessage(null);
     setSuccessMessage(null);
     try {
-      const savedRuntimeConfig = await saveRuntimeConfig(runtimeConfig);
-      setRuntimeConfig(savedRuntimeConfig);
+      // When a key is stored and the user hasn't typed a replacement, send the sentinel
+      // so the backend preserves the stored key instead of clearing it.
+      const credentialToSave = (hasStoredApiKey && !runtimeConfig.aiRuntime.credentialReference)
+        ? '__KEY_STORED__'
+        : runtimeConfig.aiRuntime.credentialReference;
+      const configToSave: typeof runtimeConfig = {
+        ...runtimeConfig,
+        aiRuntime: { ...runtimeConfig.aiRuntime, credentialReference: credentialToSave },
+      };
+      const savedRuntimeConfig = await saveRuntimeConfig(configToSave);
+      // After save, re-apply the sentinel detection in case the backend stored a new raw key.
+      const isKeyNowStored = savedRuntimeConfig.aiRuntime?.credentialReference === '__KEY_STORED__';
+      setHasStoredApiKey(isKeyNowStored);
+      setRuntimeConfig({
+        ...savedRuntimeConfig,
+        aiRuntime: {
+          ...savedRuntimeConfig.aiRuntime,
+          credentialReference: isKeyNowStored ? '' : (savedRuntimeConfig.aiRuntime?.credentialReference ?? ''),
+        },
+      });
       const refreshedRuntimeStatus = await getRuntimeStatus();
       setRuntimeStatus(refreshedRuntimeStatus);
       setSuccessMessage('Runtime settings saved successfully.');
@@ -439,14 +476,30 @@ export default function Runtime() {
               <label className="mb-1 block text-sm font-medium text-gray-700" htmlFor="runtime-credential-reference">
                 API Token
               </label>
+              {hasStoredApiKey && (
+                <div className="mb-2 flex items-center gap-2">
+                  <span className="inline-flex items-center gap-1 rounded-full bg-green-100 px-2.5 py-0.5 text-xs font-medium text-green-800">
+                    🔑 Key stored
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => { setHasStoredApiKey(false); handleRuntimeFieldChange('credentialReference', ''); }}
+                    className="text-xs text-red-600 hover:underline"
+                    disabled={isSaving}
+                  >
+                    Remove stored key
+                  </button>
+                </div>
+              )}
               <input
                 id="runtime-credential-reference"
-                type="text"
+                type="password"
                 value={runtimeConfig.aiRuntime.credentialReference}
-                onChange={(event) => handleRuntimeFieldChange('credentialReference', event.target.value)}
+                onChange={(event) => { handleRuntimeFieldChange('credentialReference', event.target.value); }}
                 className="w-full rounded-md border border-gray-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
                 disabled={isSaving}
-                placeholder="FORGE_VAULT:ANTHROPIC_API_KEY"
+                placeholder={hasStoredApiKey ? 'Type a new key to replace the stored one' : 'Paste your API key here'}
+                autoComplete="off"
               />
             </div>
             <div>
@@ -485,13 +538,13 @@ export default function Runtime() {
                 <button
                   type="button"
                   onClick={handleTestAiConnection}
-                  disabled={isTestingAiConnection || isSaving || !runtimeConfig.aiRuntime.credentialReference}
+                  disabled={isTestingAiConnection || isSaving || (!hasStoredApiKey && !runtimeConfig.aiRuntime.credentialReference)}
                   className="rounded-md border border-blue-300 bg-blue-50 px-4 py-2 text-sm font-medium text-blue-700 hover:bg-blue-100 disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   {isTestingAiConnection ? 'Testing connection…' : 'Test AI Connection'}
                 </button>
-                {!runtimeConfig.aiRuntime.credentialReference && (
-                  <span className="text-xs text-gray-500">Enter an API Token above to enable this test.</span>
+                {!hasStoredApiKey && !runtimeConfig.aiRuntime.credentialReference && (
+                  <span className="text-xs text-gray-500">Enter or save an API Token above to enable this test.</span>
                 )}
               </div>
               {aiConnectionTestResult && (

@@ -79,6 +79,8 @@ const ENVIRONMENT_LABELS = ['development', 'staging', 'production'] as const;
 const LIVE_SCENARIO_READY_PATH: LiveScenarioResult['scenarioName'] = 'ready_path';
 const LIVE_SCENARIO_HITL_PATH: LiveScenarioResult['scenarioName'] = 'hitl_path';
 const TEST_EXECUTION_LOG_LIMIT = 50;
+// localStorage key for persisting the execution log across page navigations.
+const EXECUTION_LOG_STORAGE_KEY = 'dbai_test_execution_log';
 const WORKFLOW_TRACE_POLL_INTERVAL_MS = 5000;
 const WORKFLOW_TRACE_POLL_ATTEMPTS = 18;
 
@@ -812,7 +814,18 @@ function TestTab() {
   const [isStartingHitlScenario, setIsStartingHitlScenario] = useState(false);
   const [scenarioResult, setScenarioResult] = useState<LiveScenarioResult | null>(null);
   const [scenarioErrorMessage, setScenarioErrorMessage] = useState<string | null>(null);
-  const [executionLogEntries, setExecutionLogEntries] = useState<TestExecutionLogEntry[]>([]);
+  const [executionLogEntries, setExecutionLogEntries] = useState<TestExecutionLogEntry[]>(() => {
+    // Restore logs from localStorage so they persist across page navigations.
+    try {
+      const stored = window.localStorage.getItem(EXECUTION_LOG_STORAGE_KEY);
+      if (stored) {
+        return JSON.parse(stored) as TestExecutionLogEntry[];
+      }
+    } catch {
+      // Ignore parse errors — start with an empty log if storage is corrupted.
+    }
+    return [];
+  });
   const [isTrackingWorkflowProgress, setIsTrackingWorkflowProgress] = useState(false);
 
   const appendExecutionLogEntry = (level: TestExecutionLogLevel, message: string) => {
@@ -822,7 +835,14 @@ function TestTab() {
         level,
         message,
       };
-      return [nextEntry, ...previousEntries].slice(0, TEST_EXECUTION_LOG_LIMIT);
+      const updatedEntries = [nextEntry, ...previousEntries].slice(0, TEST_EXECUTION_LOG_LIMIT);
+      // Persist to localStorage so logs survive navigation away and back.
+      try {
+        window.localStorage.setItem(EXECUTION_LOG_STORAGE_KEY, JSON.stringify(updatedEntries));
+      } catch {
+        // localStorage write failure (e.g. storage quota) should not break the UI.
+      }
+      return updatedEntries;
     });
   };
 
@@ -970,7 +990,10 @@ function TestTab() {
           )}
           <button
             type="button"
-            onClick={() => setExecutionLogEntries([])}
+            onClick={() => {
+              setExecutionLogEntries([]);
+              try { window.localStorage.removeItem(EXECUTION_LOG_STORAGE_KEY); } catch { /* ignore */ }
+            }}
             className="rounded-md border border-gray-300 bg-white px-2.5 py-1 text-xs font-medium text-gray-700 hover:bg-gray-50"
             disabled={executionLogEntries.length === 0}
           >

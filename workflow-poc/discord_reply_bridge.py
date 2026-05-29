@@ -160,7 +160,16 @@ class DiscordReplyBridge:
                 continue
 
             message_content = str(message_payload.get("content") or "")
-            if checkpoint_id.lower() not in message_content.lower():
+
+            # Support both conversational replies (user includes the checkpoint ID in their message)
+            # and Discord "Reply" replies (user clicks Reply so the checkpoint ID is in the
+            # referenced_message from the bot, not in the new message body).
+            referenced_message_content = str(
+                (message_payload.get("referenced_message") or {}).get("content") or ""
+            )
+            checkpoint_id_in_body = checkpoint_id.lower() in message_content.lower()
+            checkpoint_id_in_reference = checkpoint_id.lower() in referenced_message_content.lower()
+            if not checkpoint_id_in_body and not checkpoint_id_in_reference:
                 continue
 
             approval_status = self._derive_approval_status(message_content)

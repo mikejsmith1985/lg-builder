@@ -143,13 +143,12 @@ def _build_discord_checkpoint_message(checkpoint: WorkflowCheckpoint) -> str:
     question_lines = _format_checkpoint_questions(checkpoint_state.get("po_questions", []))
     return (
         "👋 Hi team — I need Product Owner input before I can continue this workflow.\n"
-        f"\u23f8 **Workflow paused for review:** {checkpoint.task_name}\n"
+        f"⏸ **Workflow paused:** {checkpoint.task_name}\n"
         f"Checkpoint: `{checkpoint.checkpoint_id}`\n"
         f"Agent: {checkpoint.agent_role} | Status: {checkpoint.approval_status}\n"
         f"Review at: {ADMIN_CONSOLE_BASE_URL}\n"
-        "Reply options:\n"
-        f"- Conversational (recommended): `checkpoint: {checkpoint.checkpoint_id} approve|modify|reject <answer to Question 1>`\n"
-        "- Batch: reply once with all answers if you already have them.\n"
+        "↩️ **Reply to this message** with `approve`, `modify`, or `reject` + your notes.\n"
+        "   Example: `approve Looks good, proceed with the implementation`\n"
         f"Questions:\n{question_lines}"
     )
 

@@ -1399,3 +1399,98 @@ def test_test_ai_gemini_flash_does_not_match_pro(test_client_and_store):
     data = response.json()
     assert data["is_reachable"] is True
     assert data["is_model_match"] is False
+
+
+# ── API key obfuscation / sentinel tests ───────────────────────────────────────
+
+
+def test_put_runtime_raw_api_key_is_obfuscated_in_store(test_client_and_store):
+    """GIVEN a raw API key typed into the credential field
+    WHEN saving runtime config THEN the value stored in the DB starts with RAW_KEY: (never plaintext).
+    The HTTP response must return the __KEY_STORED__ sentinel so the raw key is never sent over the wire."""
+    api_client, store = test_client_and_store
+    raw_key = "AlzaSyCjewSomeRealKey123"
+    payload = _build_runtime_payload()
+    payload["ai_runtime"]["credential_reference"] = raw_key
+    response = api_client.put("/api/config/runtime", json=payload)
+    assert response.status_code == 200
+    data = response.json()
+    # Frontend receives the sentinel, not the raw key.
+    assert data["ai_runtime"]["credential_reference"] == "__KEY_STORED__"
+    # The raw value must NOT appear anywhere in the serialised response.
+    assert raw_key not in _json.dumps(data)
+    # The stored value must be obfuscated with the RAW_KEY: prefix.
+    saved_config = store.get_active_config()
+    assert saved_config is not None
+    stored_credential = saved_config.runtime.ai_runtime.credential_reference
+    assert stored_credential.startswith("RAW_KEY:")
+    assert raw_key not in stored_credential
+
+
+def test_put_runtime_sentinel_preserves_existing_stored_key(test_client_and_store):
+    """GIVEN a raw key already saved in the DB
+    WHEN saving runtime config with __KEY_STORED__ as credential_reference
+    THEN the existing stored key is preserved unchanged."""
+    api_client, store = test_client_and_store
+    raw_key = "OriginalRawKey456"
+    # First save — persists the raw key obfuscated.
+    first_payload = _build_runtime_payload()
+    first_payload["ai_runtime"]["credential_reference"] = raw_key
+    api_client.put("/api/config/runtime", json=first_payload)
+
+    saved_after_first = store.get_active_config()
+    assert saved_after_first is not None
+    stored_obfuscated = saved_after_first.runtime.ai_runtime.credential_reference
+    assert stored_obfuscated.startswith("RAW_KEY:")
+
+    # Second save — frontend sends sentinel meaning "keep the stored key".
+    sentinel_payload = _build_runtime_payload()
+    sentinel_payload["ai_runtime"]["credential_reference"] = "__KEY_STORED__"
+    response = api_client.put("/api/config/runtime", json=sentinel_payload)
+    assert response.status_code == 200
+
+    saved_after_second = store.get_active_config()
+    assert saved_after_second is not None
+    # The stored value must be identical to what was stored after the first save.
+    assert saved_after_second.runtime.ai_runtime.credential_reference == stored_obfuscated
+
+
+def test_test_ai_with_stored_sentinel_resolves_from_db(test_client_and_store):
+    """GIVEN a raw key already stored in the DB
+    WHEN the test-ai endpoint receives __KEY_STORED__ as credential_reference
+    THEN the backend loads the stored key and uses it for the provider test (not a blank key)."""
+    import base64
+    api_client, _ = test_client_and_store
+
+    raw_key = "StoredKeyForTestEndpoint789"
+    # Pre-save the obfuscated key directly via the runtime config endpoint.
+    save_payload = _build_runtime_payload()
+    save_payload["ai_runtime"]["ai_provider"] = "anthropic"
+    save_payload["ai_runtime"]["credential_reference"] = raw_key
+    api_client.put("/api/config/runtime", json=save_payload)
+
+    # Now test with the sentinel — the backend must resolve the stored key.
+    fake_response = _FakeHTTPResponse(_make_anthropic_response("claude-sonnet-4-5-20251101"), 200)
+    with patch("urllib.request.urlopen", return_value=fake_response) as mock_urlopen:
+        response = api_client.post("/api/config/test-ai", json={
+            "ai_provider": "anthropic",
+            "model_name": "claude-sonnet-4.5",
+            "credential_reference": "__KEY_STORED__",
+        })
+
+    assert response.status_code == 200
+    data = response.json()
+    assert data["is_reachable"] is True
+    # Verify the actual HTTP call was made (i.e., the key was resolved, not rejected).
+    assert mock_urlopen.called
+
+
+def test_obfuscation_roundtrip_decodes_to_original_key():
+    """GIVEN a raw API key WHEN obfuscated then deobfuscated THEN the original key is recovered."""
+    from admin_console_api import _obfuscate_raw_api_key, _deobfuscate_stored_api_key
+    original_key = "AlzaSyCjew-SomeRealAPIKey-12345"
+    obfuscated = _obfuscate_raw_api_key(original_key)
+    assert obfuscated.startswith("RAW_KEY:")
+    assert original_key not in obfuscated  # Must not appear in plaintext.
+    recovered = _deobfuscate_stored_api_key(obfuscated)
+    assert recovered == original_key

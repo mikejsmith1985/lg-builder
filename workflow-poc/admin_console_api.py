@@ -360,7 +360,12 @@ def _runtime_to_response(config: RuntimeExperienceConfig) -> RuntimeExperienceRe
             integration_mode=config.ai_runtime.integration_mode,
             ai_provider=config.ai_runtime.ai_provider,
             model_name=config.ai_runtime.model_name,
-            credential_reference=config.ai_runtime.credential_reference,
+            # Return the sentinel so the raw key is never sent over the wire.
+            credential_reference=(
+                _STORED_KEY_SENTINEL
+                if config.ai_runtime.credential_reference.startswith(_STORED_RAW_KEY_PREFIX)
+                else config.ai_runtime.credential_reference
+            ),
             system_prompt=config.ai_runtime.system_prompt,
             temperature=config.ai_runtime.temperature,
         ),
@@ -525,6 +530,14 @@ _PROVIDER_CREDENTIAL_ENV_VAR: dict[str, str] = {
     "gemini": "GEMINI_API_KEY",
 }
 
+# Prefix used when a raw API key is stored obfuscated (base64) in SQLite so it is
+# never persisted in plaintext and never surfaced in logs.
+_STORED_RAW_KEY_PREFIX: str = "RAW_KEY:"
+
+# Sentinel returned to the frontend when a raw key is stored.  The frontend sends
+# this value back on save to signal "preserve the existing key unchanged".
+_STORED_KEY_SENTINEL: str = "__KEY_STORED__"
+
 # Timeout used for all AI provider test requests — long enough for cold starts but
 # short enough that the UI does not appear frozen.
 _AI_TEST_TIMEOUT_SECONDS: int = 20
@@ -558,12 +571,28 @@ def _models_match(configured_model: str, actual_model: str) -> bool:
     )
 
 
-def _resolve_ai_api_key(provider_key: str, credential_reference: str) -> str:
-    """Resolve the API key for provider_key from the environment.
+def _obfuscate_raw_api_key(raw_key: str) -> str:
+    """Encode a raw API key so it is not stored in plaintext in SQLite."""
+    return _STORED_RAW_KEY_PREFIX + base64.b64encode(raw_key.encode()).decode()
 
-    Uses credential_reference as a hint but enforces the provider allowlist to
-    prevent a crafted reference from reading unrelated environment secrets.
+
+def _deobfuscate_stored_api_key(stored_value: str) -> str:
+    """Decode a previously obfuscated API key back to its raw form."""
+    encoded_part = stored_value[len(_STORED_RAW_KEY_PREFIX):]
+    return base64.b64decode(encoded_part.encode()).decode()
+
+
+def _resolve_ai_api_key(provider_key: str, credential_reference: str) -> str:
+    """Resolve the API key for provider_key.
+
+    Priority order:
+    1. RAW_KEY:<base64> — a raw key stored obfuscated in the database; decoded directly.
+    2. FORGE_VAULT:<var> or allowlisted env var name — reads from the runtime environment.
+    3. Falls back to the provider-default env var (e.g. GEMINI_API_KEY).
     """
+    if credential_reference.startswith(_STORED_RAW_KEY_PREFIX):
+        return _deobfuscate_stored_api_key(credential_reference)
+
     allowlisted_env_var = _PROVIDER_CREDENTIAL_ENV_VAR[provider_key]
 
     if credential_reference:
@@ -766,8 +795,8 @@ def _test_ai_provider_connection(
         allowlisted_env_var = _PROVIDER_CREDENTIAL_ENV_VAR[provider_key]
         return (
             False, False, None,
-            f"No API key found. Set the {allowlisted_env_var} environment variable "
-            "or enter a FORGE_VAULT reference in the API Token field.",
+            f"No API key found. Enter your API key directly in the API Token field "
+            f"or set the {allowlisted_env_var} environment variable.",
             None,
         )
 
@@ -1459,7 +1488,24 @@ async def update_runtime_config(
     """Save PO-facing runtime settings, including conversation policy and AI runtime defaults."""
     logger.info("PUT /api/config/runtime — integration_mode=%s", runtime_request.ai_runtime.integration_mode)
     active_config = _get_or_create_default_full_config(store)
-    new_runtime = RuntimeExperienceConfig.from_dict(runtime_request.model_dump())
+
+    # Build a mutable dict so we can adjust credential_reference before persisting.
+    runtime_dict = runtime_request.model_dump()
+    incoming_credential = (runtime_dict.get("ai_runtime") or {}).get("credential_reference") or ""
+
+    if incoming_credential == _STORED_KEY_SENTINEL:
+        # Frontend is signalling "keep the existing key" — restore it from the DB.
+        runtime_dict["ai_runtime"]["credential_reference"] = active_config.runtime.ai_runtime.credential_reference
+    elif (
+        incoming_credential
+        and not incoming_credential.startswith(_STORED_RAW_KEY_PREFIX)
+        and not incoming_credential.startswith("FORGE_VAULT:")
+        and incoming_credential not in _PROVIDER_CREDENTIAL_ENV_VAR.values()
+    ):
+        # Raw key typed by the user — obfuscate before writing to SQLite.
+        runtime_dict["ai_runtime"]["credential_reference"] = _obfuscate_raw_api_key(incoming_credential)
+
+    new_runtime = RuntimeExperienceConfig.from_dict(runtime_dict)
     updated_config = dataclasses.replace(active_config, runtime=new_runtime)
     store.upsert_full_config(updated_config)
     return _runtime_to_response(new_runtime)
@@ -1645,7 +1691,7 @@ async def test_notification_channel(channel_name: str, store: StoreDep) -> Conne
 
 
 @app.post("/api/config/test-ai", response_model=AIConnectionTestResponse)
-async def test_ai_connection(request_body: AIConnectionTestRequest) -> AIConnectionTestResponse:
+async def test_ai_connection(request_body: AIConnectionTestRequest, store: StoreDep) -> AIConnectionTestResponse:
     """
     Verify that the given AI provider API key is valid and that the model the provider
     actually uses matches the one configured.
@@ -1653,17 +1699,28 @@ async def test_ai_connection(request_body: AIConnectionTestRequest) -> AIConnect
     Accepts current form state in the request body so callers can test unsaved settings
     without committing them to the database first.  A successful result requires both
     is_reachable and is_model_match to be True — connectivity alone is not enough.
+
+    When credential_reference is __KEY_STORED__, the stored key is loaded from the DB
+    so the user can test without re-entering the key after saving.
     """
     logger.info(
         "POST /api/config/test-ai — provider=%s model=%s",
         request_body.ai_provider,
         request_body.model_name,
     )
+
+    # Resolve __KEY_STORED__ sentinel to the actual stored credential before testing.
+    resolved_credential_reference = request_body.credential_reference
+    if request_body.credential_reference == _STORED_KEY_SENTINEL:
+        active_config = store.get_active_config()
+        if active_config is not None:
+            resolved_credential_reference = active_config.runtime.ai_runtime.credential_reference
+
     is_reachable, is_model_match, actual_model_used, status_message, http_status_code = (
         _test_ai_provider_connection(
             ai_provider=request_body.ai_provider,
             model_name=request_body.model_name,
-            credential_reference=request_body.credential_reference,
+            credential_reference=resolved_credential_reference,
         )
     )
     return AIConnectionTestResponse(
