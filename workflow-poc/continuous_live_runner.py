@@ -475,6 +475,40 @@ def _create_live_service(agent_type: AgentType, service_name: str):
     raise ValueError(f"Unsupported agent type: {agent_type}")
 
 
+def _refresh_validator_ai_configuration(
+    workflow_orchestrator: LangGraphWorkflowOrchestrator,
+    previous_ai_signature: str | None,
+) -> str | None:
+    """Re-read the admin-configured AI model/key from the shared store and rebuild the validator
+    if it changed, so a key entered in the console takes effect without a restart.
+
+    The console API and this runner are separate processes that share only the SQLite store, so
+    the runner cannot learn about a newly entered key through its own environment — it must
+    re-read the store each cycle. Rebuilding the validator is cheap and only happens when the
+    configured model/key actually changes. Returns the current signature for change detection.
+    """
+    active_config = AdminConsoleStore().get_active_config()
+    _apply_runtime_ai_environment_settings(active_config)
+
+    configured_model = os.getenv("MODEL_NAME", "")
+    # Fingerprint the key (prefix + length) rather than storing the secret, just to detect change.
+    configured_key = (
+        os.getenv("ANTHROPIC_API_KEY")
+        or os.getenv("OPENAI_API_KEY")
+        or os.getenv("GEMINI_API_KEY")
+        or ""
+    )
+    current_ai_signature = f"{configured_model}:{configured_key[:6]}:{len(configured_key)}"
+
+    if current_ai_signature != previous_ai_signature:
+        workflow_orchestrator.validator_service = _create_live_service(AgentType.VALIDATOR, "Validator Agent")
+        logger.info(
+            "Applied runtime AI configuration to validator (model=%s).",
+            configured_model or "<none; deterministic rules only>",
+        )
+    return current_ai_signature
+
+
 def _build_product_owner_response(gap_questions: list[str]) -> str:
     """Build a deterministic Product Owner response so interrupted workflows can resume automatically."""
     question_summary = "; ".join(gap_questions) if gap_questions else "No additional clarifications requested."
@@ -1057,8 +1091,14 @@ async def run_continuous_live_runner(
         max(1, int(3600 / effective_poll_interval)) if effective_poll_interval > 0 else 1
     )
     poll_iteration_index = 0
+    # Tracks the last-applied AI model/key so we only rebuild the validator when it changes.
+    ai_configuration_signature: str | None = None
     try:
         while True:
+            # Pick up an AI key/model the operator may have entered in the console this session.
+            ai_configuration_signature = _refresh_validator_ai_configuration(
+                workflow_orchestrator, ai_configuration_signature
+            )
             if poll_iteration_index % maintenance_every_n_iterations == 0:
                 try:
                     run_checkpoint_maintenance(

@@ -950,3 +950,58 @@ def test_build_hitl_notification_adapter_falls_back_to_console_when_no_channels(
     adapter = _build_hitl_notification_adapter("unused")
 
     assert isinstance(adapter, ConsoleNotifier)
+
+
+def test_refresh_validator_rebuilds_only_when_ai_config_changes(monkeypatch):
+    """GIVEN the runner re-reads AI config each cycle WHEN the configured model/key changes
+    THEN the validator is rebuilt (to pick up a user-entered key), and not rebuilt otherwise."""
+    import continuous_live_runner as runner
+
+    class _FakeOrchestrator:
+        validator_service = "original"
+
+    orchestrator = _FakeOrchestrator()
+
+    # The helper re-reads the store then applies env; stub both so we control the resulting env.
+    monkeypatch.setattr(
+        "continuous_live_runner.AdminConsoleStore",
+        lambda *args, **kwargs: type("_S", (), {"get_active_config": lambda self: None})(),
+    )
+
+    applied_config = {"model": "", "key": ""}
+
+    def fake_apply(active_config):
+        os.environ["MODEL_NAME"] = applied_config["model"]
+        if applied_config["key"]:
+            os.environ["ANTHROPIC_API_KEY"] = applied_config["key"]
+        else:
+            os.environ.pop("ANTHROPIC_API_KEY", None)
+        return ("anthropic", None)
+
+    monkeypatch.setattr("continuous_live_runner._apply_runtime_ai_environment_settings", fake_apply)
+
+    build_call_count = {"count": 0}
+
+    def fake_build_service(agent_type, service_name):
+        build_call_count["count"] += 1
+        return f"validator-{build_call_count['count']}"
+
+    monkeypatch.setattr("continuous_live_runner._create_live_service", fake_build_service)
+
+    # First call (no key configured) establishes the signature and rebuilds once.
+    first_signature = runner._refresh_validator_ai_configuration(orchestrator, None)
+    assert build_call_count["count"] == 1
+    assert orchestrator.validator_service == "validator-1"
+
+    # Unchanged config -> no rebuild.
+    second_signature = runner._refresh_validator_ai_configuration(orchestrator, first_signature)
+    assert build_call_count["count"] == 1
+    assert second_signature == first_signature
+
+    # User enters a key -> signature changes -> validator rebuilt so the key takes effect.
+    applied_config["model"] = "claude-haiku-4-5-20251001"
+    applied_config["key"] = "sk-ant-secret-value"
+    third_signature = runner._refresh_validator_ai_configuration(orchestrator, second_signature)
+    assert build_call_count["count"] == 2
+    assert third_signature != second_signature
+    assert orchestrator.validator_service == "validator-2"
