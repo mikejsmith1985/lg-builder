@@ -631,6 +631,47 @@ class AIConnectionTestResponse(BaseModel):
     )
 
 
+# ── AI model discovery request / response models ──────────────────────────────
+
+
+class AIModelsRequest(BaseModel):
+    """Inbound payload for listing the models a provider exposes for the supplied key.
+
+    Accepts current form state so the dropdown can refresh against unsaved settings.
+    The credential_reference may be the __KEY_STORED__ sentinel, in which case the
+    endpoint resolves the previously saved key from the database before calling out.
+    """
+
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    ai_provider: str = Field(
+        ...,
+        min_length=1,
+        description="Provider name: anthropic, openai, or gemini.",
+    )
+    credential_reference: str = Field(
+        "",
+        description="Vault/environment reference, raw key, or __KEY_STORED__ sentinel.",
+    )
+
+
+class AIModelsResponse(BaseModel):
+    """List of model identifiers a provider exposes, plus any error encountered.
+
+    models is empty whenever error_message is set, so the UI can choose between
+    rendering options and surfacing a clear reason the dropdown could not populate.
+    """
+
+    models: list[str] = Field(
+        default_factory=list,
+        description="Model identifiers the provider exposes for the supplied credential.",
+    )
+    error_message: str | None = Field(
+        None,
+        description="Human-readable reason the model list could not be fetched, or None on success.",
+    )
+
+
 class RuntimeStatusResponse(BaseModel):
     """Live runtime status used by the PO-friendly Runtime page."""
 

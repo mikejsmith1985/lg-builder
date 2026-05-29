@@ -1401,6 +1401,177 @@ def test_test_ai_gemini_flash_does_not_match_pro(test_client_and_store):
     assert data["is_model_match"] is False
 
 
+# ── AI model discovery endpoint tests ──────────────────────────────────────────
+
+
+def _make_anthropic_models_response(*model_ids: str) -> str:
+    """Build a minimal Anthropic GET /v1/models list response body."""
+    return _json.dumps({
+        "data": [{"type": "model", "id": model_id, "display_name": model_id} for model_id in model_ids],
+        "has_more": False,
+    })
+
+
+def _make_openai_models_response(*model_ids: str) -> str:
+    """Build a minimal OpenAI GET /v1/models list response body."""
+    return _json.dumps({
+        "object": "list",
+        "data": [{"id": model_id, "object": "model"} for model_id in model_ids],
+    })
+
+
+def _make_gemini_models_response(*name_method_pairs: tuple[str, list[str]]) -> str:
+    """Build a minimal Gemini GET /v1beta/models list response body.
+
+    Each pair is (resource_name, supported_generation_methods).
+    """
+    return _json.dumps({
+        "models": [
+            {"name": resource_name, "supportedGenerationMethods": supported_methods}
+            for resource_name, supported_methods in name_method_pairs
+        ]
+    })
+
+
+def test_list_models_anthropic_returns_model_ids(test_client_and_store):
+    """GIVEN Anthropic returns a list of models
+    WHEN the model-discovery endpoint is called THEN every model id is returned with no error."""
+    api_client, _ = test_client_and_store
+    fake_response = _FakeHTTPResponse(
+        _make_anthropic_models_response("claude-opus-4-8-20251101", "claude-3-5-haiku-20241022"),
+        200,
+    )
+    with patch("urllib.request.urlopen", return_value=fake_response):
+        with patch.dict(os.environ, {"ANTHROPIC_API_KEY": "test-key"}):
+            response = api_client.post("/api/config/ai-models", json={
+                "ai_provider": "anthropic",
+                "credential_reference": "FORGE_VAULT:ANTHROPIC_API_KEY",
+            })
+    assert response.status_code == 200
+    data = response.json()
+    assert data["error_message"] is None
+    assert data["models"] == ["claude-opus-4-8-20251101", "claude-3-5-haiku-20241022"]
+
+
+def test_list_models_openai_filters_to_chat_models(test_client_and_store):
+    """GIVEN OpenAI returns chat, reasoning, embedding, and audio models
+    WHEN listing models THEN only chat/reasoning models survive (no embeddings or whisper)."""
+    api_client, _ = test_client_and_store
+    fake_response = _FakeHTTPResponse(
+        _make_openai_models_response("gpt-4.1", "o3", "text-embedding-3-small", "whisper-1"),
+        200,
+    )
+    with patch("urllib.request.urlopen", return_value=fake_response):
+        with patch.dict(os.environ, {"OPENAI_API_KEY": "test-key"}):
+            response = api_client.post("/api/config/ai-models", json={
+                "ai_provider": "openai",
+                "credential_reference": "FORGE_VAULT:OPENAI_API_KEY",
+            })
+    assert response.status_code == 200
+    data = response.json()
+    assert data["error_message"] is None
+    assert "gpt-4.1" in data["models"]
+    assert "o3" in data["models"]
+    assert "text-embedding-3-small" not in data["models"]
+    assert "whisper-1" not in data["models"]
+
+
+def test_list_models_gemini_filters_generatecontent_and_strips_prefix(test_client_and_store):
+    """GIVEN Gemini returns generative and embedding models
+    WHEN listing models THEN only generateContent models survive and the models/ prefix is stripped."""
+    api_client, _ = test_client_and_store
+    fake_response = _FakeHTTPResponse(
+        _make_gemini_models_response(
+            ("models/gemini-2.5-pro", ["generateContent", "countTokens"]),
+            ("models/embedding-001", ["embedContent"]),
+        ),
+        200,
+    )
+    with patch("urllib.request.urlopen", return_value=fake_response):
+        with patch.dict(os.environ, {"GEMINI_API_KEY": "test-key"}):
+            response = api_client.post("/api/config/ai-models", json={
+                "ai_provider": "gemini",
+                "credential_reference": "FORGE_VAULT:GEMINI_API_KEY",
+            })
+    assert response.status_code == 200
+    data = response.json()
+    assert data["error_message"] is None
+    assert data["models"] == ["gemini-2.5-pro"]
+
+
+def test_list_models_invalid_key_surfaces_error(test_client_and_store):
+    """GIVEN the provider returns HTTP 401
+    WHEN listing models THEN models is empty and error_message explains the failure (not swallowed)."""
+    import urllib.error
+    api_client, _ = test_client_and_store
+    error_body = _json.dumps({"error": {"message": "invalid x-api-key"}}).encode("utf-8")
+    http_error = urllib.error.HTTPError(url=None, code=401, msg="Unauthorized", hdrs=None, fp=None)
+    http_error.read = lambda: error_body
+    with patch("urllib.request.urlopen", side_effect=http_error):
+        with patch.dict(os.environ, {"ANTHROPIC_API_KEY": "bad-key"}):
+            response = api_client.post("/api/config/ai-models", json={
+                "ai_provider": "anthropic",
+                "credential_reference": "FORGE_VAULT:ANTHROPIC_API_KEY",
+            })
+    assert response.status_code == 200
+    data = response.json()
+    assert data["models"] == []
+    assert data["error_message"] is not None
+    assert "401" in data["error_message"] or "invalid" in data["error_message"].lower()
+
+
+def test_list_models_missing_key_returns_helpful_error(test_client_and_store):
+    """GIVEN no API key is resolvable
+    WHEN listing models THEN error_message names the expected environment variable."""
+    api_client, _ = test_client_and_store
+    env_without_key = {k: v for k, v in os.environ.items() if k != "ANTHROPIC_API_KEY"}
+    with patch.dict(os.environ, env_without_key, clear=True):
+        response = api_client.post("/api/config/ai-models", json={
+            "ai_provider": "anthropic",
+            "credential_reference": "",
+        })
+    assert response.status_code == 200
+    data = response.json()
+    assert data["models"] == []
+    assert "ANTHROPIC_API_KEY" in data["error_message"]
+
+
+def test_list_models_unsupported_provider_returns_error(test_client_and_store):
+    """GIVEN an unsupported provider WHEN listing models THEN error_message flags it as unsupported."""
+    api_client, _ = test_client_and_store
+    response = api_client.post("/api/config/ai-models", json={
+        "ai_provider": "cohere",
+        "credential_reference": "",
+    })
+    assert response.status_code == 200
+    data = response.json()
+    assert data["models"] == []
+    assert "cohere" in data["error_message"].lower() or "unsupported" in data["error_message"].lower()
+
+
+def test_list_models_with_stored_sentinel_resolves_from_db(test_client_and_store):
+    """GIVEN a raw key already stored in the DB
+    WHEN listing models with the __KEY_STORED__ sentinel THEN the stored key is used for the call."""
+    api_client, _ = test_client_and_store
+    raw_key = "StoredKeyForModelListing123"
+    save_payload = _build_runtime_payload()
+    save_payload["ai_runtime"]["ai_provider"] = "anthropic"
+    save_payload["ai_runtime"]["credential_reference"] = raw_key
+    api_client.put("/api/config/runtime", json=save_payload)
+
+    fake_response = _FakeHTTPResponse(_make_anthropic_models_response("claude-opus-4-8-20251101"), 200)
+    with patch("urllib.request.urlopen", return_value=fake_response) as mock_urlopen:
+        response = api_client.post("/api/config/ai-models", json={
+            "ai_provider": "anthropic",
+            "credential_reference": "__KEY_STORED__",
+        })
+    assert response.status_code == 200
+    data = response.json()
+    assert data["error_message"] is None
+    assert data["models"] == ["claude-opus-4-8-20251101"]
+    assert mock_urlopen.called
+
+
 # ── API key obfuscation / sentinel tests ───────────────────────────────────────
 
 

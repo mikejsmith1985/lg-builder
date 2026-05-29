@@ -113,6 +113,7 @@ export default function Runtime() {
     : [configuredProviderKey, ...availableProviderKeys];
   const [availableModels, setAvailableModels] = useState<string[]>([]);
   const [isLoadingModels, setIsLoadingModels] = useState<boolean>(false);
+  const [modelsErrorMessage, setModelsErrorMessage] = useState<string | null>(null);
   const configuredModelName = runtimeConfig.aiRuntime.modelName.trim();
   const modelOptionNames = configuredModelName && !availableModels.includes(configuredModelName)
     ? [configuredModelName, ...availableModels]
@@ -153,25 +154,45 @@ export default function Runtime() {
     loadRuntimePageData();
   }, []);
 
-  // Fetch available models when provider or credential changes
+  // Fetch available models whenever the provider or credential changes — including
+  // right after a page load, when the key is stored server-side and the input is blank.
   useEffect(() => {
-    async function fetchModels() {
-      setIsLoadingModels(true);
-      try {
-        const models = await getAvailableModels(runtimeConfig.aiRuntime.aiProvider, runtimeConfig.aiRuntime.credentialReference);
-        setAvailableModels(models);
-      } catch (err) {
-        setAvailableModels([]);
-      } finally {
-        setIsLoadingModels(false);
-      }
-    }
-    if (runtimeConfig.aiRuntime.aiProvider && runtimeConfig.aiRuntime.credentialReference) {
-      fetchModels();
-    } else {
+    // When a key is stored and the field is blank, send the sentinel so the backend
+    // resolves the stored key. Without this, the dropdown stays empty after a refresh.
+    const credentialForModelFetch = (hasStoredApiKey && !runtimeConfig.aiRuntime.credentialReference)
+      ? '__KEY_STORED__'
+      : runtimeConfig.aiRuntime.credentialReference;
+
+    // Listing models requires a provider plus some credential to authenticate the call —
+    // either a freshly typed key or a previously stored one referenced via the sentinel.
+    const canFetchModels = Boolean(runtimeConfig.aiRuntime.aiProvider) && Boolean(credentialForModelFetch);
+    if (!canFetchModels) {
       setAvailableModels([]);
+      setModelsErrorMessage(null);
+      return;
     }
-  }, [runtimeConfig.aiRuntime.aiProvider, runtimeConfig.aiRuntime.credentialReference]);
+
+    // Guard against a slow earlier request overwriting a newer one after the inputs change.
+    let isCurrentRequest = true;
+    setIsLoadingModels(true);
+    setModelsErrorMessage(null);
+    getAvailableModels(runtimeConfig.aiRuntime.aiProvider, credentialForModelFetch)
+      .then((result) => {
+        if (!isCurrentRequest) {
+          return;
+        }
+        setAvailableModels(result.models);
+        setModelsErrorMessage(result.errorMessage);
+      })
+      .finally(() => {
+        if (isCurrentRequest) {
+          setIsLoadingModels(false);
+        }
+      });
+    return () => {
+      isCurrentRequest = false;
+    };
+  }, [runtimeConfig.aiRuntime.aiProvider, runtimeConfig.aiRuntime.credentialReference, hasStoredApiKey]);
 
   const handleRuntimeFieldChange = (
     fieldName: keyof RuntimeExperienceConfig['aiRuntime'],
@@ -198,6 +219,7 @@ export default function Runtime() {
       },
     }));
     setAvailableModels([]);
+    setModelsErrorMessage(null);
     setSuccessMessage(null);
   };
 
@@ -486,6 +508,11 @@ export default function Runtime() {
                   ))
                 )}
               </select>
+              {modelsErrorMessage && (
+                <p className="mt-1 text-xs text-red-600" role="alert">
+                  Could not load models: {modelsErrorMessage}
+                </p>
+              )}
             </div>
             <div>
               <label className="mb-1 block text-sm font-medium text-gray-700" htmlFor="runtime-credential-reference">

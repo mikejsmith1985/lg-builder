@@ -107,6 +107,24 @@ vi.mock('../api/client', () => ({
       temperature: 0.2,
     },
   }),
+  testAiConnection: vi.fn().mockResolvedValue({
+    isReachable: true,
+    isModelMatch: true,
+    configuredModel: 'claude-sonnet-4.5',
+    actualModelUsed: 'claude-sonnet-4-5-20251101',
+    statusMessage: 'Connected.',
+  }),
+  // Model discovery now drives the dropdown; return provider-specific lists and an
+  // error case so the page's dynamic population and error surfacing can be exercised.
+  getAvailableModels: vi.fn(async (aiProvider: string) => {
+    if (aiProvider === 'openai') {
+      return { models: ['gpt-5.4', 'gpt-5.3-codex', 'gpt-4.1'], errorMessage: null };
+    }
+    if (aiProvider === 'gemini') {
+      return { models: [], errorMessage: 'Gemini API error (HTTP 401): invalid key' };
+    }
+    return { models: ['claude-opus-4-8', 'claude-sonnet-4.5'], errorMessage: null };
+  }),
 }));
 
 describe('Runtime page', () => {
@@ -129,7 +147,7 @@ describe('Runtime page', () => {
     expect(await screen.findByText('QUESTIONS_SENT')).toBeInTheDocument();
   });
 
-  it('shows API Token field label and provider-specific model options', async () => {
+  it('shows API Token field and populates the model dropdown from the provider API', async () => {
     const user = userEvent.setup();
     render(
       <MemoryRouter>
@@ -140,13 +158,30 @@ describe('Runtime page', () => {
     await screen.findByText('Runtime');
     expect(screen.getByLabelText('API Token')).toBeInTheDocument();
 
-    const providerSelect = screen.getByLabelText('AI provider');
-    const modelSelect = screen.getByLabelText('Model name') as HTMLSelectElement;
-    expect(modelSelect.value).toBe('claude-sonnet-4.5');
+    // Entering a credential triggers a dynamic model fetch for the selected provider.
+    await user.type(screen.getByLabelText('API Token'), 'sk-test-key');
+    expect(await screen.findByRole('option', { name: 'claude-opus-4-8' })).toBeInTheDocument();
 
-    await user.selectOptions(providerSelect, 'openai');
-    expect(modelSelect.value).toBe('gpt-5.4');
+    // Switching providers refetches and shows that provider's models instead.
+    await user.selectOptions(screen.getByLabelText('AI provider'), 'openai');
+    expect(await screen.findByRole('option', { name: 'gpt-4.1' })).toBeInTheDocument();
     expect(screen.getByRole('option', { name: 'gpt-5.3-codex' })).toBeInTheDocument();
-    expect(screen.getByRole('option', { name: 'gpt-4.1' })).toBeInTheDocument();
+  });
+
+  it('surfaces an error message when the model list cannot be loaded', async () => {
+    const user = userEvent.setup();
+    render(
+      <MemoryRouter>
+        <Runtime />
+      </MemoryRouter>,
+    );
+
+    await screen.findByText('Runtime');
+    await user.type(screen.getByLabelText('API Token'), 'sk-test-key');
+    // The gemini provider mock returns an error rather than a model list.
+    await user.selectOptions(screen.getByLabelText('AI provider'), 'gemini');
+
+    expect(await screen.findByText(/Could not load models/i)).toBeInTheDocument();
+    expect(screen.getByText(/Gemini API error \(HTTP 401\)/i)).toBeInTheDocument();
   });
 });

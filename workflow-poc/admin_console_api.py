@@ -13,6 +13,7 @@ import dataclasses
 import json
 import logging
 import os
+import re
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -26,6 +27,8 @@ from fastapi.middleware.cors import CORSMiddleware
 from admin_console_api_models import (
     AIConnectionTestRequest,
     AIConnectionTestResponse,
+    AIModelsRequest,
+    AIModelsResponse,
     AIRuntimeResponse,
     ApprovalRequest,
     ConnectionTestResponse,
@@ -809,6 +812,148 @@ def _test_ai_provider_connection(
             return _test_gemini_connection(model_name, api_key)
     except Exception as unexpected_error:
         return False, False, None, f"Unexpected error during test: {unexpected_error}", None
+
+
+# ── AI provider model discovery helpers ───────────────────────────────────────
+
+
+def _format_provider_http_error(provider_label: str, http_error: urllib.error.HTTPError) -> str:
+    """Render a provider HTTPError into a single human-readable line for the UI.
+
+    Surfaces the provider's own error message when present so operators see why a
+    key was rejected rather than a generic failure.
+    """
+    error_body = http_error.read().decode("utf-8", errors="replace")
+    try:
+        error_detail = json.loads(error_body).get("error", {}).get("message", error_body)
+    except Exception:
+        error_detail = error_body[:300]
+    return f"{provider_label} API error (HTTP {http_error.code}): {error_detail}"
+
+
+def _http_get_json(url: str, headers: dict[str, str]) -> Any:
+    """Issue a GET request to a provider listing endpoint and return the decoded JSON body.
+
+    Centralises the urllib boilerplate so each provider helper stays focused on
+    shaping its own response payload.
+    """
+    http_request = urllib.request.Request(url, method="GET", headers=headers)
+    with urllib.request.urlopen(http_request, timeout=_AI_TEST_TIMEOUT_SECONDS) as response:
+        return json.loads(response.read().decode("utf-8"))
+
+
+def _is_openai_chat_model(model_id: str) -> bool:
+    """Return True when an OpenAI model id belongs to a chat or reasoning family.
+
+    OpenAI's catalogue mixes embedding, audio, image, and moderation models in with
+    chat models; only conversational families belong in a runtime model dropdown.
+    """
+    normalized_id = model_id.lower()
+    if normalized_id.startswith(("gpt", "chatgpt")):
+        return True
+    # Reasoning models use a bare letter+digit prefix such as o1, o3, or o4.
+    return bool(re.match(r"o\d", normalized_id))
+
+
+def _fetch_anthropic_models(api_key: str) -> tuple[list[str], str | None]:
+    """List available models from the Anthropic GET /v1/models endpoint.
+
+    Returns (model_ids, error_message); model_ids is empty whenever error_message is set.
+    """
+    try:
+        response_body = _http_get_json(
+            "https://api.anthropic.com/v1/models?limit=1000",
+            {"x-api-key": api_key, "anthropic-version": "2023-06-01"},
+        )
+    except urllib.error.HTTPError as http_error:
+        return [], _format_provider_http_error("Anthropic", http_error)
+    except Exception as connection_error:
+        return [], f"Connection failed: {connection_error}"
+    model_ids = [item.get("id", "") for item in response_body.get("data", []) if item.get("id")]
+    return model_ids, None
+
+
+def _fetch_openai_models(api_key: str) -> tuple[list[str], str | None]:
+    """List chat/reasoning models from the OpenAI GET /v1/models endpoint.
+
+    Returns (model_ids, error_message); model_ids is empty whenever error_message is set.
+    """
+    try:
+        response_body = _http_get_json(
+            "https://api.openai.com/v1/models",
+            {"authorization": f"Bearer {api_key}"},
+        )
+    except urllib.error.HTTPError as http_error:
+        return [], _format_provider_http_error("OpenAI", http_error)
+    except Exception as connection_error:
+        return [], f"Connection failed: {connection_error}"
+    model_ids = [
+        item["id"]
+        for item in response_body.get("data", [])
+        if item.get("id") and _is_openai_chat_model(item["id"])
+    ]
+    return model_ids, None
+
+
+def _fetch_gemini_models(api_key: str) -> tuple[list[str], str | None]:
+    """List generateContent-capable models from the Gemini GET /v1beta/models endpoint.
+
+    The API key is passed via the x-goog-api-key header rather than a URL query
+    parameter so it never appears in log lines or exception traces.
+    Returns (model_ids, error_message); model_ids is empty whenever error_message is set.
+    """
+    try:
+        response_body = _http_get_json(
+            "https://generativelanguage.googleapis.com/v1beta/models?pageSize=1000",
+            {"x-goog-api-key": api_key},
+        )
+    except urllib.error.HTTPError as http_error:
+        return [], _format_provider_http_error("Gemini", http_error)
+    except Exception as connection_error:
+        return [], f"Connection failed: {connection_error}"
+    model_ids: list[str] = []
+    for item in response_body.get("models", []):
+        # Only models that can answer a chat-style prompt belong in the runtime dropdown.
+        if "generateContent" not in item.get("supportedGenerationMethods", []):
+            continue
+        resource_name = item.get("name", "")
+        # Gemini prefixes every resource with "models/"; strip it for a clean dropdown value.
+        model_ids.append(
+            resource_name[len("models/"):] if resource_name.startswith("models/") else resource_name
+        )
+    return model_ids, None
+
+
+def _fetch_ai_provider_models(ai_provider: str, credential_reference: str) -> tuple[list[str], str | None]:
+    """Resolve the API key and dispatch to the provider-specific model-listing helper.
+
+    Returns (model_ids, error_message); model_ids is empty whenever error_message is set,
+    so the UI can choose between rendering options and surfacing a clear failure reason.
+    """
+    provider_key = ai_provider.strip().lower()
+
+    if provider_key not in _PROVIDER_CREDENTIAL_ENV_VAR:
+        return [], (
+            f"Unsupported provider '{ai_provider}'. Supported values: anthropic, openai, gemini."
+        )
+
+    api_key = _resolve_ai_api_key(provider_key, credential_reference)
+    if not api_key:
+        allowlisted_env_var = _PROVIDER_CREDENTIAL_ENV_VAR[provider_key]
+        return [], (
+            f"No API key found. Enter your API key directly in the API Token field "
+            f"or set the {allowlisted_env_var} environment variable."
+        )
+
+    try:
+        if provider_key == "anthropic":
+            return _fetch_anthropic_models(api_key)
+        elif provider_key == "openai":
+            return _fetch_openai_models(api_key)
+        else:
+            return _fetch_gemini_models(api_key)
+    except Exception as unexpected_error:
+        return [], f"Unexpected error while listing models: {unexpected_error}"
 
 
 def _normalize_servicenow_instance_base_url(instance_url: str) -> str:
@@ -1731,6 +1876,34 @@ async def test_ai_connection(request_body: AIConnectionTestRequest, store: Store
         status_message=status_message,
         http_status_code=http_status_code,
     )
+
+
+@app.post("/api/config/ai-models", response_model=AIModelsResponse)
+async def list_ai_models(request_body: AIModelsRequest, store: StoreDep) -> AIModelsResponse:
+    """
+    List the models the configured AI provider exposes for the supplied credential.
+
+    Populates the runtime Model name dropdown with real, currently-valid model ids so
+    operators cannot save a stale or misspelled name that the provider would reject.
+
+    Accepts current form state so the dropdown can refresh against unsaved settings.
+    When credential_reference is __KEY_STORED__, the stored key is loaded from the DB
+    so the dropdown still populates after a refresh without re-entering the key.
+    """
+    logger.info("POST /api/config/ai-models — provider=%s", request_body.ai_provider)
+
+    # Resolve __KEY_STORED__ sentinel to the actual stored credential before listing.
+    resolved_credential_reference = request_body.credential_reference
+    if request_body.credential_reference == _STORED_KEY_SENTINEL:
+        active_config = store.get_active_config()
+        if active_config is not None:
+            resolved_credential_reference = active_config.runtime.ai_runtime.credential_reference
+
+    model_ids, error_message = _fetch_ai_provider_models(
+        ai_provider=request_body.ai_provider,
+        credential_reference=resolved_credential_reference,
+    )
+    return AIModelsResponse(models=model_ids, error_message=error_message)
 
 
 # ── Test Fixture Endpoints (for E2E testing) ──────────────────────────────────

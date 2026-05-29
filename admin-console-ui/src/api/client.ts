@@ -839,20 +839,40 @@ export async function createLiveScenarioIncident(
 }
 
 // ── AI Model Discovery API ───────────────────────────────────────────────
+
+/** Models the provider exposes, plus any reason the list could not be populated. */
+export interface AvailableModelsResult {
+  models: string[];
+  errorMessage: string | null;
+}
+
 /**
- * Fetches available models for a given AI provider and credential reference.
- * Returns an array of model names as strings.
+ * Fetches the models a given AI provider exposes for the supplied credential.
+ *
+ * Returns both the model list and an error message so the caller can explain an
+ * empty dropdown (bad key, unsupported provider, unreachable backend) rather than
+ * silently showing "no models available".
  */
-export async function getAvailableModels(aiProvider: string, credentialReference: string): Promise<string[]> {
+export async function getAvailableModels(
+  aiProvider: string,
+  credentialReference: string,
+): Promise<AvailableModelsResult> {
   try {
-    const response = await httpClient.post<{ models: string[] }>('/config/ai-models', {
-      ai_provider: aiProvider,
-      credential_reference: credentialReference,
-    });
-    return Array.isArray(response.data.models) ? response.data.models : [];
+    const response = await httpClient.post<{ models?: string[]; error_message?: string | null }>(
+      '/config/ai-models',
+      {
+        ai_provider: aiProvider,
+        credential_reference: credentialReference,
+      },
+    );
+    return {
+      models: Array.isArray(response.data.models) ? response.data.models : [],
+      errorMessage: response.data.error_message ?? null,
+    };
   } catch (error) {
-    // If the backend is unreachable, return an empty array
-    return [];
+    // Surface the failure instead of hiding it so the dropdown can explain itself.
+    const message = error instanceof Error ? error.message : 'Failed to load models from the provider.';
+    return { models: [], errorMessage: message };
   }
 }
 
