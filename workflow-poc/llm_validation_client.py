@@ -27,10 +27,19 @@ logger = logging.getLogger(__name__)
 
 # Environment variable (set by the runner from admin config) that names the model to use.
 MODEL_NAME_ENV_VAR = "MODEL_NAME"
+# Provider key env vars: the runner sets exactly ONE of these and clears the others,
+# so the present key unambiguously selects the provider for semantic validation.
 ANTHROPIC_API_KEY_ENV_VAR = "ANTHROPIC_API_KEY"
+OPENAI_API_KEY_ENV_VAR = "OPENAI_API_KEY"
+GEMINI_API_KEY_ENV_VAR = "GEMINI_API_KEY"
 
 _ANTHROPIC_MESSAGES_URL = "https://api.anthropic.com/v1/messages"
 _ANTHROPIC_VERSION_HEADER = "2023-06-01"
+_OPENAI_CHAT_COMPLETIONS_URL = "https://api.openai.com/v1/chat/completions"
+# Gemini puts the model in the URL path; the key goes in a header, never in the URL (avoids key leakage in logs).
+_GEMINI_GENERATE_CONTENT_URL_TEMPLATE = (
+    "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+)
 # Bounded output so a single DoR validation call on a low-tier model stays cheap and predictable.
 _MAX_VALIDATION_OUTPUT_TOKENS = 1024
 _VALIDATION_REQUEST_TIMEOUT_SECONDS = 30
@@ -65,6 +74,29 @@ def _extract_anthropic_text(response_payload: dict[str, Any]) -> str:
         block.get("text", "")
         for block in content_blocks
         if isinstance(block, dict) and block.get("type") == "text"
+    ]
+    return "".join(text_segments)
+
+
+def _extract_openai_text(response_payload: dict[str, Any]) -> str:
+    """Return the assistant message content from an OpenAI chat-completions response."""
+    choices = response_payload.get("choices") or []
+    if not choices:
+        return ""
+    message = choices[0].get("message") or {}
+    return message.get("content", "") or ""
+
+
+def _extract_gemini_text(response_payload: dict[str, Any]) -> str:
+    """Concatenate the text parts from the first candidate of a Gemini generateContent response."""
+    candidates = response_payload.get("candidates") or []
+    if not candidates:
+        return ""
+    content_parts = (candidates[0].get("content") or {}).get("parts") or []
+    text_segments = [
+        part.get("text", "")
+        for part in content_parts
+        if isinstance(part, dict)
     ]
     return "".join(text_segments)
 
@@ -118,12 +150,120 @@ class AnthropicValidationLlmClient:
         return json.loads(_strip_json_code_fences(answer_text))
 
 
-def build_validation_llm_client_from_environment() -> Optional[AnthropicValidationLlmClient]:
+class OpenAIValidationLlmClient:
+    """Judge Definition of Ready using a specific, configured OpenAI chat model.
+
+    Like the Anthropic client, the model name is fixed at construction from runtime config
+    and sent verbatim, so the model actually billed is always the one the operator selected.
+    """
+
+    def __init__(self, model_name: str, api_key: str):
+        self.model_name = model_name
+        self.api_key = api_key
+
+    def generate_validation(self, prompt_text: str, schema_payload: dict[str, Any]) -> dict[str, Any]:
+        """Send the DoR prompt to the configured model and return the parsed JSON verdict."""
+        system_prompt = _SYSTEM_PROMPT_TEMPLATE.format(schema=json.dumps(schema_payload))
+        request_body = json.dumps(
+            {
+                # Enforced: exactly the operator-configured model, never a default substitute.
+                "model": self.model_name,
+                "max_tokens": _MAX_VALIDATION_OUTPUT_TOKENS,
+                # Ask for a JSON object so the model returns parseable JSON rather than prose;
+                # the system prompt still describes the exact schema to fill.
+                "response_format": {"type": "json_object"},
+                "messages": [
+                    {"role": "system", "content": system_prompt},
+                    {"role": "user", "content": prompt_text},
+                ],
+            }
+        ).encode("utf-8")
+        http_request = urllib.request.Request(
+            _OPENAI_CHAT_COMPLETIONS_URL,
+            data=request_body,
+            method="POST",
+            headers={
+                "content-type": "application/json",
+                "Authorization": f"Bearer {self.api_key}",
+            },
+        )
+        with urllib.request.urlopen(
+            http_request, timeout=_VALIDATION_REQUEST_TIMEOUT_SECONDS
+        ) as response:
+            response_payload = json.loads(response.read().decode("utf-8"))
+
+        # Log the model the provider reports it used so cost/model selection is auditable.
+        model_actually_used = response_payload.get("model", "")
+        logger.info(
+            "DoR LLM validation call: configured_model=%s provider_reported_model=%s",
+            self.model_name,
+            model_actually_used,
+        )
+        answer_text = _extract_openai_text(response_payload)
+        return json.loads(_strip_json_code_fences(answer_text))
+
+
+class GeminiValidationLlmClient:
+    """Judge Definition of Ready using a specific, configured Google Gemini model.
+
+    The model name is fixed at construction from runtime config and is sent verbatim in the
+    request URL, so the model actually billed is always the one the operator selected.
+    """
+
+    def __init__(self, model_name: str, api_key: str):
+        self.model_name = model_name
+        self.api_key = api_key
+
+    def generate_validation(self, prompt_text: str, schema_payload: dict[str, Any]) -> dict[str, Any]:
+        """Send the DoR prompt to the configured model and return the parsed JSON verdict."""
+        # Gemini has no separate system role; prepend the JSON-only instruction to the user prompt.
+        system_prompt = _SYSTEM_PROMPT_TEMPLATE.format(schema=json.dumps(schema_payload))
+        combined_prompt = f"{system_prompt}\n\n{prompt_text}"
+        request_body = json.dumps(
+            {
+                "contents": [{"role": "user", "parts": [{"text": combined_prompt}]}],
+                # Bound output so a single low-tier validation call stays cheap and predictable.
+                "generationConfig": {"maxOutputTokens": _MAX_VALIDATION_OUTPUT_TOKENS},
+            }
+        ).encode("utf-8")
+        # Enforced: exactly the operator-configured model in the path, never a default substitute.
+        request_url = _GEMINI_GENERATE_CONTENT_URL_TEMPLATE.format(model=self.model_name)
+        http_request = urllib.request.Request(
+            request_url,
+            data=request_body,
+            method="POST",
+            headers={
+                "content-type": "application/json",
+                # Key travels in a header, not the URL, so it never lands in request logs.
+                "x-goog-api-key": self.api_key,
+            },
+        )
+        with urllib.request.urlopen(
+            http_request, timeout=_VALIDATION_REQUEST_TIMEOUT_SECONDS
+        ) as response:
+            response_payload = json.loads(response.read().decode("utf-8"))
+
+        # Gemini does not echo the model in the body, so log the configured model for auditability.
+        logger.info(
+            "DoR LLM validation call: configured_model=%s provider=gemini",
+            self.model_name,
+        )
+        answer_text = _extract_gemini_text(response_payload)
+        return json.loads(_strip_json_code_fences(answer_text))
+
+
+# Any provider client exposes the same generate_validation contract; the union documents the options.
+ValidationLlmClient = Any
+
+
+def build_validation_llm_client_from_environment() -> Optional[ValidationLlmClient]:
     """Build a DoR validation LLM client from runtime config, or None to use rules only.
 
-    Honors model selection strictly: uses the configured MODEL_NAME and the Anthropic key
-    the runner applied. Returns None (so validation stays deterministic and free) when no
-    model is configured or no Anthropic key is present — it never guesses a model.
+    Honors model selection strictly: uses the configured MODEL_NAME and whichever single
+    provider key the runner applied (it sets exactly one and clears the others). Provider
+    is chosen by which key is present — Anthropic, then OpenAI, then Gemini. Returns None
+    (so validation stays deterministic and free) when no model is configured or no provider
+    key is present — it never guesses a model or provider.
     """
     configured_model_name = (os.getenv(MODEL_NAME_ENV_VAR) or "").strip()
     if not configured_model_name:
@@ -136,15 +276,36 @@ def build_validation_llm_client_from_environment() -> Optional[AnthropicValidati
     anthropic_api_key = (os.getenv(ANTHROPIC_API_KEY_ENV_VAR) or "").strip()
     if anthropic_api_key:
         logger.info(
-            "Semantic DoR validation enabled with configured model %s.", configured_model_name
+            "Semantic DoR validation enabled with configured model %s (provider=anthropic).",
+            configured_model_name,
         )
         return AnthropicValidationLlmClient(
             model_name=configured_model_name, api_key=anthropic_api_key
         )
 
-    # Only Anthropic is wired for semantic validation today; other providers fall back to rules.
+    openai_api_key = (os.getenv(OPENAI_API_KEY_ENV_VAR) or "").strip()
+    if openai_api_key:
+        logger.info(
+            "Semantic DoR validation enabled with configured model %s (provider=openai).",
+            configured_model_name,
+        )
+        return OpenAIValidationLlmClient(
+            model_name=configured_model_name, api_key=openai_api_key
+        )
+
+    gemini_api_key = (os.getenv(GEMINI_API_KEY_ENV_VAR) or "").strip()
+    if gemini_api_key:
+        logger.info(
+            "Semantic DoR validation enabled with configured model %s (provider=gemini).",
+            configured_model_name,
+        )
+        return GeminiValidationLlmClient(
+            model_name=configured_model_name, api_key=gemini_api_key
+        )
+
+    # A model is configured but no provider key is present, so fall back to deterministic rules.
     logger.info(
-        "No Anthropic key present for configured model %s; "
+        "No provider API key present for configured model %s; "
         "Definition of Ready validation will use deterministic rules only.",
         configured_model_name,
     )
