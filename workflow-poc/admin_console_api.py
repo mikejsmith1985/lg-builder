@@ -24,6 +24,8 @@ from fastapi import Depends, FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 
 from admin_console_api_models import (
+    AIConnectionTestRequest,
+    AIConnectionTestResponse,
     AIRuntimeResponse,
     ApprovalRequest,
     ConnectionTestResponse,
@@ -503,6 +505,281 @@ def _ping_url(
         return True, f"Server reachable (HTTP {http_error.code}).", http_error.code
     except Exception as connectivity_error:
         return False, f"Connection failed: {type(connectivity_error).__name__}: {connectivity_error}", None
+
+
+# ── AI provider connection test helpers ───────────────────────────────────────
+
+# Version-qualifier suffixes that providers append to their model names (e.g. "preview",
+# "beta") that do NOT indicate a different model tier.  Any segment NOT in this set and
+# NOT purely numeric is treated as a tier indicator (e.g. "mini", "flash", "turbo") and
+# causes the model-match check to fail.
+_ALLOWED_VERSION_SUFFIX_SEGMENTS: frozenset[str] = frozenset(
+    {"preview", "exp", "experimental", "latest", "stable", "beta", "rc"}
+)
+
+# Allowlisted env var names for each supported provider.  This prevents a crafted
+# credential_reference value from exfiltrating unrelated secrets from the environment.
+_PROVIDER_CREDENTIAL_ENV_VAR: dict[str, str] = {
+    "anthropic": "ANTHROPIC_API_KEY",
+    "openai": "OPENAI_API_KEY",
+    "gemini": "GEMINI_API_KEY",
+}
+
+# Timeout used for all AI provider test requests — long enough for cold starts but
+# short enough that the UI does not appear frozen.
+_AI_TEST_TIMEOUT_SECONDS: int = 20
+
+
+def _models_match(configured_model: str, actual_model: str) -> bool:
+    """Return True if actual_model is the same model tier as configured_model.
+
+    Providers often append date stamps or qualifier labels to the name they return
+    (e.g. "claude-sonnet-4-5-20251101" for "claude-sonnet-4.5"), so those are
+    allowed.  Genuine tier changes such as "gpt-4.1" → "gpt-4.1-mini" are blocked
+    because "mini" is not in the allowed qualifier list.
+    """
+    configured_normalized = configured_model.lower().replace(".", "-")
+    actual_normalized = actual_model.lower().replace(".", "-")
+
+    if configured_normalized == actual_normalized:
+        return True
+
+    # The actual model must start with the configured name followed immediately by a hyphen.
+    if not actual_normalized.startswith(configured_normalized + "-"):
+        return False
+
+    suffix = actual_normalized[len(configured_normalized) + 1:]
+    # Every hyphen-separated segment in the suffix must be a date component (all digits)
+    # or a known non-tier qualifier word.
+    return all(
+        segment.isdigit() or segment in _ALLOWED_VERSION_SUFFIX_SEGMENTS
+        for segment in suffix.split("-")
+        if segment
+    )
+
+
+def _resolve_ai_api_key(provider_key: str, credential_reference: str) -> str:
+    """Resolve the API key for provider_key from the environment.
+
+    Uses credential_reference as a hint but enforces the provider allowlist to
+    prevent a crafted reference from reading unrelated environment secrets.
+    """
+    allowlisted_env_var = _PROVIDER_CREDENTIAL_ENV_VAR[provider_key]
+
+    if credential_reference:
+        referenced_var = credential_reference.split(":")[-1].strip()
+        # Only honour the reference if it maps to the correct provider key.
+        if referenced_var == allowlisted_env_var:
+            resolved_value = os.getenv(referenced_var) or ""
+            if resolved_value:
+                return resolved_value
+
+    return os.getenv(allowlisted_env_var) or ""
+
+
+def _test_anthropic_connection(
+    model_name: str, api_key: str
+) -> tuple[bool, bool, str | None, str, int | None]:
+    """Send a minimal one-token prompt to the Anthropic Messages API.
+
+    Returns (is_reachable, is_model_match, actual_model, status_message, http_status_code).
+    Uses max_tokens=1 to keep token cost as close to zero as possible.
+    """
+    request_body = json.dumps({
+        "model": model_name,
+        "max_tokens": 1,
+        "messages": [{"role": "user", "content": "hi"}],
+    }).encode("utf-8")
+    http_request = urllib.request.Request(
+        "https://api.anthropic.com/v1/messages",
+        data=request_body,
+        method="POST",
+        headers={
+            "content-type": "application/json",
+            "x-api-key": api_key,
+            "anthropic-version": "2023-06-01",
+        },
+    )
+    try:
+        with urllib.request.urlopen(http_request, timeout=_AI_TEST_TIMEOUT_SECONDS) as response:
+            response_body = json.loads(response.read().decode("utf-8"))
+            actual_model = response_body.get("model", "")
+            is_match = _models_match(model_name, actual_model)
+            message = (
+                f"Connected. Model confirmed: {actual_model}."
+                if is_match
+                else (
+                    f"Connected but wrong model — requested '{model_name}', "
+                    f"provider used '{actual_model}'."
+                )
+            )
+            return True, is_match, actual_model, message, response.status
+    except urllib.error.HTTPError as http_error:
+        error_body = http_error.read().decode("utf-8", errors="replace")
+        try:
+            error_detail = json.loads(error_body).get("error", {}).get("message", error_body)
+        except Exception:
+            error_detail = error_body[:300]
+        return (
+            False, False, None,
+            f"Anthropic API error (HTTP {http_error.code}): {error_detail}",
+            http_error.code,
+        )
+    except Exception as connection_error:
+        return False, False, None, f"Connection failed: {connection_error}", None
+
+
+def _test_openai_connection(
+    model_name: str, api_key: str
+) -> tuple[bool, bool, str | None, str, int | None]:
+    """Send a minimal one-token prompt to the OpenAI Chat Completions API.
+
+    Returns (is_reachable, is_model_match, actual_model, status_message, http_status_code).
+    """
+    request_body = json.dumps({
+        "model": model_name,
+        "messages": [{"role": "user", "content": "hi"}],
+        "max_tokens": 1,
+    }).encode("utf-8")
+    http_request = urllib.request.Request(
+        "https://api.openai.com/v1/chat/completions",
+        data=request_body,
+        method="POST",
+        headers={
+            "content-type": "application/json",
+            "authorization": f"Bearer {api_key}",
+        },
+    )
+    try:
+        with urllib.request.urlopen(http_request, timeout=_AI_TEST_TIMEOUT_SECONDS) as response:
+            response_body = json.loads(response.read().decode("utf-8"))
+            actual_model = response_body.get("model", "")
+            is_match = _models_match(model_name, actual_model)
+            message = (
+                f"Connected. Model confirmed: {actual_model}."
+                if is_match
+                else (
+                    f"Connected but wrong model — requested '{model_name}', "
+                    f"provider used '{actual_model}'."
+                )
+            )
+            return True, is_match, actual_model, message, response.status
+    except urllib.error.HTTPError as http_error:
+        error_body = http_error.read().decode("utf-8", errors="replace")
+        try:
+            error_detail = json.loads(error_body).get("error", {}).get("message", error_body)
+        except Exception:
+            error_detail = error_body[:300]
+        return (
+            False, False, None,
+            f"OpenAI API error (HTTP {http_error.code}): {error_detail}",
+            http_error.code,
+        )
+    except Exception as connection_error:
+        return False, False, None, f"Connection failed: {connection_error}", None
+
+
+def _test_gemini_connection(
+    model_name: str, api_key: str
+) -> tuple[bool, bool, str | None, str, int | None]:
+    """Send a minimal one-token prompt to the Google Gemini generateContent API.
+
+    The API key is passed via the x-goog-api-key header rather than a URL query
+    parameter so it never appears in log lines or exception traces.
+    Returns (is_reachable, is_model_match, actual_model, status_message, http_status_code).
+    """
+    url = (
+        "https://generativelanguage.googleapis.com/v1beta/models/"
+        f"{urllib.parse.quote(model_name, safe='')}:generateContent"
+    )
+    request_body = json.dumps({
+        "contents": [{"role": "user", "parts": [{"text": "hi"}]}],
+        "generationConfig": {"maxOutputTokens": 1},
+    }).encode("utf-8")
+    http_request = urllib.request.Request(
+        url,
+        data=request_body,
+        method="POST",
+        headers={
+            "content-type": "application/json",
+            "x-goog-api-key": api_key,
+        },
+    )
+    try:
+        with urllib.request.urlopen(http_request, timeout=_AI_TEST_TIMEOUT_SECONDS) as response:
+            response_body = json.loads(response.read().decode("utf-8"))
+            # modelVersion is the canonical field; fall back to usageMetadata if absent.
+            actual_model = response_body.get("modelVersion") or ""
+            if not actual_model:
+                return (
+                    True, False, None,
+                    "Connected, but Gemini did not return a model version in the response — "
+                    "model identity could not be confirmed.",
+                    response.status,
+                )
+            is_match = _models_match(model_name, actual_model)
+            message = (
+                f"Connected. Model confirmed: {actual_model}."
+                if is_match
+                else (
+                    f"Connected but wrong model — requested '{model_name}', "
+                    f"provider used '{actual_model}'."
+                )
+            )
+            return True, is_match, actual_model, message, response.status
+    except urllib.error.HTTPError as http_error:
+        error_body = http_error.read().decode("utf-8", errors="replace")
+        try:
+            error_detail = json.loads(error_body).get("error", {}).get("message", error_body)
+        except Exception:
+            error_detail = error_body[:300]
+        return (
+            False, False, None,
+            f"Gemini API error (HTTP {http_error.code}): {error_detail}",
+            http_error.code,
+        )
+    except Exception as connection_error:
+        return False, False, None, f"Connection failed: {connection_error}", None
+
+
+def _test_ai_provider_connection(
+    ai_provider: str,
+    model_name: str,
+    credential_reference: str,
+) -> tuple[bool, bool, str | None, str, int | None]:
+    """Resolve the API key and dispatch to the provider-specific test helper.
+
+    Returns (is_reachable, is_model_match, actual_model_used, status_message, http_status_code).
+    Keeps token usage to one output token to minimise cost.
+    """
+    provider_key = ai_provider.strip().lower()
+
+    if provider_key not in _PROVIDER_CREDENTIAL_ENV_VAR:
+        return (
+            False, False, None,
+            f"Unsupported provider '{ai_provider}'. Supported values: anthropic, openai, gemini.",
+            None,
+        )
+
+    api_key = _resolve_ai_api_key(provider_key, credential_reference)
+    if not api_key:
+        allowlisted_env_var = _PROVIDER_CREDENTIAL_ENV_VAR[provider_key]
+        return (
+            False, False, None,
+            f"No API key found. Set the {allowlisted_env_var} environment variable "
+            "or enter a FORGE_VAULT reference in the API Token field.",
+            None,
+        )
+
+    try:
+        if provider_key == "anthropic":
+            return _test_anthropic_connection(model_name, api_key)
+        elif provider_key == "openai":
+            return _test_openai_connection(model_name, api_key)
+        else:
+            return _test_gemini_connection(model_name, api_key)
+    except Exception as unexpected_error:
+        return False, False, None, f"Unexpected error during test: {unexpected_error}", None
 
 
 def _normalize_servicenow_instance_base_url(instance_url: str) -> str:
@@ -1362,6 +1639,38 @@ async def test_notification_channel(channel_name: str, store: StoreDep) -> Conne
     is_reachable, status_message, http_status_code = _ping_url(target_channel.webhook_url)
     return ConnectionTestResponse(
         is_reachable=is_reachable,
+        status_message=status_message,
+        http_status_code=http_status_code,
+    )
+
+
+@app.post("/api/config/test-ai", response_model=AIConnectionTestResponse)
+async def test_ai_connection(request_body: AIConnectionTestRequest) -> AIConnectionTestResponse:
+    """
+    Verify that the given AI provider API key is valid and that the model the provider
+    actually uses matches the one configured.
+
+    Accepts current form state in the request body so callers can test unsaved settings
+    without committing them to the database first.  A successful result requires both
+    is_reachable and is_model_match to be True — connectivity alone is not enough.
+    """
+    logger.info(
+        "POST /api/config/test-ai — provider=%s model=%s",
+        request_body.ai_provider,
+        request_body.model_name,
+    )
+    is_reachable, is_model_match, actual_model_used, status_message, http_status_code = (
+        _test_ai_provider_connection(
+            ai_provider=request_body.ai_provider,
+            model_name=request_body.model_name,
+            credential_reference=request_body.credential_reference,
+        )
+    )
+    return AIConnectionTestResponse(
+        is_reachable=is_reachable,
+        is_model_match=is_model_match,
+        configured_model=request_body.model_name,
+        actual_model_used=actual_model_used,
         status_message=status_message,
         http_status_code=http_status_code,
     )

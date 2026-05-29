@@ -573,6 +573,64 @@ class ConnectionTestResponse(BaseModel):
     )
 
 
+# ── AI connection test request / response models ──────────────────────────────
+
+
+class AIConnectionTestRequest(BaseModel):
+    """Inbound payload for testing AI provider connectivity and model-identity verification.
+
+    Accepts current form state so callers can test unsaved settings without
+    committing them to the database first.
+    """
+
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    ai_provider: str = Field(
+        ...,
+        min_length=1,
+        description="Provider name: anthropic, openai, or gemini.",
+    )
+    model_name: str = Field(
+        ...,
+        min_length=1,
+        description="Model identifier as configured (e.g. claude-sonnet-4.5).",
+    )
+    credential_reference: str = Field(
+        "",
+        description="Vault/environment reference, e.g. FORGE_VAULT:ANTHROPIC_API_KEY.",
+    )
+
+
+class AIConnectionTestResponse(BaseModel):
+    """Result of an AI provider connection test that checks both reachability and model identity.
+
+    is_model_match is only meaningful when is_reachable is True.
+    A successful test requires both is_reachable and is_model_match to be True.
+    """
+
+    is_reachable: bool = Field(
+        ..., description="True if the provider API responded to the test prompt."
+    )
+    is_model_match: bool = Field(
+        ...,
+        description="True if the provider confirmed it used the configured model, not a different tier.",
+    )
+    configured_model: str = Field(
+        ..., description="The model name as submitted in the request."
+    )
+    actual_model_used: str | None = Field(
+        None,
+        description="The model name the provider returned in its response, or None on failure.",
+    )
+    status_message: str = Field(
+        ..., description="Human-readable summary of the test outcome."
+    )
+    http_status_code: int | None = Field(
+        None,
+        description="HTTP status code returned by the provider, or None if the request never completed.",
+    )
+
+
 class RuntimeStatusResponse(BaseModel):
     """Live runtime status used by the PO-friendly Runtime page."""
 

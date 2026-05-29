@@ -24,6 +24,7 @@ import type {
   LifecycleTimelineEntry,
   ServiceNowFieldOption,
   LiveScenarioResult,
+  AiConnectionTestResult,
 } from '../types';
 
 // ── Constants ──────────────────────────────────────────────────────────────
@@ -788,6 +789,37 @@ export async function testNotificationChannel(
     `/config/test-notification/${encodeURIComponent(channelName)}`,
   );
   return mapConnectionTestFromApi(response.data);
+}
+
+/** Maps an AI connection test response from the API's snake_case shape to the typed UI result. */
+function mapAiConnectionTestFromApi(raw: Record<string, unknown>): AiConnectionTestResult {
+  return {
+    isReachable: Boolean(raw['is_reachable'] ?? false),
+    isModelMatch: Boolean(raw['is_model_match'] ?? false),
+    configuredModel: String(raw['configured_model'] ?? ''),
+    actualModelUsed: raw['actual_model_used'] != null ? String(raw['actual_model_used']) : null,
+    statusMessage: String(raw['status_message'] ?? ''),
+  };
+}
+
+/**
+ * Sends a one-token test prompt to the configured AI provider and verifies the model
+ * identity returned in the response matches the configured model name.
+ *
+ * Accepts current form values so unsaved settings can be validated before saving.
+ * A truly successful result requires both isReachable and isModelMatch to be true.
+ */
+export async function testAiConnection(
+  aiProvider: string,
+  modelName: string,
+  credentialReference: string,
+): Promise<AiConnectionTestResult> {
+  const response = await httpClient.post<Record<string, unknown>>('/config/test-ai', {
+    ai_provider: aiProvider,
+    model_name: modelName,
+    credential_reference: credentialReference,
+  });
+  return mapAiConnectionTestFromApi(response.data);
 }
 
 /** Creates a real ServiceNow incident for the requested live runtime scenario */

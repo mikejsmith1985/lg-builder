@@ -194,6 +194,20 @@ export interface AIRuntimeConfig {
   temperature: number;
 }
 
+/** Result of an AI provider connection test that checks both reachability and model identity */
+export interface AiConnectionTestResult {
+  /** True if the provider API responded successfully to the test prompt */
+  isReachable: boolean;
+  /** True if the provider confirmed it used the configured model, not a different tier */
+  isModelMatch: boolean;
+  /** The model name as submitted in the request */
+  configuredModel: string;
+  /** The model name the provider returned in its response, or null on failure */
+  actualModelUsed: string | null;
+  /** Human-readable summary of the test outcome */
+  statusMessage: string;
+}
+
 /** Combined runtime configuration presented to Product Owners */
 export interface RuntimeExperienceConfig {
   isEnabled: boolean;

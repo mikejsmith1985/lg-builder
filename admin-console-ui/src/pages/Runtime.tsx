@@ -7,6 +7,7 @@ import {
   getRuntimeStatus,
   getStopEvents,
   saveRuntimeConfig,
+  testAiConnection,
 } from '../api/client';
 import type {
   RuntimeExperienceConfig,
@@ -14,6 +15,7 @@ import type {
   StopEvent,
   LifecycleTimelineEntry,
   NotificationPlatform,
+  AiConnectionTestResult,
 } from '../types';
 
 const SUPPORTED_PLATFORM_OPTIONS: NotificationPlatform[] = ['discord', 'teams', 'slack', 'webex'];
@@ -101,6 +103,8 @@ export default function Runtime() {
   const [isSaving, setIsSaving] = useState<boolean>(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
+  const [isTestingAiConnection, setIsTestingAiConnection] = useState<boolean>(false);
+  const [aiConnectionTestResult, setAiConnectionTestResult] = useState<AiConnectionTestResult | null>(null);
   const configuredProviderKey = runtimeConfig.aiRuntime.aiProvider.trim().toLowerCase();
   const availableProviderKeys = Object.keys(AI_PROVIDER_LABEL_BY_KEY);
   const hasCustomProvider = Boolean(configuredProviderKey) && !availableProviderKeys.includes(configuredProviderKey);
@@ -186,6 +190,30 @@ export default function Runtime() {
       },
     }));
     setSuccessMessage(null);
+  };
+
+  /** Tests the AI connection using the current (possibly unsaved) form values. */
+  const handleTestAiConnection = async (): Promise<void> => {
+    setIsTestingAiConnection(true);
+    setAiConnectionTestResult(null);
+    try {
+      const testResult = await testAiConnection(
+        runtimeConfig.aiRuntime.aiProvider,
+        runtimeConfig.aiRuntime.modelName,
+        runtimeConfig.aiRuntime.credentialReference,
+      );
+      setAiConnectionTestResult(testResult);
+    } catch (testError) {
+      setAiConnectionTestResult({
+        isReachable: false,
+        isModelMatch: false,
+        configuredModel: runtimeConfig.aiRuntime.modelName,
+        actualModelUsed: null,
+        statusMessage: testError instanceof Error ? testError.message : 'Connection test failed.',
+      });
+    } finally {
+      setIsTestingAiConnection(false);
+    }
   };
 
   const handleSaveRuntimeConfig = async (event: React.FormEvent): Promise<void> => {
@@ -449,6 +477,58 @@ export default function Runtime() {
                 className="w-full rounded-md border border-gray-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
                 disabled={isSaving}
               />
+            </div>
+
+            {/* AI Connection Test — tests the current form values without requiring a save first */}
+            <div className="md:col-span-2">
+              <div className="flex flex-wrap items-center gap-3">
+                <button
+                  type="button"
+                  onClick={handleTestAiConnection}
+                  disabled={isTestingAiConnection || isSaving || !runtimeConfig.aiRuntime.credentialReference}
+                  className="rounded-md border border-blue-300 bg-blue-50 px-4 py-2 text-sm font-medium text-blue-700 hover:bg-blue-100 disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  {isTestingAiConnection ? 'Testing connection…' : 'Test AI Connection'}
+                </button>
+                {!runtimeConfig.aiRuntime.credentialReference && (
+                  <span className="text-xs text-gray-500">Enter an API Token above to enable this test.</span>
+                )}
+              </div>
+              {aiConnectionTestResult && (
+                <div
+                  className={`mt-3 rounded-md border px-4 py-3 text-sm ${
+                    aiConnectionTestResult.isReachable && aiConnectionTestResult.isModelMatch
+                      ? 'border-green-200 bg-green-50 text-green-800'
+                      : aiConnectionTestResult.isReachable && !aiConnectionTestResult.isModelMatch
+                        ? 'border-yellow-200 bg-yellow-50 text-yellow-800'
+                        : 'border-red-200 bg-red-50 text-red-800'
+                  }`}
+                >
+                  {aiConnectionTestResult.isReachable && aiConnectionTestResult.isModelMatch ? (
+                    <p>
+                      <span className="font-semibold">✅ Connected</span> — model confirmed:{' '}
+                      <span className="font-mono">{aiConnectionTestResult.actualModelUsed}</span>
+                    </p>
+                  ) : aiConnectionTestResult.isReachable && !aiConnectionTestResult.isModelMatch ? (
+                    <>
+                      <p className="font-semibold">⚠️ Connected but wrong model</p>
+                      <p className="mt-1">
+                        Requested: <span className="font-mono">{aiConnectionTestResult.configuredModel}</span>
+                        {' · '}
+                        Provider used:{' '}
+                        <span className="font-mono">
+                          {aiConnectionTestResult.actualModelUsed ?? 'unknown'}
+                        </span>
+                      </p>
+                    </>
+                  ) : (
+                    <p>
+                      <span className="font-semibold">❌ Connection failed</span> —{' '}
+                      {aiConnectionTestResult.statusMessage}
+                    </p>
+                  )}
+                </div>
+              )}
             </div>
           </div>
         </section>

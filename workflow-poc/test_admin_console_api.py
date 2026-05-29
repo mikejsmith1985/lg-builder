@@ -1196,3 +1196,206 @@ def test_build_live_scenario_payload_includes_dor_ready_persona_and_constraints(
     assert "dependency" in incident_payload["description"].lower()
     assert "rate limit" in incident_payload["description"].lower()
     assert "rbac" in incident_payload["description"].lower()
+
+
+# ── AI connection test endpoint tests ─────────────────────────────────────────
+
+
+import json as _json
+from unittest.mock import MagicMock, patch
+
+
+class _FakeHTTPResponse:
+    """Minimal urllib HTTP response stand-in for use inside with blocks."""
+
+    def __init__(self, body: str, status: int = 200) -> None:
+        self._body = body.encode("utf-8")
+        self.status = status
+
+    def read(self) -> bytes:
+        return self._body
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        pass
+
+
+def _make_anthropic_response(model: str) -> str:
+    """Build a minimal Anthropic Messages API response body."""
+    return _json.dumps({"id": "msg_test", "type": "message", "role": "assistant", "model": model, "content": []})
+
+
+def _make_openai_response(model: str) -> str:
+    """Build a minimal OpenAI Chat Completions API response body."""
+    return _json.dumps({"id": "chatcmpl-test", "object": "chat.completion", "model": model, "choices": []})
+
+
+def _make_gemini_response(model_version: str) -> str:
+    """Build a minimal Gemini generateContent API response body."""
+    return _json.dumps({"candidates": [], "modelVersion": model_version})
+
+
+def test_test_ai_anthropic_model_match_returns_success(test_client_and_store):
+    """GIVEN Anthropic returns a date-versioned form of the configured model
+    WHEN testing AI connection THEN is_reachable and is_model_match are both True."""
+    api_client, _ = test_client_and_store
+    fake_response = _FakeHTTPResponse(_make_anthropic_response("claude-sonnet-4-5-20251101"), 200)
+    with patch("urllib.request.urlopen", return_value=fake_response):
+        with patch.dict(os.environ, {"ANTHROPIC_API_KEY": "test-key"}):
+            response = api_client.post("/api/config/test-ai", json={
+                "ai_provider": "anthropic",
+                "model_name": "claude-sonnet-4.5",
+                "credential_reference": "FORGE_VAULT:ANTHROPIC_API_KEY",
+            })
+    assert response.status_code == 200
+    data = response.json()
+    assert data["is_reachable"] is True
+    assert data["is_model_match"] is True
+    assert data["configured_model"] == "claude-sonnet-4.5"
+    assert data["actual_model_used"] == "claude-sonnet-4-5-20251101"
+
+
+def test_test_ai_anthropic_different_tier_returns_model_mismatch(test_client_and_store):
+    """GIVEN Anthropic returns a different model tier (opus instead of sonnet)
+    WHEN testing AI connection THEN is_reachable is True but is_model_match is False."""
+    api_client, _ = test_client_and_store
+    fake_response = _FakeHTTPResponse(_make_anthropic_response("claude-opus-4-8-20251101"), 200)
+    with patch("urllib.request.urlopen", return_value=fake_response):
+        with patch.dict(os.environ, {"ANTHROPIC_API_KEY": "test-key"}):
+            response = api_client.post("/api/config/test-ai", json={
+                "ai_provider": "anthropic",
+                "model_name": "claude-sonnet-4.5",
+                "credential_reference": "FORGE_VAULT:ANTHROPIC_API_KEY",
+            })
+    assert response.status_code == 200
+    data = response.json()
+    assert data["is_reachable"] is True
+    assert data["is_model_match"] is False
+    assert "claude-opus" in data["actual_model_used"]
+
+
+def test_test_ai_openai_gpt41_mini_does_not_match_gpt41(test_client_and_store):
+    """GIVEN OpenAI returns gpt-4.1-mini when gpt-4.1 was configured
+    WHEN testing AI connection THEN is_model_match is False (mini is a different tier)."""
+    api_client, _ = test_client_and_store
+    fake_response = _FakeHTTPResponse(_make_openai_response("gpt-4.1-mini-2025-04-14"), 200)
+    with patch("urllib.request.urlopen", return_value=fake_response):
+        with patch.dict(os.environ, {"OPENAI_API_KEY": "test-key"}):
+            response = api_client.post("/api/config/test-ai", json={
+                "ai_provider": "openai",
+                "model_name": "gpt-4.1",
+                "credential_reference": "FORGE_VAULT:OPENAI_API_KEY",
+            })
+    assert response.status_code == 200
+    data = response.json()
+    assert data["is_reachable"] is True
+    assert data["is_model_match"] is False
+
+
+def test_test_ai_openai_model_with_date_suffix_matches(test_client_and_store):
+    """GIVEN OpenAI returns gpt-4.1 with a date suffix (not a tier change)
+    WHEN testing AI connection THEN is_model_match is True."""
+    api_client, _ = test_client_and_store
+    fake_response = _FakeHTTPResponse(_make_openai_response("gpt-4.1-2025-04-14"), 200)
+    with patch("urllib.request.urlopen", return_value=fake_response):
+        with patch.dict(os.environ, {"OPENAI_API_KEY": "test-key"}):
+            response = api_client.post("/api/config/test-ai", json={
+                "ai_provider": "openai",
+                "model_name": "gpt-4.1",
+                "credential_reference": "FORGE_VAULT:OPENAI_API_KEY",
+            })
+    assert response.status_code == 200
+    data = response.json()
+    assert data["is_reachable"] is True
+    assert data["is_model_match"] is True
+
+
+def test_test_ai_auth_failure_returns_not_reachable(test_client_and_store):
+    """GIVEN the API returns HTTP 401 WHEN testing AI connection THEN is_reachable is False."""
+    import urllib.error
+    api_client, _ = test_client_and_store
+    error_body = _json.dumps({"error": {"message": "Invalid API key."}}).encode("utf-8")
+    http_error = urllib.error.HTTPError(url=None, code=401, msg="Unauthorized", hdrs=None, fp=None)
+    http_error.read = lambda: error_body
+    with patch("urllib.request.urlopen", side_effect=http_error):
+        with patch.dict(os.environ, {"ANTHROPIC_API_KEY": "bad-key"}):
+            response = api_client.post("/api/config/test-ai", json={
+                "ai_provider": "anthropic",
+                "model_name": "claude-sonnet-4.5",
+                "credential_reference": "FORGE_VAULT:ANTHROPIC_API_KEY",
+            })
+    assert response.status_code == 200
+    data = response.json()
+    assert data["is_reachable"] is False
+    assert data["is_model_match"] is False
+    assert "401" in data["status_message"] or "Invalid API key" in data["status_message"]
+
+
+def test_test_ai_missing_api_key_returns_error_message(test_client_and_store):
+    """GIVEN no API key is set in the environment
+    WHEN testing AI connection THEN is_reachable is False with a helpful message."""
+    api_client, _ = test_client_and_store
+    # Remove the key from the environment so none can be resolved.
+    env_without_key = {k: v for k, v in os.environ.items() if k != "ANTHROPIC_API_KEY"}
+    with patch.dict(os.environ, env_without_key, clear=True):
+        response = api_client.post("/api/config/test-ai", json={
+            "ai_provider": "anthropic",
+            "model_name": "claude-sonnet-4.5",
+            "credential_reference": "",
+        })
+    assert response.status_code == 200
+    data = response.json()
+    assert data["is_reachable"] is False
+    assert "ANTHROPIC_API_KEY" in data["status_message"]
+
+
+def test_test_ai_unsupported_provider_returns_error_message(test_client_and_store):
+    """GIVEN an unsupported provider name WHEN testing AI connection THEN is_reachable is False."""
+    api_client, _ = test_client_and_store
+    response = api_client.post("/api/config/test-ai", json={
+        "ai_provider": "cohere",
+        "model_name": "command-r-plus",
+        "credential_reference": "",
+    })
+    assert response.status_code == 200
+    data = response.json()
+    assert data["is_reachable"] is False
+    assert "cohere" in data["status_message"].lower() or "unsupported" in data["status_message"].lower()
+
+
+def test_test_ai_gemini_preview_suffix_matches(test_client_and_store):
+    """GIVEN Gemini returns a preview-qualified version of the configured model
+    WHEN testing AI connection THEN is_model_match is True (preview is an allowed suffix)."""
+    api_client, _ = test_client_and_store
+    fake_response = _FakeHTTPResponse(_make_gemini_response("gemini-2-5-pro-preview-06-05"), 200)
+    with patch("urllib.request.urlopen", return_value=fake_response):
+        with patch.dict(os.environ, {"GEMINI_API_KEY": "test-key"}):
+            response = api_client.post("/api/config/test-ai", json={
+                "ai_provider": "gemini",
+                "model_name": "gemini-2.5-pro",
+                "credential_reference": "FORGE_VAULT:GEMINI_API_KEY",
+            })
+    assert response.status_code == 200
+    data = response.json()
+    assert data["is_reachable"] is True
+    assert data["is_model_match"] is True
+
+
+def test_test_ai_gemini_flash_does_not_match_pro(test_client_and_store):
+    """GIVEN Gemini returns gemini-2.5-flash when gemini-2.5-pro was configured
+    WHEN testing AI connection THEN is_model_match is False (flash is a different tier)."""
+    api_client, _ = test_client_and_store
+    fake_response = _FakeHTTPResponse(_make_gemini_response("gemini-2-5-flash"), 200)
+    with patch("urllib.request.urlopen", return_value=fake_response):
+        with patch.dict(os.environ, {"GEMINI_API_KEY": "test-key"}):
+            response = api_client.post("/api/config/test-ai", json={
+                "ai_provider": "gemini",
+                "model_name": "gemini-2.5-pro",
+                "credential_reference": "FORGE_VAULT:GEMINI_API_KEY",
+            })
+    assert response.status_code == 200
+    data = response.json()
+    assert data["is_reachable"] is True
+    assert data["is_model_match"] is False
