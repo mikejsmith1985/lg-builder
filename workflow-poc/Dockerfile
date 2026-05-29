@@ -55,7 +55,7 @@ USER appuser
 # ────────────────────────────────────────────────────────────
 # STEP 5: Define Runtime Behavior
 # ────────────────────────────────────────────────────────────
-# Entrypoint: Runs credential bootstrap, then launches TUI
+# Entrypoint: Runs credential bootstrap, then launches the continuous live runner
 # CMD: Default arguments (can be overridden at runtime)
 
 ENTRYPOINT ["/app/entrypoint.sh"]

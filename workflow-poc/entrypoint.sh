@@ -9,7 +9,7 @@ set -e
 
 echo "🚀 Starting HITL POC Container..."
 
-RUNNER_MODE="${RUNNER_MODE:-tui}"
+RUNNER_MODE="${RUNNER_MODE:-runner}"
 INTEGRATION_MODE="${INTEGRATION_MODE:-rest}"
 CHECKPOINT_DIR="${HITL_CHECKPOINTS_DIR:-/app/.hitl_checkpoints}"
 AUDIT_LOG_FILE="${HITL_AUDIT_LOG_FILE:-/app/.hitl_audit_trail/audit.jsonl}"
@@ -20,7 +20,7 @@ export INTEGRATION_MODE
 mkdir -p "$CHECKPOINT_DIR" "$(dirname "$AUDIT_LOG_FILE")"
 
 requires_live_credentials=false
-if [ "$RUNNER_MODE" = "runner" ] || [ "$RUNNER_MODE" = "full" ]; then
+if [ "$RUNNER_MODE" = "runner" ]; then
     requires_live_credentials=true
 fi
 
@@ -104,24 +104,6 @@ if [ "$RUNNER_MODE" = "runner" ]; then
         --checkpoint-dir "$CHECKPOINT_DIR"
 fi
 
-if [ "$RUNNER_MODE" = "full" ]; then
-    python /app/continuous_live_runner.py \
-        --poll-interval-seconds "$POLL_INTERVAL_SECONDS" \
-        --checkpoint-dir "$CHECKPOINT_DIR" \
-        --no-auto-resume-not-ready &
-    exec python /app/hitl_tui_main.py \
-        --checkpoint-dir "$CHECKPOINT_DIR" \
-        --poll-interval-seconds "$POLL_INTERVAL_SECONDS" \
-        --audit-log-file "$AUDIT_LOG_FILE"
-fi
-
-if [ "$RUNNER_MODE" = "tui" ]; then
-    exec python /app/hitl_tui_main.py \
-        --checkpoint-dir "$CHECKPOINT_DIR" \
-        --poll-interval-seconds "$POLL_INTERVAL_SECONDS" \
-        --audit-log-file "$AUDIT_LOG_FILE"
-fi
-
 echo "❌ ERROR: Unsupported RUNNER_MODE '$RUNNER_MODE'"
-echo "   Supported modes: demo, runner, full, tui"
+echo "   Supported modes: demo, runner"
 exit 1

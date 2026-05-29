@@ -569,7 +569,7 @@ def resolve_checkpoint_directory(configured_checkpoint_directory: str | None = N
 
 
 def _load_checkpoint_payload(checkpoint_directory: str, checkpoint_id: str) -> dict[str, Any] | None:
-    """Load one checkpoint payload written by the HITL coordinator and updated by the TUI."""
+    """Load one checkpoint payload written by the HITL coordinator and updated by the human-review surface (web admin console / Discord reply bridge)."""
     checkpoint_file_path = os.path.join(checkpoint_directory, f"{checkpoint_id}.json")
     if not os.path.exists(checkpoint_file_path):
         return None

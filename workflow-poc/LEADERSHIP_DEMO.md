@@ -38,7 +38,7 @@ To require human checkpoint approval instead of synthetic auto-resume:
 python continuous_live_runner.py --no-auto-resume-not-ready --checkpoint-dir .hitl_checkpoints
 ```
 
-Run `python hitl_tui_main.py --checkpoint-dir .hitl_checkpoints` in a second terminal so the operator can approve or modify the waiting checkpoint.
+The operator reviews and approves, modifies, or rejects waiting checkpoints through the React web admin console (Stop Event Queue) or by replying in the configured Discord channel — these are the supported human-in-the-loop surfaces.
 
 ## Expected Demo Outcomes
 
