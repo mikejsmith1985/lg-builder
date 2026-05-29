@@ -415,6 +415,56 @@ class AdminConsoleStore:
             database_connection.commit()
         return cursor.rowcount > 0
 
+    def delete_stop_event(self, stop_event_id: str) -> bool:
+        """Remove one stop event and its responses by ID. Returns True if an event was deleted."""
+        with closing(sqlite3.connect(self.database_path)) as database_connection:
+            database_connection.execute(
+                "DELETE FROM workflow_stop_responses WHERE stop_event_id = ?",
+                (stop_event_id,),
+            )
+            cursor = database_connection.execute(
+                "DELETE FROM workflow_stop_events WHERE stop_event_id = ?",
+                (stop_event_id,),
+            )
+            database_connection.commit()
+        return cursor.rowcount > 0
+
+    def delete_all_stop_events(self) -> int:
+        """Remove every stop event and response. Returns the number of events deleted.
+
+        Used by the test-reset endpoint to give a clean slate without manual SQL.
+        """
+        with closing(sqlite3.connect(self.database_path)) as database_connection:
+            database_connection.execute("DELETE FROM workflow_stop_responses")
+            cursor = database_connection.execute("DELETE FROM workflow_stop_events")
+            database_connection.commit()
+        return cursor.rowcount
+
+    def purge_resolved_stop_events_older_than(self, cutoff_timestamp_iso: str) -> int:
+        """Delete resolved (no-longer-pending) stop events created before the cutoff.
+
+        Only events with requires_response = 0 are eligible, so pending human reviews are
+        never removed. Their responses are deleted first to keep the tables consistent.
+        Returns the number of stop events purged.
+        """
+        with closing(sqlite3.connect(self.database_path)) as database_connection:
+            database_connection.execute(
+                """
+                DELETE FROM workflow_stop_responses
+                WHERE stop_event_id IN (
+                    SELECT stop_event_id FROM workflow_stop_events
+                    WHERE requires_response = 0 AND created_at < ?
+                )
+                """,
+                (cutoff_timestamp_iso,),
+            )
+            cursor = database_connection.execute(
+                "DELETE FROM workflow_stop_events WHERE requires_response = 0 AND created_at < ?",
+                (cutoff_timestamp_iso,),
+            )
+            database_connection.commit()
+        return cursor.rowcount
+
     # ── Stop event query helpers ──────────────────────────────────────────────
 
     def get_stop_event(self, stop_event_id: str) -> WorkflowStopEvent | None:

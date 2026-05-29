@@ -21,6 +21,7 @@ from admin_console_notifications import ConsoleNotifier, MultiChannelNotifier, N
 from admin_console_store import AdminConsoleStore
 from agent_service import AgentServiceConfig, AgentType
 from agent_services import GapAgentService, IntakeAgentService, JiraAgentService, ValidatorAgentService
+from checkpoint_maintenance import resolve_retention_days, run_checkpoint_maintenance
 from discord_reply_bridge import build_discord_reply_bridge_from_environment, build_teams_reply_bridge_from_environment
 from hitl_coordinator import HITLCoordinator
 from integration_adapters import create_service_now_record_client
@@ -1047,8 +1048,28 @@ async def run_continuous_live_runner(
         f"auto_resume_not_ready={auto_resume_not_ready}, checkpoint_directory={resolved_checkpoint_directory}). "
         "Press Ctrl+C to stop."
     )
+    # Housekeeping config: purge resolved checkpoints/stop events older than the retention
+    # window. Run roughly hourly regardless of poll speed (and once on startup) so terminal
+    # items never accumulate, while pending human reviews are always left untouched.
+    maintenance_store = AdminConsoleStore()
+    cleanup_retention_days = resolve_retention_days()
+    maintenance_every_n_iterations = (
+        max(1, int(3600 / effective_poll_interval)) if effective_poll_interval > 0 else 1
+    )
+    poll_iteration_index = 0
     try:
         while True:
+            if poll_iteration_index % maintenance_every_n_iterations == 0:
+                try:
+                    run_checkpoint_maintenance(
+                        checkpoint_directory=resolved_checkpoint_directory,
+                        store=maintenance_store,
+                        now=datetime.now(timezone.utc),
+                        retention_days=cleanup_retention_days,
+                    )
+                except Exception as maintenance_error:
+                    logger.warning("Checkpoint maintenance failed: %s", maintenance_error)
+            poll_iteration_index += 1
             try:
                 await run_single_poll_iteration(
                     service_now_api_client=service_now_api_client,

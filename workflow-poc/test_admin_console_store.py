@@ -75,6 +75,57 @@ def test_store_persists_watchers_routes_and_stop_history():
         assert store.list_pending_stop_events()[0].workflow_name == "default"
 
 
+def test_purge_resolved_stop_events_keeps_pending_and_recent():
+    """GIVEN resolved-old, resolved-recent, and pending stop events WHEN purging past a cutoff
+    THEN only the resolved event older than the cutoff is removed; pending is always kept."""
+    with tempfile.TemporaryDirectory() as temporary_directory:
+        store = AdminConsoleStore(database_path=f"{temporary_directory}/admin.sqlite3")
+
+        resolved_old = WorkflowStopEvent(
+            workflow_name="resolved_old", stop_reason="gap", stop_summary="done",
+            requires_response=False, created_at="2026-05-01T00:00:00+00:00",
+        )
+        resolved_recent = WorkflowStopEvent(
+            workflow_name="resolved_recent", stop_reason="gap", stop_summary="done",
+            requires_response=False, created_at="2026-05-28T00:00:00+00:00",
+        )
+        pending_old = WorkflowStopEvent(
+            workflow_name="pending_old", stop_reason="gap", stop_summary="waiting",
+            requires_response=True, created_at="2026-04-01T00:00:00+00:00",
+        )
+        for stop_event in (resolved_old, resolved_recent, pending_old):
+            store.record_stop_event(stop_event)
+
+        purged_count = store.purge_resolved_stop_events_older_than("2026-05-15T00:00:00+00:00")
+
+        assert purged_count == 1
+        remaining_ids = {event.stop_event_id for event in store.list_all_stop_events()}
+        assert resolved_old.stop_event_id not in remaining_ids
+        assert resolved_recent.stop_event_id in remaining_ids
+        assert pending_old.stop_event_id in remaining_ids  # pending preserved regardless of age
+
+
+def test_delete_all_stop_events_clears_events_and_responses():
+    """GIVEN stored events + responses WHEN delete_all is called THEN the count is returned and all are gone."""
+    with tempfile.TemporaryDirectory() as temporary_directory:
+        store = AdminConsoleStore(database_path=f"{temporary_directory}/admin.sqlite3")
+        stop_event = WorkflowStopEvent(workflow_name="x", stop_reason="gap", stop_summary="s")
+        store.record_stop_event(stop_event)
+        store.record_stop_response(
+            WorkflowStopResponse(
+                stop_event_id=stop_event.stop_event_id,
+                responder_name="op",
+                action=WorkflowResponseAction.APPROVE,
+                notes="ok",
+            )
+        )
+
+        deleted_count = store.delete_all_stop_events()
+
+        assert deleted_count == 1
+        assert store.list_all_stop_events() == []
+
+
 def test_resolve_default_database_path_prefers_environment_override(monkeypatch):
     """GIVEN ADMIN_CONSOLE_DB_PATH is set WHEN resolving defaults THEN that path is used."""
     configured_database_path = r"C:\temp\custom-admin.sqlite3"

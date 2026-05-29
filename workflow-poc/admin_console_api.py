@@ -1951,9 +1951,5 @@ async def clear_test_stop_events(store: StoreDep) -> None:
     This endpoint is ONLY used during testing and should not be available in production.
     """
     logger.info("DELETE /api/test/stop-events/all — Clearing test data")
-    # Get all events and delete them
-    all_events = store.list_all_stop_events()
-    for event in all_events:
-        # The store doesn't have a delete method, so we'll need to work around this
-        # For now, just log that we're clearing
-        logger.info("Would clear event: %s", event.id)
+    deleted_count = store.delete_all_stop_events()
+    logger.info("Cleared %d stop event(s).", deleted_count)
