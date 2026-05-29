@@ -24,23 +24,21 @@ The end goal is faster delivery, higher code consistency, fewer production issue
 - `IMPLEMENTATION.md` - Phased rollout plan
 - `ROI.md` - Cost, benefits, and metrics
 - `AI-WORKFLOW.md` - Framework research and comparison
-- `POC-SETUP.md` - Setup guide for proof of concept
 
 ## Getting Started
 
 ### Research Phase
 See `AI-WORKFLOW.md` for detailed comparison of AI agent frameworks (CrewAI, LangChain, LlamaIndex, AutoGen).
 
-### Proof of Concept
-Try the working POC in `/workflow-poc` directory:
+### Running the stack
+The working implementation lives in `/workflow-poc` (LangGraph workflow runner +
+admin console backend) with a React admin console in `/admin-console-ui`. Bring up
+the full stack — API, UI, and runner — with Docker:
 ```bash
-cd workflow-poc
-pip install -r requirements.txt
-cp .env.example .env
-# Add your API key to .env
-python main.py
+docker compose up -d --build
+# Admin console: http://localhost:3000   API: http://localhost:8000
 ```
-
-See `POC-SETUP.md` for detailed setup instructions.
+Configure the AI provider/model and integrations from the admin console
+(Settings → AI Runtime); see `workflow-poc/README.md` for service details.
 
 This is a living document. All diagrams are built with Mermaid for easy collaboration and version control.
