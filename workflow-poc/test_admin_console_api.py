@@ -1709,3 +1709,44 @@ def test_seed_servicenow_config_noop_without_environment(monkeypatch):
         _seed_servicenow_config_from_environment(store)
         active_config = store.get_active_config()
         assert active_config is None or active_config.servicenow is None
+
+
+def test_seed_jira_config_from_environment_populates_active_config(monkeypatch):
+    """GIVEN Jira env secrets and an empty store WHEN seeding THEN the active config gets the
+    Jira connection settings (base URL, username, API token, project key)."""
+    import tempfile
+    from admin_console_api import _seed_jira_config_from_environment
+    from admin_console_store import AdminConsoleStore
+
+    with tempfile.TemporaryDirectory() as temporary_directory:
+        store = AdminConsoleStore(database_path=f"{temporary_directory}/admin.sqlite3")
+        monkeypatch.setenv("JIRA_BASE_URL", "https://example.atlassian.net")
+        monkeypatch.setenv("JIRA_USERNAME", "ci@example.com")
+        monkeypatch.setenv("JIRA_API_TOKEN", "jira-token")
+        monkeypatch.setenv("JIRA_PROJECT_KEY", "SBRO")
+
+        _seed_jira_config_from_environment(store)
+
+        active_config = store.get_active_config()
+        assert active_config is not None
+        assert active_config.jira is not None
+        assert active_config.jira.base_url == "https://example.atlassian.net"
+        assert active_config.jira.username == "ci@example.com"
+        assert active_config.jira.api_token == "jira-token"
+        assert active_config.jira.project_key == "SBRO"
+
+
+def test_seed_jira_config_noop_without_environment(monkeypatch):
+    """GIVEN no Jira env credentials WHEN seeding THEN nothing is written."""
+    import tempfile
+    from admin_console_api import _seed_jira_config_from_environment
+    from admin_console_store import AdminConsoleStore
+
+    for env_var in ("JIRA_BASE_URL", "JIRA_USERNAME", "JIRA_API_TOKEN", "JIRA_PROJECT_KEY"):
+        monkeypatch.delenv(env_var, raising=False)
+
+    with tempfile.TemporaryDirectory() as temporary_directory:
+        store = AdminConsoleStore(database_path=f"{temporary_directory}/admin.sqlite3")
+        _seed_jira_config_from_environment(store)
+        active_config = store.get_active_config()
+        assert active_config is None or active_config.jira is None

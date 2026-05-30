@@ -131,12 +131,16 @@ async def _application_lifespan(fastapi_app: FastAPI):
     database_path = resolve_default_database_path()
     _console_store = AdminConsoleStore(database_path=database_path)
     logger.info("Admin console store initialized at %s", database_path)
-    # Pre-populate ServiceNow settings from environment secrets so the console works on a cold
-    # start of the ephemeral-database deployment instead of showing an empty, unusable form.
+    # Pre-populate ServiceNow and Jira settings from environment secrets so the console works on a
+    # cold start of the ephemeral-database deployment instead of showing empty, unusable forms.
     try:
         _seed_servicenow_config_from_environment(_console_store)
     except Exception as seed_error:
         logger.warning("Could not seed ServiceNow config from environment: %s", seed_error)
+    try:
+        _seed_jira_config_from_environment(_console_store)
+    except Exception as seed_error:
+        logger.warning("Could not seed Jira config from environment: %s", seed_error)
     yield
     logger.info("Admin console API shutting down")
 
@@ -472,6 +476,45 @@ def _seed_servicenow_config_from_environment(store: AdminConsoleStore) -> None:
         "Seeded ServiceNow connection config from environment (instance=%s, username=%s).",
         instance_url,
         username,
+    )
+
+
+def _seed_jira_config_from_environment(store: AdminConsoleStore) -> None:
+    """Seed the Jira connection config from environment secrets when none is configured.
+
+    Like the ServiceNow seed, this lets the ephemeral-database deployment work on a cold start:
+    without it the Jira settings an operator enters in the UI are lost on restart and the workflow
+    cannot create issues. No-op when already configured or when the environment lacks credentials.
+    """
+    active_config = store.get_active_config()
+    if (
+        active_config is not None
+        and active_config.jira is not None
+        and active_config.jira.api_token.strip()
+    ):
+        return  # already configured (operator-entered this session, or a persisted database)
+
+    base_url = (os.getenv("JIRA_BASE_URL") or "").strip()
+    username = (os.getenv("JIRA_USERNAME") or "").strip()
+    api_token = (os.getenv("JIRA_API_TOKEN") or "").strip()
+    if not (base_url and username and api_token):
+        return  # nothing to seed
+
+    base_config = active_config or AdminConsoleConfig(
+        config_id=DEFAULT_FULL_CONFIG_ID, config_name=DEFAULT_FULL_CONFIG_NAME
+    )
+    # Only override the project key when the environment supplies one; otherwise keep the model default.
+    project_key = (os.getenv("JIRA_PROJECT_KEY") or "").strip()
+    jira_connection_kwargs = {"base_url": base_url, "username": username, "api_token": api_token}
+    if project_key:
+        jira_connection_kwargs["project_key"] = project_key
+    seeded_jira = JiraConnectionConfig(**jira_connection_kwargs)
+    store.upsert_full_config(dataclasses.replace(base_config, jira=seeded_jira))
+    logger.info(
+        "Seeded Jira connection config from environment (base_url=%s, username=%s, project_key=%s).",
+        base_url,
+        username,
+        project_key or "SDLC (default)",
     )
 
 
