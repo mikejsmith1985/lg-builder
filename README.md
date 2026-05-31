@@ -17,18 +17,19 @@ The end goal is faster delivery, higher code consistency, fewer production issue
 
 ## Repository Structure
 
-- `/diagrams` - Architecture diagrams (Mermaid)
-- `/workflow-poc` - Workflow runner + admin console backend (LangGraph orchestration)
-- `VISION.md` - Full vision document
-- `GOVERNANCE.md` - Governance and security policies
-- `IMPLEMENTATION.md` - Phased rollout plan
-- `ROI.md` - Cost, benefits, and metrics
-- `AI-WORKFLOW.md` - Framework research and comparison
+- [`/diagrams`](./diagrams/) - Architecture diagrams (Mermaid)
+- [`/workflow-poc`](./workflow-poc/) - Workflow runner + admin console backend (LangGraph orchestration)
+- [`VISION.md`](./VISION.md) - Full vision document
+- [`GOVERNANCE.md`](./GOVERNANCE.md) - Governance and security policies
+- [`IMPLEMENTATION.md`](./IMPLEMENTATION.md) - Phased rollout plan
+- [`ROI.md`](./ROI.md) - Cost, benefits, and metrics
+- [`AI-WORKFLOW.md`](./AI-WORKFLOW.md) - Framework research and comparison
+- [`POC-SETUP.md`](./POC-SETUP.md) - Setup guide for proof of concept
 
 ## Getting Started
 
 ### Research Phase
-See `AI-WORKFLOW.md` for detailed comparison of AI agent frameworks (CrewAI, LangChain, LlamaIndex, AutoGen).
+See [`AI-WORKFLOW.md`](./AI-WORKFLOW.md) for detailed comparison of AI agent frameworks (CrewAI, LangChain, LlamaIndex, AutoGen).
 
 ### Running the stack
 The working implementation lives in `/workflow-poc` (LangGraph workflow runner +
@@ -39,6 +40,6 @@ docker compose up -d --build
 # Admin console: http://localhost:3000   API: http://localhost:8000
 ```
 Configure the AI provider/model and integrations from the admin console
-(Settings → AI Runtime); see `workflow-poc/README.md` for service details.
+(Settings → AI Runtime); see [`workflow-poc/README.md`](./workflow-poc/README.md) for service details.
 
 This is a living document. All diagrams are built with Mermaid for easy collaboration and version control.

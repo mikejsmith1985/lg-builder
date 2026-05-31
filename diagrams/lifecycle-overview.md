@@ -1,3 +1,59 @@
+---
+viewer:
+  paths:
+    happy:
+      label: "Happy Path"
+      nodes: [B1, SNJ, J, V, H1, B, A, AO, H3, M, P, H4]
+      edges:
+        - [B1, SNJ]
+        - [SNJ, J]
+        - [J, V]
+        - [V, H1]
+        - [H1, B]
+        - [B, A]
+        - [A, AO]
+        - [AO, H3]
+        - [H3, M]
+        - [M, P]
+        - [P, H4]
+    hitl:
+      label: "HITL Path"
+      nodes: [J, V, R, PO, H1, B, A, AO, H3, M, P, H4]
+      edges:
+        - [J, V]
+        - [V, R]
+        - [R, PO]
+        - [PO, R]
+        - [R, H1]
+        - [H1, B]
+        - [B, A]
+        - [A, AO]
+        - [AO, H3]
+        - [H3, A]
+        - [H3, R]
+        - [H3, M]
+        - [M, P]
+        - [P, H4]
+    rejected:
+      label: "Rejected Path"
+      nodes: [J, V, R, PO, X]
+      edges:
+        - [J, V]
+        - [V, R]
+        - [R, PO]
+        - [PO, R]
+        - [R, X]
+  domains:
+    business:
+      label: "Business Domain"
+      nodes: [B1, SNJ, PO, PA]
+    dev:
+      label: "Development Domain"
+      nodes: [D1, A, AO, H3, M]
+    convergence:
+      label: "Convergence Zone"
+      nodes: [J, V, R, H1, B, P, M1, H4]
+---
 # AI-Augmented SDLC: Vision Overview
 
 How work flows through our AI-augmented software development lifecycle — from any source of new work, through AI intake processing, an AI-driven build pipeline, into production, and back.

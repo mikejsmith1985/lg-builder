@@ -1,3 +1,60 @@
+---
+viewer:
+  paths:
+    happy:
+      label: "Happy Path"
+      nodes: [B1, SNJ, J, V, H1, B, Dev, AO, H3, M, P, H4]
+      edges:
+        - [B1, SNJ]
+        - [SNJ, J]
+        - [J, V]
+        - [V, H1]
+        - [H1, B]
+        - [B, Dev]
+        - [Dev, AO]
+        - [AO, H3]
+        - [H3, M]
+        - [M, P]
+        - [P, H4]
+    hitl:
+      label: "HITL Path"
+      nodes: [J, V, R, PO, H1, B, Dev, AIA, AO, H3, M, P, H4]
+      edges:
+        - [J, V]
+        - [V, R]
+        - [R, PO]
+        - [PO, R]
+        - [R, H1]
+        - [H1, B]
+        - [B, Dev]
+        - [Dev, AIA]
+        - [AIA, Dev]
+        - [Dev, AO]
+        - [AO, H3]
+        - [H3, Dev]
+        - [H3, M]
+        - [M, P]
+        - [P, H4]
+    rejected:
+      label: "Rejected Path"
+      nodes: [J, V, R, PO, X]
+      edges:
+        - [J, V]
+        - [V, R]
+        - [R, PO]
+        - [PO, R]
+        - [R, X]
+  domains:
+    business:
+      label: "Business Domain"
+      nodes: [B1, SNJ, PO, PA]
+    dev:
+      label: "Development Domain"
+      nodes: [D1, Dev, AIA, AO, H3, M]
+    convergence:
+      label: "Convergence Zone"
+      nodes: [J, V, R, H1, B, P, M1, H4]
+---
 # AI-Augmented SDLC: Early Adoption
 
 The starting posture for our AI-augmented SDLC rollout. AI does the heavy lifting in intake and observability, but **developers remain the primary implementers** in the Build phase, collaborating with AI coding tools rather than handing off to autonomous agents. This is Phase 1 of a phased rollout toward the long-term [vision](./lifecycle-overview.md); each phase retires gates as confidence in AI-generated work grows.
