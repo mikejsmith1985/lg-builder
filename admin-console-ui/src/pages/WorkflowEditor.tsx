@@ -17,9 +17,8 @@ import { InfoTip } from '../components/Tooltip';
 // ── Constants ───────────────────────────────────────────────────────────────
 
 const EDITOR_TABS = [
-  { id: 'validation', label: 'Validation Rules' },
+  { id: 'dor', label: 'Definition of Ready' },
   { id: 'workflow-builder', label: 'Workflow Builder' },
-  { id: 'gap-analysis', label: 'Gap Analysis Templates' },
 ] as const;
 
 type EditorTabId = (typeof EDITOR_TABS)[number]['id'];
@@ -94,7 +93,10 @@ function DarkSelect({ className, children, ...props }: DarkSelectProps) {
   );
 }
 
-// ── Validation Rules tab ────────────────────────────────────────────────────
+// ── Definition of Ready unified tab ─────────────────────────────────────────
+// Combines what was previously split across "Validation Rules" and "Gap Analysis Templates"
+// into one screen so the full DoR configuration reads as a single coherent flow:
+//   AI prompt → keyword hints → thresholds → gap question prompt
 
 function getStepLabel(stepId: WorkflowStepId): string {
   return WORKFLOW_STEP_CATALOG.find((s) => s.id === stepId)?.label ?? stepId;
@@ -104,88 +106,134 @@ function getStepIcon(stepId: WorkflowStepId): string {
   return WORKFLOW_STEP_CATALOG.find((s) => s.id === stepId)?.icon ?? '•';
 }
 
-interface ValidationTabProps {
-  initialConfig: ValidationConfig;
-  isSaving: boolean;
-  onSave: (config: ValidationConfig) => Promise<void>;
+interface DefinitionOfReadyTabProps {
+  validationConfig: ValidationConfig;
+  isSavingKeywords: boolean;
+  onSaveKeywords: (config: ValidationConfig) => Promise<void>;
 }
 
-function ValidationTab({ initialConfig, isSaving, onSave }: ValidationTabProps) {
-  const [formValues, setFormValues] = useState<ValidationConfig>(initialConfig);
-  const [saveSuccessMessage, setSaveSuccessMessage] = useState<string | null>(null);
+function DefinitionOfReadyTab({ validationConfig, isSavingKeywords, onSaveKeywords }: DefinitionOfReadyTabProps) {
+  const [form, setForm] = useState<ValidationConfig>(validationConfig);
+  const [isSavingPrompts, setIsSavingPrompts] = useState(false);
+  const [saveStatus, setSaveStatus] = useState<'idle' | 'saved' | 'error'>('idle');
 
-  useEffect(() => {
-    setFormValues(initialConfig);
-  }, [initialConfig]);
+  useEffect(() => { setForm(validationConfig); }, [validationConfig]);
 
-  const handleKeywordsChange = (
-    field: keyof Pick<ValidationConfig, 'businessValueKeywords' | 'userPersonaKeywords' | 'acceptanceCriteriaKeywords'>,
-    updatedKeywords: string[]
-  ) => {
-    setFormValues((prev) => ({ ...prev, [field]: updatedKeywords }));
-    setSaveSuccessMessage(null);
+  const isSaving = isSavingKeywords || isSavingPrompts;
+
+  function setField<K extends keyof ValidationConfig>(key: K, value: ValidationConfig[K]) {
+    setForm((prev) => ({ ...prev, [key]: value }));
+    setSaveStatus('idle');
+  }
+
+  const handleThreshold = (field: 'minWordsForLlm' | 'maxGapQuestions', raw: string) => {
+    const n = parseInt(raw, 10);
+    if (!isNaN(n)) setField(field, n);
   };
 
-  const handleThresholdChange = (field: 'minWordsForLlm' | 'maxGapQuestions', rawValue: string) => {
-    const parsed = parseInt(rawValue, 10);
-    if (!isNaN(parsed)) {
-      setFormValues((prev) => ({ ...prev, [field]: parsed }));
-      setSaveSuccessMessage(null);
+  const handleSave = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setIsSavingPrompts(true);
+    setSaveStatus('idle');
+    try {
+      await onSaveKeywords(form);
+      setSaveStatus('saved');
+      setTimeout(() => setSaveStatus('idle'), 3500);
+    } catch {
+      setSaveStatus('error');
+    } finally {
+      setIsSavingPrompts(false);
     }
   };
 
-  const handleSubmit = async (event: React.FormEvent) => {
-    event.preventDefault();
-    await onSave(formValues);
-    setSaveSuccessMessage('Validation rules saved successfully.');
-  };
+  const sectionCls = 'bg-gray-50 dark:bg-gray-800/30 border border-gray-200 dark:border-gray-800 rounded-xl p-5 space-y-4';
+  const sectionTitleCls = 'text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase tracking-wider flex items-center gap-1';
+  const labelCls = 'block text-sm font-medium text-gray-700 dark:text-gray-200 mb-0.5 flex items-center gap-1';
+  const subLabelCls = 'text-xs text-gray-500 dark:text-gray-500 mb-2';
+  const textareaCls = `w-full px-3 py-2.5 rounded-lg text-sm font-mono leading-relaxed resize-y
+    bg-white border border-gray-300 text-gray-900 placeholder-gray-400
+    dark:bg-gray-900 dark:border-gray-700 dark:text-gray-100 dark:placeholder-gray-500
+    focus:outline-none focus:ring-2 focus:ring-cyan-500 focus:border-cyan-500
+    disabled:opacity-50`;
+
+  // Connector arrow shown between sections to visually link the flow
+  const Connector = ({ label }: { label: string }) => (
+    <div className="flex items-center gap-3 py-1 px-1">
+      <div className="flex-1 border-t border-dashed border-gray-300 dark:border-gray-700" />
+      <span className="text-xs text-gray-400 dark:text-gray-500 whitespace-nowrap">{label}</span>
+      <div className="flex-1 border-t border-dashed border-gray-300 dark:border-gray-700" />
+    </div>
+  );
 
   return (
-    <form onSubmit={handleSubmit} className="space-y-5 max-w-3xl">
-      <p className="text-sm text-gray-400">
-        These keyword lists tell the AI which phrases indicate a complete, well-structured ticket.
-        Tickets missing keywords from these categories will trigger gap questions.
-      </p>
+    <form onSubmit={handleSave} className="space-y-3 max-w-3xl">
 
-      {/* Keyword Lists */}
-      <div className="bg-gray-800/30 border border-gray-800 rounded-xl p-5 space-y-6">
-        <h3 className="text-xs font-medium text-gray-400 uppercase tracking-wider flex items-center">
-          Keyword Lists
-          <InfoTip tip="Words or phrases that the AI looks for in a ticket. If a ticket does not contain any of these, the AI will ask for more information." />
+      {/* ① AI Evaluation Prompt */}
+      <div className={sectionCls}>
+        <h3 className={sectionTitleCls}>
+          ① AI Evaluation Prompt
+          <InfoTip tip="This is the instruction card the AI reads before deciding if a ticket is ready. It defines what 'ready' means in your organisation. Your keyword hints (section ②) are automatically added to the bottom of this prompt every time — you don't need to put them here yourself." />
         </h3>
+        <label className={labelCls}>
+          System instruction
+          <InfoTip tip="Write this like you're explaining the rules to a very thorough colleague. Tell the AI what a good ticket looks like, what each criterion means, and how strict to be. The placeholder {schema} must stay — it tells the AI what format to use for its answer." />
+        </label>
+        <textarea
+          rows={9}
+          value={form.dorLlmPrompt}
+          onChange={(e) => setField('dorLlmPrompt', e.target.value)}
+          disabled={isSaving}
+          className={textareaCls}
+          spellCheck={false}
+          placeholder="Enter the AI's DoR evaluation instruction..."
+        />
+        <p className={subLabelCls}>
+          Required placeholder: <code className="text-cyan-600 dark:text-cyan-400">{'{{schema}}'}</code> — replaced at runtime with the JSON response format.
+        </p>
+      </div>
 
-        {(
-          [
-            {
-              field: 'businessValueKeywords' as const,
-              label: 'Business Value Keywords',
-              tip: 'At least one of these words must be in the ticket to prove it explains why the work matters. Example: "saves cost" or "increases revenue".',
-              desc: 'At least one of these phrases must appear to confirm the ticket explains its business value.',
-            },
-            {
-              field: 'userPersonaKeywords' as const,
-              label: 'User Persona Keywords',
-              tip: 'Words that show the ticket describes who will use the feature. Example: "as a manager" or "as a customer".',
-              desc: 'Phrases indicating the ticket describes who the feature is for.',
-            },
-            {
-              field: 'acceptanceCriteriaKeywords' as const,
-              label: 'Acceptance Criteria Keywords',
-              tip: 'Words that show the ticket includes rules for how to know when it is done. Example: "given... when... then..." or "must".',
-              desc: 'Phrases indicating the ticket contains testable acceptance criteria.',
-            },
-          ]
-        ).map(({ field, label, tip, desc }) => (
+      <Connector label="feeds keyword hints into ↓" />
+
+      {/* ② Keyword Hints */}
+      <div className={sectionCls}>
+        <h3 className={sectionTitleCls}>
+          ② Keyword Hints
+          <InfoTip tip="These phrases are automatically passed to the AI as supporting evidence — they help it understand what words your team uses. The AI still judges by meaning, so a ticket without 'ROI' can still pass if it clearly explains business value in other terms. Think of these as hints, not hard requirements." />
+        </h3>
+        <p className={subLabelCls}>
+          Phrases your team uses for each criterion. The AI receives these automatically alongside every ticket it evaluates.
+        </p>
+
+        {([
+          {
+            field: 'businessValueKeywords' as const,
+            label: 'Business Value',
+            tip: 'Phrases that signal the ticket explains why the work matters financially or strategically. Examples: "saves cost", "increases revenue", "reduces churn". The AI uses these as clues — not a checklist.',
+            desc: 'Evidence phrases for business impact.',
+          },
+          {
+            field: 'userPersonaKeywords' as const,
+            label: 'User Persona',
+            tip: 'Phrases that show who will use the feature. Examples: "as a manager", "as a customer", "support specialist". If a ticket says "the billing team needs this" that also counts — the AI understands context.',
+            desc: 'Evidence phrases for who the feature serves.',
+          },
+          {
+            field: 'acceptanceCriteriaKeywords' as const,
+            label: 'Acceptance Criteria',
+            tip: 'Phrases that show the ticket explains how to know when the work is done. Examples: "must", "given... when... then...", "acceptance criteria". The AI looks for testable outcomes, not just the magic words.',
+            desc: 'Evidence phrases for testable completion criteria.',
+          },
+        ]).map(({ field, label, tip, desc }) => (
           <div key={field}>
-            <label className="block text-sm font-medium text-gray-200 mb-0.5 flex items-center">
+            <label className={labelCls}>
               {label}
               <InfoTip tip={tip} />
             </label>
-            <p className="text-xs text-gray-500 mb-2">{desc}</p>
+            <p className={subLabelCls}>{desc}</p>
             <TagListEditor
-              tags={formValues[field]}
-              onChange={(updated) => handleKeywordsChange(field, updated)}
-              placeholder="Add keyword..."
+              tags={form[field]}
+              onChange={(updated) => setField(field, updated)}
+              placeholder={`Add ${label.toLowerCase()} phrase...`}
               inputLabel={label}
               isDisabled={isSaving}
             />
@@ -193,58 +241,98 @@ function ValidationTab({ initialConfig, isSaving, onSave }: ValidationTabProps) 
         ))}
       </div>
 
-      {/* Thresholds */}
-      <div className="bg-gray-800/30 border border-gray-800 rounded-xl p-5 space-y-4">
-        <h3 className="text-xs font-medium text-gray-400 uppercase tracking-wider flex items-center">
-          Thresholds
-          <InfoTip tip="Numbers that control when the AI starts doing its checks and how many questions it will ask." />
+      <Connector label="controls when and how much ↓" />
+
+      {/* ③ Thresholds */}
+      <div className={sectionCls}>
+        <h3 className={sectionTitleCls}>
+          ③ Thresholds
+          <InfoTip tip="Numbers that control how and when the AI gets involved. Very short tickets skip AI evaluation entirely — they're too short to contain useful information, so it saves time and cost to reject them immediately." />
         </h3>
         <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
           <div>
-            <label htmlFor="min-words-llm" className="block text-xs font-medium text-gray-400 mb-1.5 flex items-center">
-              Minimum Words Before AI Validation
-              <InfoTip tip="Tickets shorter than this many words are rejected immediately, without even asking the AI. This saves money and time on tickets that are clearly too short to process." />
+            <label htmlFor="min-words-llm" className={`${labelCls} text-xs font-medium text-gray-500 dark:text-gray-400`}>
+              Minimum Words Before AI Runs
+              <InfoTip tip="If a ticket has fewer words than this, the AI skips it entirely and marks it as not ready. Think of it as a minimum essay length — anything shorter is too thin to bother the AI with. Default: 20 words." />
             </label>
             <DarkInput
               id="min-words-llm"
               type="number"
               min={MIN_WORDS_LOWER_BOUND}
               max={MAX_WORDS_UPPER_BOUND}
-              value={formValues.minWordsForLlm}
-              onChange={(e) => handleThresholdChange('minWordsForLlm', e.target.value)}
+              value={form.minWordsForLlm}
+              onChange={(e) => handleThreshold('minWordsForLlm', e.target.value)}
               disabled={isSaving}
             />
-            <p className="mt-1 text-xs text-gray-500">Tickets shorter than this word count skip the AI (saves cost)</p>
+            <p className={`mt-1 ${subLabelCls}`}>Tickets shorter than this skip AI evaluation (saves cost)</p>
           </div>
           <div>
-            <label htmlFor="max-gap-questions" className="block text-xs font-medium text-gray-400 mb-1.5 flex items-center">
-              Max Gap Questions Per Ticket
-              <InfoTip tip="The most questions the AI will ask for any single ticket before it gives up and escalates to a human. Keeps conversations from going on too long." />
+            <label htmlFor="max-gap-questions" className={`${labelCls} text-xs font-medium text-gray-500 dark:text-gray-400`}>
+              Max Questions Per Ticket
+              <InfoTip tip="The maximum number of questions the AI will ask before giving up and escalating to a human. Fewer questions means faster, simpler conversations. More questions means the AI can dig deeper. Default: 4." />
             </label>
             <DarkInput
               id="max-gap-questions"
               type="number"
               min={MAX_GAP_QUESTIONS_LOWER_BOUND}
               max={MAX_GAP_QUESTIONS_UPPER_BOUND}
-              value={formValues.maxGapQuestions}
-              onChange={(e) => handleThresholdChange('maxGapQuestions', e.target.value)}
+              value={form.maxGapQuestions}
+              onChange={(e) => handleThreshold('maxGapQuestions', e.target.value)}
               disabled={isSaving}
             />
-            <p className="mt-1 text-xs text-gray-500">Maximum questions the AI will ask per ticket before escalating</p>
+            <p className={`mt-1 ${subLabelCls}`}>Maximum questions the AI asks per missing criterion</p>
           </div>
         </div>
       </div>
 
-      <div className="flex items-center gap-3">
+      <Connector label="when gaps are found, generates questions using ↓" />
+
+      {/* ④ Gap Question Prompt */}
+      <div className={sectionCls}>
+        <h3 className={sectionTitleCls}>
+          ④ Gap Question Prompt
+          <InfoTip tip="When the AI finds that a ticket is missing required information, it uses this prompt to write targeted questions for the Product Owner. The questions get sent to your configured messaging channel (Discord, Teams, Slack) and the workflow pauses until the PO responds." />
+        </h3>
+        <label className={labelCls}>
+          Question generation instruction
+          <InfoTip tip="Write this as instructions to a business analyst. Tell the AI how to phrase questions — should they be direct? Friendly? Specific to the ticket content? The AI will read the actual ticket while generating questions, so it can make them specific." />
+        </label>
+        <textarea
+          rows={11}
+          value={form.gapQuestionPrompt}
+          onChange={(e) => setField('gapQuestionPrompt', e.target.value)}
+          disabled={isSaving}
+          className={textareaCls}
+          spellCheck={false}
+          placeholder="Enter the gap question generation instruction..."
+        />
+        <div className={subLabelCls}>
+          <p className="mb-1">Placeholders replaced at runtime:</p>
+          <ul className="ml-3 space-y-0.5 font-mono text-cyan-600 dark:text-cyan-400 text-xs">
+            <li>{'{{title}}'} — ticket title</li>
+            <li>{'{{description}}'} — ticket description</li>
+            <li>{'{{criteria_list}}'} — the missing DoR criteria</li>
+            <li>{'{{count}}'} — max number of questions to generate</li>
+          </ul>
+        </div>
+      </div>
+
+      {/* Save */}
+      <div className="flex items-center gap-4 pt-1">
         <button
           type="submit"
           disabled={isSaving}
-          className="bg-cyan-500 hover:bg-cyan-400 text-gray-950 font-semibold px-5 py-2 rounded-lg text-sm transition-all duration-150 disabled:opacity-50"
+          className="px-5 py-2 rounded-lg text-sm font-semibold transition-all duration-150
+            bg-cyan-500 hover:bg-cyan-400 text-gray-950
+            disabled:opacity-50 disabled:cursor-not-allowed"
         >
-          {isSaving ? 'Saving...' : 'Save Rules'}
+          {isSaving ? 'Saving…' : 'Save Definition of Ready'}
         </button>
-        {saveSuccessMessage && (
-          <span className="text-sm font-medium text-emerald-400">✓ {saveSuccessMessage}</span>
+        {saveStatus === 'saved' && (
+          <span className="text-sm text-emerald-400">✓ Saved — takes effect on the next workflow run</span>
+        )}
+        {saveStatus === 'error' && (
+          <span className="text-sm text-rose-400">Save failed — check the console</span>
         )}
       </div>
     </form>
@@ -543,132 +631,6 @@ function WorkflowBuilderTab({
   );
 }
 
-// ── Gap Analysis prompt editor ────────────────────────────────────────────────
-
-interface GapAnalysisPanelProps {
-  initialConfig: ValidationConfig | null;
-}
-
-function GapAnalysisPanel({ initialConfig }: GapAnalysisPanelProps) {
-  const [dorPrompt, setDorPrompt] = useState(initialConfig?.dorLlmPrompt ?? '');
-  const [gapPrompt, setGapPrompt] = useState(initialConfig?.gapQuestionPrompt ?? '');
-  const [isSaving, setIsSaving] = useState(false);
-  const [saveStatus, setSaveStatus] = useState<'idle' | 'saved' | 'error'>('idle');
-
-  // Sync if parent config loads after mount
-  useEffect(() => {
-    if (initialConfig) {
-      setDorPrompt(initialConfig.dorLlmPrompt);
-      setGapPrompt(initialConfig.gapQuestionPrompt);
-    }
-  }, [initialConfig]);
-
-  async function handleSave() {
-    if (!initialConfig) return;
-    setIsSaving(true);
-    setSaveStatus('idle');
-    try {
-      await saveValidationConfig({
-        ...initialConfig,
-        dorLlmPrompt: dorPrompt,
-        gapQuestionPrompt: gapPrompt,
-      });
-      setSaveStatus('saved');
-      setTimeout(() => setSaveStatus('idle'), 3000);
-    } catch {
-      setSaveStatus('error');
-    } finally {
-      setIsSaving(false);
-    }
-  }
-
-  const labelCls = 'block text-xs font-medium text-gray-400 dark:text-gray-400 uppercase tracking-wider mb-1.5 flex items-center gap-1';
-  const textareaCls = `w-full px-3 py-2.5 rounded-lg text-sm font-mono leading-relaxed resize-y
-    bg-white border border-gray-300 text-gray-900 placeholder-gray-400
-    dark:bg-gray-900 dark:border-gray-700 dark:text-gray-100 dark:placeholder-gray-500
-    focus:outline-none focus:ring-2 focus:ring-cyan-500 focus:border-cyan-500
-    disabled:opacity-50`;
-
-  return (
-    <div className="max-w-3xl space-y-6">
-      {/* Context banner */}
-      <div className="bg-indigo-500/5 border border-indigo-500/20 rounded-xl p-4 text-sm text-indigo-200/70 dark:text-indigo-300/70">
-        These prompts are sent verbatim to the AI during validation and question generation.
-        Edit them to match your team's Definition of Ready — no code changes needed.
-        Changes take effect on the next workflow run.
-      </div>
-
-      {/* DoR evaluation prompt */}
-      <div className="bg-gray-50 dark:bg-gray-800/30 border border-gray-200 dark:border-gray-800 rounded-xl p-5 space-y-3">
-        <h3 className="text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase tracking-wider">
-          DoR Evaluation Prompt
-        </h3>
-        <label className={labelCls}>
-          AI system instruction
-          <InfoTip tip="This is the exact instruction the AI reads before deciding if a ticket is ready. It describes what 'ready' means. The {schema} placeholder is replaced automatically with the required response format — keep it in your prompt." />
-        </label>
-        <textarea
-          rows={9}
-          value={dorPrompt}
-          onChange={(e) => setDorPrompt(e.target.value)}
-          disabled={isSaving || !initialConfig}
-          className={textareaCls}
-          spellCheck={false}
-        />
-        <p className="text-xs text-gray-500 dark:text-gray-500">
-          Required placeholder: <code className="text-cyan-600 dark:text-cyan-400">{'{{schema}}'}</code> — the AI uses this to know what JSON to return.
-        </p>
-      </div>
-
-      {/* Gap question generation prompt */}
-      <div className="bg-gray-50 dark:bg-gray-800/30 border border-gray-200 dark:border-gray-800 rounded-xl p-5 space-y-3">
-        <h3 className="text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase tracking-wider">
-          Gap Question Prompt
-        </h3>
-        <label className={labelCls}>
-          Question generation instruction
-          <InfoTip tip="When a ticket is missing required information, the AI uses this prompt to write specific questions for the Product Owner. It has access to the ticket content and the missing criteria list." />
-        </label>
-        <textarea
-          rows={12}
-          value={gapPrompt}
-          onChange={(e) => setGapPrompt(e.target.value)}
-          disabled={isSaving || !initialConfig}
-          className={textareaCls}
-          spellCheck={false}
-        />
-        <div className="text-xs text-gray-500 dark:text-gray-500 space-y-0.5">
-          <p>Available placeholders (replaced at runtime):</p>
-          <ul className="ml-3 space-y-0.5 font-mono text-cyan-600 dark:text-cyan-400">
-            <li>{'{{title}}'} — ticket title</li>
-            <li>{'{{description}}'} — ticket description</li>
-            <li>{'{{criteria_list}}'} — list of missing DoR criteria</li>
-            <li>{'{{count}}'} — maximum number of questions to generate</li>
-          </ul>
-        </div>
-      </div>
-
-      {/* Save */}
-      <div className="flex items-center gap-4">
-        <button
-          onClick={handleSave}
-          disabled={isSaving || !initialConfig}
-          className="px-5 py-2 rounded-lg text-sm font-semibold transition-all duration-150
-            bg-cyan-500 hover:bg-cyan-400 text-gray-950
-            disabled:opacity-50 disabled:cursor-not-allowed"
-        >
-          {isSaving ? 'Saving…' : 'Save Prompts'}
-        </button>
-        {saveStatus === 'saved' && (
-          <span className="text-sm text-emerald-400">✓ Saved — takes effect on next workflow run</span>
-        )}
-        {saveStatus === 'error' && (
-          <span className="text-sm text-rose-400">Save failed — check the console</span>
-        )}
-      </div>
-    </div>
-  );
-}
 
 // ── Legacy Workflow Table ────────────────────────────────────────────────────
 
@@ -746,7 +708,7 @@ function LegacyWorkflowTable({ workflows, isLoading, onDelete }: LegacyWorkflowT
 // ── Main page component ─────────────────────────────────────────────────────
 
 export default function WorkflowEditor() {
-  const [activeTabId, setActiveTabId] = useState<EditorTabId>('validation');
+  const [activeTabId, setActiveTabId] = useState<EditorTabId>('dor');
   const [validationConfig, setValidationConfig] = useState<ValidationConfig>(DEFAULT_VALIDATION_CONFIG);
   const [workflowBlueprintConfig, setWorkflowBlueprintConfig] = useState<WorkflowBlueprintConfig>(DEFAULT_WORKFLOW_BLUEPRINT);
   const [isLoadingConfig, setIsLoadingConfig] = useState(true);
@@ -787,7 +749,7 @@ export default function WorkflowEditor() {
   }, []);
 
   useEffect(() => {
-    if (activeTabId === 'gap-analysis' && legacyWorkflows.length === 0) {
+    if (activeTabId === 'workflow-builder' && legacyWorkflows.length === 0) {
       fetchLegacyWorkflows();
     }
   }, [activeTabId]);
@@ -848,24 +810,18 @@ export default function WorkflowEditor() {
         onTabChange={(tabId) => setActiveTabId(tabId as EditorTabId)}
       />
 
-      {activeTabId === 'validation' && (
+      {activeTabId === 'dor' && (
         isLoadingConfig ? (
           <div className="space-y-3">
-            {[1, 2].map((i) => <div key={i} className="h-24 bg-gray-900 border border-gray-800 rounded-xl animate-pulse" />)}
+            {[1, 2, 3].map((i) => <div key={i} className="h-24 bg-gray-900 border border-gray-800 rounded-xl animate-pulse" />)}
           </div>
         ) : (
-          <ValidationTab initialConfig={validationConfig} isSaving={isSavingConfig} onSave={handleSaveValidation} />
+          <DefinitionOfReadyTab
+            validationConfig={validationConfig}
+            isSavingKeywords={isSavingConfig}
+            onSaveKeywords={handleSaveValidation}
+          />
         )
-      )}
-
-      {activeTabId === 'gap-analysis' && (
-        <div className="space-y-8">
-          <GapAnalysisPanel initialConfig={validationConfig} />
-          <div>
-            <h3 className="text-xs font-medium text-gray-400 uppercase tracking-wider mb-3">Legacy Workflow Definitions</h3>
-            <LegacyWorkflowTable workflows={legacyWorkflows} isLoading={isLoadingWorkflows} onDelete={handleDeleteLegacyWorkflow} />
-          </div>
-        </div>
       )}
 
       {activeTabId === 'workflow-builder' && (

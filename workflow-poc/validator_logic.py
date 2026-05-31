@@ -276,12 +276,13 @@ class LlmRequirementsValidator:
         raw_title: str,
         raw_description: str,
         normalized_data: Optional[dict[str, Any]] = None,
+        keyword_hints: Optional[dict[str, Sequence[str]]] = None,
     ) -> Optional[ValidationResult]:
         if self.llm_client is None:
             return None
 
         schema_payload = ValidationResult.model_json_schema()
-        prompt_text = self._build_prompt(raw_title, raw_description, normalized_data, schema_payload)
+        prompt_text = self._build_prompt(raw_title, raw_description, normalized_data, schema_payload, keyword_hints)
 
         try:
             response_payload = self.llm_client.generate_validation(prompt_text, schema_payload)
@@ -297,18 +298,34 @@ class LlmRequirementsValidator:
         raw_description: str,
         normalized_data: Optional[dict[str, Any]],
         schema_payload: dict[str, Any],
+        keyword_hints: Optional[dict[str, Sequence[str]]] = None,
     ) -> str:
         normalized_text = json.dumps(normalized_data or {}, ensure_ascii=True)
         schema_text = json.dumps(schema_payload, ensure_ascii=True)
-        return (
+        prompt = (
             "You are validating an SDLC intake ticket against the enterprise Definition of Ready.\n"
             "Evaluate four criteria: Business Value, User Persona, Acceptance Criteria, and System Constraints.\n"
             "Return JSON that strictly follows the provided schema.\n\n"
             f"Ticket Title: {raw_title}\n"
             f"Ticket Description: {raw_description}\n"
-            f"Normalized Data: {normalized_text}\n\n"
-            f"ValidationResult Schema: {schema_text}"
+            f"Normalized Data: {normalized_text}\n"
         )
+        if keyword_hints:
+            # Keyword hints guide the LLM toward the team's preferred vocabulary without
+            # hard-coding keyword matching — presence is supporting evidence, absence is not
+            # automatically a failure.
+            hints_lines = "\n".join(
+                f"- {criterion}: {', '.join(str(k) for k in keywords)}"
+                for criterion, keywords in keyword_hints.items()
+                if keywords
+            )
+            prompt += (
+                "\nKeyword hints — phrases your team uses as evidence for each criterion "
+                "(treat as supporting signals, not strict requirements):\n"
+                + hints_lines + "\n"
+            )
+        prompt += f"\nValidationResult Schema: {schema_text}"
+        return prompt
 
 
 class RequirementsValidatorOrchestrator:
@@ -338,7 +355,17 @@ class RequirementsValidatorOrchestrator:
         if self._should_skip_llm(raw_description):
             return rule_result
 
-        llm_result = self.llm_validator.evaluate_ticket(raw_title, raw_description, normalized_data)
+        # Pass configured keywords to the LLM so team vocabulary guides semantic evaluation.
+        # The LLM treats them as supporting signals, not hard requirements — a ticket without
+        # "ROI" still passes if it clearly explains business value in other terms.
+        keyword_hints: dict[str, Sequence[str]] = {
+            "Business Value": list(self.rule_validator.business_value_keywords),
+            "User Persona": list(self.rule_validator.user_persona_keywords),
+            "Acceptance Criteria": list(self.rule_validator.acceptance_criteria_keywords),
+        }
+        llm_result = self.llm_validator.evaluate_ticket(
+            raw_title, raw_description, normalized_data, keyword_hints=keyword_hints
+        )
         if llm_result is None:
             return rule_result
 
