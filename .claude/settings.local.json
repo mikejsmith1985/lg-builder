@@ -1,7 +1,27 @@
 {
   "permissions": {
     "allow": [
-      "Bash(git clone *)"
+      "Bash(git clone *)",
+      "Bash(gh api *)",
+      "PowerShell(gh api *)",
+      "Bash(winget *)",
+      "PowerShell(Get-Command *)",
+      "PowerShell(winget install *)",
+      "PowerShell(gh *)",
+      "PowerShell(gh auth *)",
+      "PowerShell($env:Path = [System.Environment]::GetEnvironmentVariable\\(\"Path\",\"Machine\"\\) + \";\" + [System.Environment]::GetEnvironmentVariable\\(\"Path\",\"User\"\\); foreach \\($u in 'johnfsmith73','mikejsmith1985','cdsmith-swa'\\) { $r = gh api \"repos/danbridgellc/ai-transformation-vision/collaborators/$u/permission\" | ConvertFrom-Json; \"$u => permission=$\\($r.permission\\) role=$\\($r.role_name\\)\" })",
+      "PowerShell($env:Path = [System.Environment]::GetEnvironmentVariable\\(\"Path\",\"Machine\"\\) + \";\" + [System.Environment]::GetEnvironmentVariable\\(\"Path\",\"User\"\\); foreach \\($u in 'johnfsmith73','mikejsmith1985','cdsmith-swa'\\) { '{\"permission\":\"admin\"}' | gh api --method PUT --input - \"repos/danbridgellc/ai-transformation-vision/collaborators/$u\" -i 2>&1 | Select-String -Pattern '^HTTP' ; \"---\" })",
+      "Bash(git fetch *)",
+      "Bash(git pull *)",
+      "Bash(git add *)",
+      "Bash(git commit -m ' *)",
+      "Bash(git push *)",
+      "Bash(git merge *)",
+      "Bash(git remote *)",
+      "Bash(where.exe mmdc *)",
+      "Bash(where.exe npx *)",
+      "WebFetch(domain:marketplace.visualstudio.com)",
+      "Bash(grep -E '\\\\.md$|^d')"
     ]
   }
 }
