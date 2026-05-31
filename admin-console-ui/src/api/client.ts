@@ -480,6 +480,10 @@ function mapConversationPolicyFromApi(raw: Record<string, unknown>): Conversatio
     ),
     simHitlEnabled: Boolean(raw['sim_hitl_enabled'] ?? false),
     simHitlWebhookUrl: String(raw['sim_hitl_webhook_url'] ?? ''),
+    escalationChannelWebhookUrl: String(
+      raw['escalation_channel_webhook_url'] ??
+      'https://discord.com/api/webhooks/1510780635143213097/_Z3G4cY_PDHiFDdUy2O6cY1RZlfWxojgOxfmoOE-nQxxo1lJVz8x9gXJFgZPOT0V1Db3',
+    ),
   };
 }
 
@@ -495,6 +499,7 @@ function mapConversationPolicyToApi(config: ConversationPolicyConfig): Record<st
     plain_language_guidance: config.plainLanguageGuidance,
     sim_hitl_enabled: config.simHitlEnabled,
     sim_hitl_webhook_url: config.simHitlWebhookUrl,
+    escalation_channel_webhook_url: config.escalationChannelWebhookUrl,
   };
 }
 

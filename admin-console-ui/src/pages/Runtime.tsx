@@ -43,6 +43,8 @@ const DEFAULT_RUNTIME_CONFIG: RuntimeExperienceConfig = {
       'Ask one clear question at a time in plain language and wait for the Product Owner response.',
     simHitlEnabled: false,
     simHitlWebhookUrl: '',
+    escalationChannelWebhookUrl:
+      'https://discord.com/api/webhooks/1510780635143213097/_Z3G4cY_PDHiFDdUy2O6cY1RZlfWxojgOxfmoOE-nQxxo1lJVz8x9gXJFgZPOT0V1Db3',
   },
   aiRuntime: {
     integrationMode: 'mcp',
@@ -546,6 +548,23 @@ export default function Runtime() {
                 onChange={(e) => handleConversationFieldChange('plainLanguageGuidance', e.target.value)}
                 disabled={isSaving}
               />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-gray-400 mb-1.5 flex items-center" htmlFor="escalation-channel-webhook">
+                Escalation channel webhook URL
+                <InfoTip tip="Discord incoming webhook for poc-escalation-chat. Escalation alerts post here when response SLA is breached, so the team can monitor and test escalation paths." />
+              </label>
+              <DarkInput
+                id="escalation-channel-webhook"
+                type="url"
+                placeholder="https://discord.com/api/webhooks/..."
+                value={runtimeConfig.conversationPolicy.escalationChannelWebhookUrl}
+                onChange={(e) => handleConversationFieldChange('escalationChannelWebhookUrl', e.target.value)}
+                disabled={isSaving}
+              />
+              <p className="text-xs text-gray-500 mt-1">
+                Posts when SLA breached. Default points to #poc-escalation-chat for team testing.
+              </p>
             </div>
           </div>
         </div>

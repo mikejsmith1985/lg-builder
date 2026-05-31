@@ -399,6 +399,7 @@ def _runtime_to_response(config: RuntimeExperienceConfig) -> RuntimeExperienceRe
             plain_language_guidance=config.conversation_policy.plain_language_guidance,
             sim_hitl_enabled=config.conversation_policy.sim_hitl_enabled,
             sim_hitl_webhook_url=config.conversation_policy.sim_hitl_webhook_url,
+            escalation_channel_webhook_url=config.conversation_policy.escalation_channel_webhook_url,
         ),
         ai_runtime=AIRuntimeResponse(
             integration_mode=config.ai_runtime.integration_mode,

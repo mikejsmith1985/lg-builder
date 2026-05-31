@@ -188,6 +188,8 @@ export interface ConversationPolicyConfig {
   simHitlEnabled: boolean;
   /** Discord incoming webhook URL for poc-escalation-chat — SimHITL posts here per auto-response */
   simHitlWebhookUrl: string;
+  /** Discord incoming webhook URL for poc-escalation-chat — escalation alerts post here when SLA breaches */
+  escalationChannelWebhookUrl: string;
 }
 
 /** Runtime controls that define how AI is invoked by the workflow */
