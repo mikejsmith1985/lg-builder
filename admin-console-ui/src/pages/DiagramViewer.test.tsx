@@ -1,4 +1,5 @@
 // Tests for the DiagramViewer page component.
+import { describe, it, expect } from 'vitest';
 import { render, screen } from '@testing-library/react';
 import DiagramViewer from './DiagramViewer';
 
