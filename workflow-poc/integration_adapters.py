@@ -166,6 +166,15 @@ class JiraIntegrationProtocol(Protocol):
         """
         ...
 
+    def get_issue(self, issue_id: str) -> dict[str, Any]:
+        """Fetch a single Jira issue by key or ID and return its raw response dict.
+
+        Used by runners to retrieve actual ticket content (summary, description,
+        acceptance criteria) before invoking run_workflow so the AI planning agent
+        receives real context instead of an empty dict.
+        """
+        ...
+
     def search_assignees(self, jql: str, max_results: int = 100) -> list[str]:
         """Run a JQL query and return unique assignee identifiers (email → displayName → accountId).
 
@@ -241,6 +250,13 @@ class RestJiraAdapter:
         )
         return issue_creator.create_issue_from_workflow(jira_content, normalized_ticket, project_key)
 
+    def get_issue(self, issue_id: str) -> dict[str, Any]:
+        """Fetch a single Jira issue via the REST API."""
+        from jira_integration import JiraApiClient
+
+        api_client = self.api_client or JiraApiClient()
+        return api_client.get_issue(issue_id)
+
     def search_assignees(self, jql: str, max_results: int = 100) -> list[str]:
         """Run a JQL search via the Jira REST API and return unique assignee identifiers."""
         from jira_integration import JiraApiClient
@@ -315,6 +331,15 @@ class McpJiraAdapter:
             "mapped_fields": mapped_issue_fields,
             "raw_response": mcp_response,
         }
+
+    def get_issue(self, issue_id: str) -> dict[str, Any]:
+        """Fetch a single Jira issue via the Jira MCP server."""
+        mcp_response = self.tool_invoker.call_tool(
+            server_name="jira",
+            tool_name="jira_get_issue",
+            tool_arguments={"issue_id": issue_id},
+        )
+        return unwrap_mcp_result_payload(mcp_response)
 
     def search_assignees(self, jql: str, max_results: int = 100) -> list[str]:
         """Run a JQL search via the Jira MCP server and return unique assignee identifiers.

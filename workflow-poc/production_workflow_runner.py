@@ -2,23 +2,20 @@
 Continuous runner for the AI-Augmented Production Verification & Monitoring Workflow.
 
 Polls the admin console store for:
-  1. Newly created production runs (workflow_status=VERIFYING_PRODUCTION,
-     empty audit_log) that have not yet been started by the orchestrator.
-  2. Interrupted production runs with a pending HITL resume written by the
-     API layer (resume_pending_context IS NOT NULL in the store).
+  1. Newly created production runs (empty audit_log — not yet started by orchestrator)
+  2. Interrupted production runs with a pending HITL resume (resume_pending_context IS NOT NULL)
 
-When a resume is pending the runner calls orchestrator.resume_workflow() and
-clears the pending flags.  When a new run is found the runner calls
-orchestrator.run_workflow(), passing the API-created run_id as `existing_run_id`
-so the store record and orchestrator state share a single primary key.
+Gap fixes applied (vs original Phase 6 implementation):
+  2. HITL notifications: HITLCoordinator wired with store-configured notification adapter.
+  3. Observability: WorkflowObservabilityTracer created from environment for Langfuse.
+  4. SLA enforcement: auto-rejects + escalates overdue HITL pauses each poll cycle.
+  5. Jira credentials hydrated from store: env vars populated from admin-console DB.
+  6. Checkpoint maintenance: purges stale checkpoint files roughly hourly.
+  7. Config reload: re-reads ProductionWorkflowConfig each poll cycle and rebuilds
+     the orchestrator when it changes so admin-console changes take effect without restart.
 
-"New vs already started" discriminator: the API layer creates ProductionState
-with an empty audit_log list.  The orchestrator's production_verification node
-always appends a WAITING_PRODUCTION_VERIFY audit entry before interrupting, so
-a non-empty audit_log means the orchestrator has already started the run.
-
-Pattern mirrors continuous_live_runner.py: `run_single_production_poll` is
-testable in isolation; `run_production_workflow_runner` wraps it in a loop.
+Note: Gap 1 (jira_content) does not apply to the production orchestrator —
+ProductionWorkflowOrchestrator.run_workflow does not accept a jira_content argument.
 """
 
 from __future__ import annotations
@@ -28,14 +25,23 @@ import asyncio
 import logging
 import os
 from datetime import datetime, timezone
-from typing import Optional
+from typing import Any, Optional
 
 from admin_console_models import ProductionWorkflowConfig
+from admin_console_notifications import ConsoleNotifier
 from admin_console_store import AdminConsoleStore
 from build_agent_services import create_build_agent_service
-from monitoring_providers import create_monitoring_provider_from_config
-from production_workflow_orchestrator import ProductionWorkflowOrchestrator
+from checkpoint_maintenance import resolve_retention_days, run_checkpoint_maintenance
+from hitl_coordinator import HITLCoordinator
 from langgraph_orchestrator import FileStateCheckpointer
+from monitoring_providers import create_monitoring_provider_from_config
+from observability import WorkflowObservabilityTracer
+from production_workflow_orchestrator import ProductionWorkflowOrchestrator
+from sla_enforcement import (
+    enforce_pending_checkpoint_sla,
+    escalate_pending_checkpoints,
+    resolve_response_sla_total_minutes,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -57,21 +63,72 @@ def _resolve_checkpoint_directory(configured: Optional[str] = None) -> str:
     return os.getenv(CHECKPOINT_DIR_ENV_NAME, DEFAULT_CHECKPOINT_DIR)
 
 
+def _apply_jira_credentials_from_store(store: AdminConsoleStore) -> None:
+    """Gap 5 — hydrate Jira env vars from the admin-console store when not already set."""
+    try:
+        active_config = store.get_active_config()
+        if active_config is None or active_config.jira is None:
+            return
+        jira_cfg = active_config.jira
+        _set_env_if_missing("JIRA_BASE_URL", jira_cfg.base_url)
+        _set_env_if_missing("JIRA_USERNAME", jira_cfg.username)
+        _set_env_if_missing("JIRA_API_TOKEN", jira_cfg.api_token)
+        _set_env_if_missing("JIRA_PROJECT_KEY", jira_cfg.project_key)
+    except Exception as hydration_error:
+        logger.warning("Could not hydrate Jira credentials from store: %s", hydration_error)
+
+
+def _set_env_if_missing(key: str, value: str) -> None:
+    if value and not os.getenv(key):
+        os.environ[key] = value
+
+
+def _build_hitl_notification_adapter(store: AdminConsoleStore, checkpoint_directory: str) -> Any:
+    """Gap 2 — load active notification channels from the store and return a fan-out adapter."""
+    try:
+        active_config = store.get_active_config()
+        enabled_channels = (
+            [ch for ch in active_config.notification_channels if ch.is_enabled and ch.notify_on_stop]
+            if active_config is not None
+            else []
+        )
+        if enabled_channels:
+            from admin_console_notifications import MultiChannelNotifier, NotifierFactory
+            notifiers = [
+                NotifierFactory.create_notifier(ch.platform, ch.webhook_url)
+                for ch in enabled_channels
+            ]
+            logger.info("Production runner: loaded %d HITL notification channel(s).", len(notifiers))
+            return MultiChannelNotifier(notifiers)
+    except Exception as load_error:
+        logger.warning("Could not load HITL notification channels: %s", load_error)
+    return ConsoleNotifier()
+
+
 # ── Orchestrator factory ──────────────────────────────────────────────────────
 
 
 def build_production_orchestrator_from_store(
     store: AdminConsoleStore,
     checkpoint_dir: str,
+    observability_tracer: Optional[Any] = None,
 ) -> ProductionWorkflowOrchestrator:
-    """Create a ProductionWorkflowOrchestrator backed by store-loaded configuration."""
+    """Create a ProductionWorkflowOrchestrator backed by store-loaded configuration.
+
+    Gap 2: wires HITLCoordinator with the store-configured notification adapter.
+    Gap 3: accepts an observability_tracer for Langfuse tracing.
+    """
     production_config = store.get_production_workflow_config()
     build_config = store.get_build_workflow_config()
-
     state_checkpointer = FileStateCheckpointer(checkpoint_directory=checkpoint_dir)
 
-    monitoring_provider = create_monitoring_provider_from_config(production_config)
+    hitl_coordinator = HITLCoordinator(
+        checkpoint_directory=checkpoint_dir,
+        notification_adapter=_build_hitl_notification_adapter(store, checkpoint_dir),
+        admin_console_store=store,
+    )
 
+    monitoring_provider = create_monitoring_provider_from_config(production_config)
     production_verify_service = create_build_agent_service(
         agent_role="production_verify",
         build_config=build_config,
@@ -88,7 +145,9 @@ def build_production_orchestrator_from_store(
         production_verify_service=production_verify_service,
         monitoring_scan_service=monitoring_scan_service,
         state_checkpointer=state_checkpointer,
+        hitl_coordinator=hitl_coordinator,
         admin_console_store=store,
+        observability_tracer=observability_tracer,
         production_config=production_config,
     )
 
@@ -102,14 +161,8 @@ async def run_single_production_poll(
 ) -> dict[str, int]:
     """Process one poll cycle: start new runs and drive pending resumes.
 
-    Iterates all production runs in the store.  For each run the runner first
-    checks for a pending HITL resume.  If found it resumes the workflow and
-    clears the pending flags.  If no resume is pending and audit_log is empty
-    (the API created the record but the orchestrator has not yet started it)
-    the runner starts the workflow with the API's production_run_id as the
-    existing_run_id so both layers share a single store record.
-
-    Returns a summary dict with keys 'started', 'resumed', 'errors'.
+    New run discriminator: empty audit_log (API-created records; orchestrator always
+    appends an audit entry on its first node so non-empty means already started).
     """
     started = 0
     resumed = 0
@@ -134,24 +187,17 @@ async def run_single_production_poll(
                 if result.is_interrupted:
                     logger.info(
                         "[%s] production run=%s resumed → re-interrupted checkpoint=%s",
-                        _now_str(),
-                        run_id,
-                        result.checkpoint_id,
+                        _now_str(), run_id, result.checkpoint_id,
                     )
                 else:
                     logger.info(
                         "[%s] production run=%s resumed → completed status=%s",
-                        _now_str(),
-                        run_id,
-                        result.production_state.workflow_status,
+                        _now_str(), run_id, result.production_state.workflow_status,
                     )
                 resumed += 1
             except Exception as resume_error:
                 logger.error(
-                    "[%s] production run=%s resume failed: %s",
-                    _now_str(),
-                    run_id,
-                    resume_error,
+                    "[%s] production run=%s resume failed: %s", _now_str(), run_id, resume_error
                 )
                 errors += 1
             continue
@@ -170,28 +216,39 @@ async def run_single_production_poll(
                 if result.is_interrupted:
                     logger.info(
                         "[%s] production run=%s started → HITL pause checkpoint=%s",
-                        _now_str(),
-                        run_id,
-                        result.checkpoint_id,
+                        _now_str(), run_id, result.checkpoint_id,
                     )
                 else:
                     logger.info(
                         "[%s] production run=%s started → completed status=%s",
-                        _now_str(),
-                        run_id,
-                        result.production_state.workflow_status,
+                        _now_str(), run_id, result.production_state.workflow_status,
                     )
                 started += 1
             except Exception as start_error:
                 logger.error(
-                    "[%s] production run=%s start failed: %s",
-                    _now_str(),
-                    run_id,
-                    start_error,
+                    "[%s] production run=%s start failed: %s", _now_str(), run_id, start_error
                 )
                 errors += 1
 
     return {"started": started, "resumed": resumed, "errors": errors}
+
+
+# ── SLA helpers ───────────────────────────────────────────────────────────────
+
+
+def _load_sla_settings(store: AdminConsoleStore) -> tuple[int, int, bool]:
+    """Return (response_sla_minutes, total_sla_minutes, auto_reject_enabled)."""
+    try:
+        active_config = store.get_active_config()
+        if active_config is not None and active_config.runtime is not None:
+            policy = active_config.runtime.conversation_policy
+            total = resolve_response_sla_total_minutes(
+                policy.response_sla_minutes, policy.escalation_sla_minutes
+            )
+            return policy.response_sla_minutes, total, bool(policy.is_auto_reject_enabled)
+    except Exception as sla_load_error:
+        logger.warning("Could not load SLA settings: %s", sla_load_error)
+    return 0, 0, False
 
 
 # ── Main loop ─────────────────────────────────────────────────────────────────
@@ -206,16 +263,114 @@ async def run_production_workflow_runner(
     resolved_checkpoint_dir = _resolve_checkpoint_directory(checkpoint_dir)
     os.makedirs(resolved_checkpoint_dir, exist_ok=True)
     active_store = store or AdminConsoleStore()
-    orchestrator = build_production_orchestrator_from_store(active_store, resolved_checkpoint_dir)
+
+    # Gap 5: hydrate credentials from store before first use.
+    _apply_jira_credentials_from_store(active_store)
+
+    # Gap 3: create observability tracer once.
+    observability_tracer = WorkflowObservabilityTracer.from_environment()
+
+    # Gap 7: track config for change detection.
+    current_production_config = active_store.get_production_workflow_config()
+    orchestrator = build_production_orchestrator_from_store(
+        active_store, resolved_checkpoint_dir, observability_tracer
+    )
+
+    # Gap 4 / 6: SLA and maintenance cadence.
+    sla_response_minutes, sla_total_minutes, sla_auto_reject_enabled = _load_sla_settings(active_store)
+    maintenance_retention_days = resolve_retention_days()
+    maintenance_every_n = max(1, int(3600 / max(1, poll_interval_seconds)))
+    poll_index = 0
+
+    try:
+        from admin_console_notifications import build_escalation_notifier_from_environment
+        escalation_notifier = build_escalation_notifier_from_environment() or ConsoleNotifier()
+    except Exception:
+        escalation_notifier = ConsoleNotifier()
 
     print(
         f"Production workflow runner started "
         f"(poll_interval={poll_interval_seconds}s, "
-        f"checkpoint_dir={resolved_checkpoint_dir}). "
+        f"checkpoint_dir={resolved_checkpoint_dir}, "
+        f"sla_total_minutes={sla_total_minutes}). "
         "Press Ctrl+C to stop."
     )
+
     try:
         while True:
+            now = datetime.now(timezone.utc)
+
+            # Gap 5: re-hydrate credentials each cycle.
+            _apply_jira_credentials_from_store(active_store)
+
+            # Gap 7: detect config change and rebuild orchestrator.
+            new_production_config = active_store.get_production_workflow_config()
+            if new_production_config != current_production_config:
+                logger.info("ProductionWorkflowConfig changed — rebuilding orchestrator.")
+                current_production_config = new_production_config
+                orchestrator = build_production_orchestrator_from_store(
+                    active_store, resolved_checkpoint_dir, observability_tracer
+                )
+
+            # Gap 4: tier-1 SLA escalation.
+            if sla_response_minutes > 0:
+                try:
+                    escalated_ids = escalate_pending_checkpoints(
+                        checkpoint_directory=resolved_checkpoint_dir,
+                        now=now,
+                        response_sla_minutes=sla_response_minutes,
+                    )
+                    for ckpt_id in escalated_ids:
+                        try:
+                            escalation_notifier.notify_checkpoint_escalated(
+                                checkpoint_id=ckpt_id,
+                                ticket_id=ckpt_id,
+                                task_name="Production HITL Verification",
+                                elapsed_minutes=sla_response_minutes,
+                                escalation_sla_minutes=max(0, sla_total_minutes - sla_response_minutes),
+                            )
+                        except Exception:
+                            pass
+                except Exception as sla_error:
+                    logger.warning("Tier-1 SLA escalation failed: %s", sla_error)
+
+            # Gap 4: tier-2 SLA auto-reject.
+            if sla_auto_reject_enabled and sla_total_minutes > 0:
+                try:
+                    def _on_sla_rejected(checkpoint_id: str, _payload: dict) -> None:
+                        try:
+                            escalation_notifier.notify_checkpoint_auto_rejected(
+                                checkpoint_id=checkpoint_id,
+                                ticket_id=checkpoint_id,
+                                total_minutes=sla_total_minutes,
+                            )
+                        except Exception:
+                            pass
+
+                    enforce_pending_checkpoint_sla(
+                        checkpoint_directory=resolved_checkpoint_dir,
+                        now=now,
+                        total_sla_minutes=sla_total_minutes,
+                        is_auto_reject_enabled=sla_auto_reject_enabled,
+                        on_rejected=_on_sla_rejected,
+                    )
+                except Exception as sla_error:
+                    logger.warning("SLA enforcement failed: %s", sla_error)
+
+            # Gap 6: checkpoint file maintenance (roughly hourly).
+            if poll_index % maintenance_every_n == 0:
+                try:
+                    run_checkpoint_maintenance(
+                        checkpoint_directory=resolved_checkpoint_dir,
+                        store=active_store,
+                        now=now,
+                        retention_days=maintenance_retention_days,
+                    )
+                except Exception as maint_error:
+                    logger.warning("Checkpoint maintenance failed: %s", maint_error)
+
+            poll_index += 1
+
             try:
                 summary = await run_single_production_poll(active_store, orchestrator)
                 if any(summary.values()):
@@ -227,6 +382,7 @@ async def run_production_workflow_runner(
                     )
             except Exception as poll_error:
                 logger.error("Production poll iteration failed: %s", poll_error)
+
             await asyncio.sleep(poll_interval_seconds)
     except KeyboardInterrupt:
         print("Production workflow runner stopped gracefully.")
@@ -238,17 +394,9 @@ async def run_production_workflow_runner(
 def _parse_arguments() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Run the continuous production workflow runner.")
     parser.add_argument(
-        "--poll-interval-seconds",
-        type=float,
-        default=DEFAULT_POLL_INTERVAL_SECONDS,
-        help="Seconds between store poll cycles.",
+        "--poll-interval-seconds", type=float, default=DEFAULT_POLL_INTERVAL_SECONDS,
     )
-    parser.add_argument(
-        "--checkpoint-dir",
-        type=str,
-        default=None,
-        help="Directory for workflow state checkpoint files.",
-    )
+    parser.add_argument("--checkpoint-dir", type=str, default=None)
     return parser.parse_args()
 
 

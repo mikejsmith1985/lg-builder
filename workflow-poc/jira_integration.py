@@ -131,6 +131,23 @@ class JiraApiClient:
 
         return parsed_response
 
+    def get_issue(self, issue_id: str) -> dict[str, Any]:
+        """Fetch a single Jira issue by key or numeric ID and return the full parsed response."""
+        jira_endpoint_url = f"{self.base_url}/rest/api/2/issue/{issue_id}"
+        http_request = request.Request(
+            jira_endpoint_url,
+            headers=self._build_headers(),
+            method="GET",
+        )
+        try:
+            with request.urlopen(http_request, timeout=20) as response:
+                response_payload = response.read().decode("utf-8")
+        except error.HTTPError as http_error:
+            raise JiraApiError(f"Jira get issue failed with status {http_error.code}.") from http_error
+        except error.URLError as url_error:
+            raise JiraApiError(f"Jira get issue connection failed: {url_error.reason}") from url_error
+        return json.loads(response_payload)
+
     def search_issues(self, jql: str, max_results: int = 100) -> list[dict[str, Any]]:
         """Execute a JQL search and return the raw issue list from the Jira response.
 
