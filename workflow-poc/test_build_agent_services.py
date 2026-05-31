@@ -172,6 +172,139 @@ class TestBuildAssignmentAgentService:
         assert result["assigned_developer"] == ""
 
 
+    async def test_build_assignment_jql_mode_uses_adapter_roster(self, base_build_config):
+        """
+        GIVEN assignment_mode='jql' and a jira_adapter whose search_assignees returns
+        ['alice@example.com', 'bob@example.com']
+        WHEN process_request is called twice
+        THEN the service round-robins through the JQL-derived roster and returns each
+        developer in turn, proving the dynamic roster drives assignment.
+        """
+        from unittest.mock import MagicMock
+        from admin_console_models import BuildWorkflowConfig
+
+        jql_config = BuildWorkflowConfig(
+            assignment_mode="jql",
+            jql_roster_query="project = PROJ AND sprint in openSprints() AND assignee is not EMPTY",
+            jql_roster_cache_minutes=30,
+        )
+        mock_adapter = MagicMock()
+        mock_adapter.search_assignees = MagicMock(
+            return_value=["alice@example.com", "bob@example.com"]
+        )
+
+        service = BuildAssignmentAgentService(
+            base_build_config,
+            build_workflow_config=jql_config,
+            jira_adapter=mock_adapter,
+        )
+
+        first_result = await service.process_request({"jira_issue_id": "PROJ-10"})
+        second_result = await service.process_request({"jira_issue_id": "PROJ-11"})
+
+        assert first_result["success"] is True
+        assert first_result["assigned_developer"] == "alice@example.com", (
+            f"Expected first assignment 'alice@example.com' but got {first_result['assigned_developer']!r}"
+        )
+        assert second_result["assigned_developer"] == "bob@example.com", (
+            f"Expected second assignment 'bob@example.com' but got {second_result['assigned_developer']!r}"
+        )
+        assert first_result["assignment_mode"] == "jql"
+
+    async def test_build_assignment_jql_mode_caches_roster_within_ttl(self, base_build_config):
+        """
+        GIVEN assignment_mode='jql' with a mock adapter
+        WHEN process_request is called multiple times within the cache TTL
+        THEN search_assignees is called only ONCE (the roster is cached, not re-fetched
+        on every assignment).
+        """
+        from unittest.mock import MagicMock
+        from admin_console_models import BuildWorkflowConfig
+
+        jql_config = BuildWorkflowConfig(
+            assignment_mode="jql",
+            jql_roster_query="project = PROJ AND sprint in openSprints()",
+            jql_roster_cache_minutes=30,
+        )
+        mock_adapter = MagicMock()
+        mock_adapter.search_assignees = MagicMock(return_value=["carol@example.com"])
+
+        service = BuildAssignmentAgentService(
+            base_build_config,
+            build_workflow_config=jql_config,
+            jira_adapter=mock_adapter,
+        )
+
+        for i in range(5):
+            await service.process_request({"jira_issue_id": f"PROJ-{i}"})
+
+        actual_call_count = mock_adapter.search_assignees.call_count
+        assert actual_call_count == 1, (
+            f"Expected search_assignees called once (cache hit) but was called {actual_call_count} times"
+        )
+
+    async def test_build_assignment_jql_mode_falls_back_on_jira_error(self, base_build_config):
+        """
+        GIVEN assignment_mode='jql' and a jira_adapter that raises on search_assignees
+        WHEN process_request is called
+        THEN the service returns success with an empty assigned_developer (no crash),
+        using the empty fallback roster rather than propagating the Jira error.
+        """
+        from unittest.mock import MagicMock
+        from admin_console_models import BuildWorkflowConfig
+
+        jql_config = BuildWorkflowConfig(
+            assignment_mode="jql",
+            jql_roster_query="project = PROJ AND sprint in openSprints()",
+        )
+        mock_adapter = MagicMock()
+        mock_adapter.search_assignees = MagicMock(side_effect=RuntimeError("Jira unreachable"))
+
+        service = BuildAssignmentAgentService(
+            base_build_config,
+            build_workflow_config=jql_config,
+            jira_adapter=mock_adapter,
+        )
+
+        result = await service.process_request({"jira_issue_id": "PROJ-99"})
+
+        assert result["success"] is True, "Expected success=True even when Jira is unreachable"
+        assert result["assigned_developer"] == "", (
+            f"Expected empty string fallback but got {result['assigned_developer']!r}"
+        )
+
+    async def test_build_assignment_jql_empty_query_returns_empty_developer(self, base_build_config):
+        """
+        GIVEN assignment_mode='jql' but jql_roster_query is an empty string
+        WHEN process_request is called
+        THEN the service returns success with an empty assigned_developer and does NOT
+        call search_assignees (no pointless Jira call for a blank query).
+        """
+        from unittest.mock import MagicMock
+        from admin_console_models import BuildWorkflowConfig
+
+        jql_config = BuildWorkflowConfig(
+            assignment_mode="jql",
+            jql_roster_query="",  # misconfigured
+        )
+        mock_adapter = MagicMock()
+        mock_adapter.search_assignees = MagicMock(return_value=["dave@example.com"])
+
+        service = BuildAssignmentAgentService(
+            base_build_config,
+            build_workflow_config=jql_config,
+            jira_adapter=mock_adapter,
+        )
+
+        result = await service.process_request({"jira_issue_id": "PROJ-50"})
+
+        assert result["success"] is True
+        assert result["assigned_developer"] == "", (
+            f"Expected empty developer for blank JQL query but got {result['assigned_developer']!r}"
+        )
+        mock_adapter.search_assignees.assert_not_called()
+
+
 # ── AIPlanningAgentService ────────────────────────────────────────────────────
 
 

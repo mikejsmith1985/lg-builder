@@ -294,6 +294,10 @@ export interface BuildWorkflowConfig {
   aiPlanningModelOverride: string;
   planNotificationChannel: string;
   prReviewNotificationChannel: string;
+  /** JQL query used to build a dynamic roster when assignmentMode is 'jql' */
+  jqlRosterQuery: string;
+  /** Minutes the JQL-derived roster is cached before Jira is re-queried */
+  jqlRosterCacheMinutes: number;
 }
 
 // ── Production Pipeline types ─────────────────────────────────────────────────

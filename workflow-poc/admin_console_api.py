@@ -2384,6 +2384,8 @@ def _build_workflow_config_to_response(config: BuildWorkflowConfig) -> BuildWork
         ai_planning_model_override=config.ai_planning_model_override,
         plan_notification_channel=config.plan_notification_channel,
         pr_review_notification_channel=config.pr_review_notification_channel,
+        jql_roster_query=config.jql_roster_query,
+        jql_roster_cache_minutes=config.jql_roster_cache_minutes,
     )
 
 
@@ -2501,6 +2503,8 @@ async def update_build_workflow_config(
         ai_planning_model_override=request.ai_planning_model_override,
         plan_notification_channel=request.plan_notification_channel,
         pr_review_notification_channel=request.pr_review_notification_channel,
+        jql_roster_query=request.jql_roster_query,
+        jql_roster_cache_minutes=request.jql_roster_cache_minutes,
     )
     store.save_build_workflow_config(new_config)
     return _build_workflow_config_to_response(new_config)

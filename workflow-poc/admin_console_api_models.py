@@ -872,7 +872,7 @@ class BuildWorkflowConfigRequest(BaseModel):
 
     assignment_mode: str = Field(
         "round_robin",
-        description="Developer assignment strategy: 'round_robin', 'fixed', or 'manual'.",
+        description="Developer assignment strategy: 'round_robin', 'fixed', 'manual', or 'jql'.",
     )
     default_developer: str = Field(
         "", description="Developer used when assignment_mode is 'fixed'."
@@ -896,6 +896,20 @@ class BuildWorkflowConfigRequest(BaseModel):
     pr_review_notification_channel: str = Field(
         "", description="Notification channel name to alert when a PR is ready for review."
     )
+    jql_roster_query: str = Field(
+        "",
+        description=(
+            "JQL query used to build a dynamic developer roster when assignment_mode is 'jql'. "
+            "Example: 'project = PROJ AND sprint in openSprints() AND assignee is not EMPTY'. "
+            "Unique assignee email addresses are extracted and used for round-robin assignment."
+        ),
+    )
+    jql_roster_cache_minutes: int = Field(
+        30,
+        ge=1,
+        le=1440,
+        description="How long (minutes) the JQL-derived roster is cached before Jira is queried again.",
+    )
 
 
 class BuildWorkflowConfigResponse(BaseModel):
@@ -909,6 +923,8 @@ class BuildWorkflowConfigResponse(BaseModel):
     ai_planning_model_override: str
     plan_notification_channel: str
     pr_review_notification_channel: str
+    jql_roster_query: str
+    jql_roster_cache_minutes: int
 
 
 # ── Production workflow request / response models ──────────────────────────────

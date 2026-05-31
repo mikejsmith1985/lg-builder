@@ -131,6 +131,29 @@ class JiraApiClient:
 
         return parsed_response
 
+    def search_issues(self, jql: str, max_results: int = 100) -> list[dict[str, Any]]:
+        """Execute a JQL search and return the raw issue list from the Jira response.
+
+        Uses the Jira REST API v2 /search endpoint.  Only the assignee field is
+        requested so the response is small regardless of result count.
+        """
+        from urllib.parse import urlencode
+        query_string = urlencode({"jql": jql, "maxResults": max_results, "fields": "assignee"})
+        jira_endpoint_url = f"{self.base_url}/rest/api/2/search?{query_string}"
+        http_request = request.Request(
+            jira_endpoint_url,
+            headers=self._build_headers(),
+            method="GET",
+        )
+        try:
+            with request.urlopen(http_request, timeout=20) as response:
+                response_payload = response.read().decode("utf-8")
+        except error.HTTPError as http_error:
+            raise JiraApiError(f"Jira JQL search failed with status {http_error.code}.") from http_error
+        except error.URLError as url_error:
+            raise JiraApiError(f"Jira JQL search connection failed: {url_error.reason}") from url_error
+        return json.loads(response_payload).get("issues", [])
+
     def _build_headers(self) -> dict[str, str]:
         credentials_bytes = f"{self.username}:{self.api_token}".encode("utf-8")
         encoded_credentials = base64.b64encode(credentials_bytes).decode("ascii")

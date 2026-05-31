@@ -873,7 +873,7 @@ class BuildWorkflowConfig:
     operators can change it from the admin console without restarting the runner.
     """
 
-    assignment_mode: str = "round_robin"  # "round_robin" | "fixed" | "manual"
+    assignment_mode: str = "round_robin"  # "round_robin" | "fixed" | "manual" | "jql"
     default_developer: str = ""
     developer_roster: tuple = field(default_factory=tuple)
     github_repo_url: str = ""
@@ -881,6 +881,9 @@ class BuildWorkflowConfig:
     ai_planning_model_override: str = ""
     plan_notification_channel: str = ""
     pr_review_notification_channel: str = ""
+    # JQL-based dynamic roster fields (used when assignment_mode == "jql")
+    jql_roster_query: str = ""
+    jql_roster_cache_minutes: int = 30
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize the build workflow config to a JSON-friendly dictionary."""
@@ -901,6 +904,8 @@ class BuildWorkflowConfig:
             ai_planning_model_override=str(payload.get("ai_planning_model_override", "")),
             plan_notification_channel=str(payload.get("plan_notification_channel", "")),
             pr_review_notification_channel=str(payload.get("pr_review_notification_channel", "")),
+            jql_roster_query=str(payload.get("jql_roster_query", "")),
+            jql_roster_cache_minutes=int(payload.get("jql_roster_cache_minutes", 30)),
         )
 
 

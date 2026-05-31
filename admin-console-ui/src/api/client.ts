@@ -1000,6 +1000,8 @@ function mapBuildWorkflowConfigFromApi(raw: Record<string, unknown>): BuildWorkf
     aiPlanningModelOverride: String(raw['ai_planning_model_override'] ?? ''),
     planNotificationChannel: String(raw['plan_notification_channel'] ?? ''),
     prReviewNotificationChannel: String(raw['pr_review_notification_channel'] ?? ''),
+    jqlRosterQuery: String(raw['jql_roster_query'] ?? ''),
+    jqlRosterCacheMinutes: Number(raw['jql_roster_cache_minutes'] ?? 30),
   };
 }
 
@@ -1020,6 +1022,8 @@ export async function saveBuildWorkflowConfig(config: BuildWorkflowConfig): Prom
     ai_planning_model_override: config.aiPlanningModelOverride,
     plan_notification_channel: config.planNotificationChannel,
     pr_review_notification_channel: config.prReviewNotificationChannel,
+    jql_roster_query: config.jqlRosterQuery,
+    jql_roster_cache_minutes: config.jqlRosterCacheMinutes,
   });
   return mapBuildWorkflowConfigFromApi(response.data);
 }
