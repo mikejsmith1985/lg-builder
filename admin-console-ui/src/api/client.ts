@@ -602,12 +602,27 @@ function mapStopEventPayloadFromApi(raw: Record<string, unknown>): StopEventPayl
   };
 }
 
+/**
+ * Normalizes backend WorkflowResponseAction enum values to past-tense UI display values.
+ * The Python enum stores 'reject'/'approve'/'modify' but the UI uses 'rejected'/'approved'/'modified'.
+ */
+function normalizeApprovalStatus(rawStatus: string): string {
+  switch (rawStatus) {
+    case 'reject': return 'rejected';
+    case 'approve': return 'approved';
+    case 'modify': return 'modified';
+    default: return rawStatus;
+  }
+}
+
 /** Maps a stop event from the API's snake_case shape to our TypeScript interface */
 function mapStopEventFromApi(raw: Record<string, unknown>): StopEvent {
   const rawPayload = (raw['payload'] as Record<string, unknown>) ?? {};
   const mappedPayload = mapStopEventPayloadFromApi(rawPayload);
   const resolvedActionFromApi = raw['resolved_action'] != null ? String(raw['resolved_action']) : null;
-  const approvalStatus = String(resolvedActionFromApi ?? rawPayload['approval_status'] ?? '');
+  const approvalStatus = normalizeApprovalStatus(
+    String(resolvedActionFromApi ?? rawPayload['approval_status'] ?? ''),
+  );
   const isResolved = Boolean(raw['requires_response'] === false || raw['status'] === 'resolved');
   const status: StopEvent['status'] = !isResolved
     ? 'pending'

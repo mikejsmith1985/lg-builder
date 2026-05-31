@@ -13,6 +13,7 @@ const NAV_LINKS = [
   { to: '/routes', label: 'Routes', icon: '⬢' },
   { to: '/approvals', label: 'Review Queue', icon: '✦' },
   { to: '/runtime', label: 'Runtime', icon: '◉' },
+  { to: '/observability', label: 'Observability', icon: '◎' },
 ] as const;
 
 // ── Sub-components ────────────────────────────────────────────────────────

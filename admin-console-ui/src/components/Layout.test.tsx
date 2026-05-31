@@ -24,8 +24,9 @@ describe('Layout component', () => {
     expect(screen.getByRole('link', { name: /rules/i })).toBeInTheDocument();
     expect(screen.getByRole('link', { name: /watchers/i })).toBeInTheDocument();
     expect(screen.getByRole('link', { name: /routes/i })).toBeInTheDocument();
-    expect(screen.getByRole('link', { name: /approvals/i })).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: /review queue/i })).toBeInTheDocument();
     expect(screen.getByRole('link', { name: /runtime/i })).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: /observability/i })).toBeInTheDocument();
   });
 
   it('renders child content in the main area', () => {
