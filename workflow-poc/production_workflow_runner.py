@@ -28,6 +28,8 @@ from datetime import datetime, timezone
 from typing import Any, Optional
 
 from admin_console_models import ProductionWorkflowConfig
+from schemas import BuildState, WorkflowStatus
+from uuid import uuid4
 from admin_console_notifications import ConsoleNotifier
 from admin_console_store import AdminConsoleStore
 from build_agent_services import create_build_agent_service
@@ -105,6 +107,50 @@ def _build_hitl_notification_adapter(store: AdminConsoleStore, checkpoint_direct
     return ConsoleNotifier()
 
 
+# ── Defect → Intake feedback trigger ─────────────────────────────────────────
+
+
+def _build_intake_trigger(store: AdminConsoleStore):
+    """Handoff 3: Production defect → Intake.
+
+    Returns an async callable that the ProductionWorkflowOrchestrator calls once
+    per detected defect when defect_intake_auto_spawn=True.  Each call creates a
+    new BuildState record (with assigned_developer=None) so build_workflow_runner
+    picks it up and assigns a developer to investigate the defect.
+    """
+    async def _trigger(defect_signal: dict) -> str | None:
+        try:
+            defect_description = str(defect_signal.get("description", "Production defect"))
+            defect_type = str(defect_signal.get("type", "error")).upper()
+            now_iso = datetime.now(timezone.utc).isoformat()
+            short_id = uuid4().hex[:8]
+            run_id = f"build_run_defect_{now_iso[:10].replace('-', '')}_{short_id}"
+            # Synthetic Jira-style ID so the build workflow has something to reference.
+            jira_issue_id = f"DEFECT-{defect_type[:6]}-{short_id.upper()}"
+            build_state = BuildState(
+                build_run_id=run_id,
+                intake_ticket_id=f"AUTO-DEFECT-{short_id.upper()}",
+                jira_issue_id=jira_issue_id,
+                jira_issue_url=None,
+                workflow_status=WorkflowStatus.ASSIGNED,
+                assigned_developer=None,
+                created_timestamp=now_iso,
+                updated_timestamp=now_iso,
+            )
+            store.upsert_build_run(build_state)
+            logger.info(
+                "Production→Intake: auto-spawned build run %s for defect: %.80s",
+                run_id,
+                defect_description,
+            )
+            return run_id
+        except Exception as spawn_error:
+            logger.warning("Production→Intake defect spawn failed: %s", spawn_error)
+            return None
+
+    return _trigger
+
+
 # ── Orchestrator factory ──────────────────────────────────────────────────────
 
 
@@ -149,6 +195,10 @@ def build_production_orchestrator_from_store(
         admin_console_store=store,
         observability_tracer=observability_tracer,
         production_config=production_config,
+        # Handoff 3: Production defect → Intake.  When defect_intake_auto_spawn=True
+        # and defects are detected, the orchestrator calls this once per defect to
+        # create a new build run for investigation.
+        intake_workflow_trigger=_build_intake_trigger(store),
     )
 
 

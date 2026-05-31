@@ -29,6 +29,8 @@ from datetime import datetime, timezone
 from typing import Any, Optional
 
 from admin_console_models import BuildWorkflowConfig
+from schemas import BuildState, ProductionState, WorkflowStatus
+from uuid import uuid4
 from admin_console_notifications import ConsoleNotifier
 from admin_console_store import AdminConsoleStore
 from build_agent_services import create_build_agent_service
@@ -187,6 +189,46 @@ def _build_jira_adapter() -> Optional[Any]:
         return None
 
 
+# ── Phase handoff helpers ─────────────────────────────────────────────────────
+
+
+def _maybe_trigger_production_run(store: AdminConsoleStore, build_state: BuildState) -> None:
+    """Handoff 2: Build → Production.
+
+    When a build run reaches DEPLOYING status, auto-create a ProductionState record
+    in the store so production_workflow_runner picks it up on its next poll cycle.
+    Idempotent — if a production run already exists for this build_run_id the
+    function is a no-op.
+    """
+    try:
+        existing = store.list_production_runs()
+        if any(r.build_run_id == build_state.build_run_id for r in existing):
+            return
+        now_iso = datetime.now(timezone.utc).isoformat()
+        run_id = f"production_run_{now_iso[:10].replace('-', '')}_{uuid4().hex[:8]}"
+        production_state = ProductionState(
+            production_run_id=run_id,
+            build_run_id=build_state.build_run_id,
+            jira_issue_id=build_state.jira_issue_id,
+            jira_issue_url=build_state.jira_issue_url,
+            workflow_status=WorkflowStatus.VERIFYING_PRODUCTION,
+            created_timestamp=now_iso,
+            updated_timestamp=now_iso,
+        )
+        store.upsert_production_run(production_state)
+        logger.info(
+            "Build→Production: created production run %s for build_run_id=%s",
+            run_id,
+            build_state.build_run_id,
+        )
+    except Exception as trigger_error:
+        logger.warning(
+            "Build→Production trigger failed for build_run_id=%s: %s",
+            build_state.build_run_id,
+            trigger_error,
+        )
+
+
 # ── Single poll iteration ─────────────────────────────────────────────────────
 
 
@@ -230,6 +272,8 @@ async def run_single_build_poll(
                         "[%s] build run=%s resumed → completed status=%s",
                         _now_str(), run_id, result.build_state.workflow_status,
                     )
+                    if result.build_state.workflow_status in (WorkflowStatus.DEPLOYING, "DEPLOYING"):
+                        _maybe_trigger_production_run(store, result.build_state)
                 resumed += 1
             except Exception as resume_error:
                 logger.error("[%s] build run=%s resume failed: %s", _now_str(), run_id, resume_error)
@@ -262,6 +306,8 @@ async def run_single_build_poll(
                         "[%s] build run=%s started → completed status=%s",
                         _now_str(), run_id, result.build_state.workflow_status,
                     )
+                    if result.build_state.workflow_status in (WorkflowStatus.DEPLOYING, "DEPLOYING"):
+                        _maybe_trigger_production_run(store, result.build_state)
                 started += 1
             except Exception as start_error:
                 logger.error("[%s] build run=%s start failed: %s", _now_str(), run_id, start_error)
