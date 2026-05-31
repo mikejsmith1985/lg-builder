@@ -1,0 +1,25 @@
+# Ensure consistent line endings across platforms.
+# Shell scripts must always be LF — CRLF breaks bash on Linux/macOS containers.
+
+# Default: normalise all text files to LF in the repo
+* text=auto eol=lf
+
+# Shell scripts — always LF, even on Windows checkouts
+*.sh text eol=lf
+
+# Windows batch files — keep CRLF
+*.bat text eol=crlf
+*.cmd text eol=crlf
+*.ps1 text eol=crlf
+
+# Binary files — no line ending conversion
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.ico binary
+*.gif binary
+*.woff binary
+*.woff2 binary
+*.ttf binary
+*.eot binary
+*.sqlite3 binary
