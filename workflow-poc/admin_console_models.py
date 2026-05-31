@@ -717,6 +717,12 @@ class ConversationPolicyConfig:
     # are also posted here (e.g. a #sla-alerts Discord webhook). Falls back to the env var
     # DISCORD_ESCALATION_WEBHOOK_URL when empty so operators can configure it either way.
     escalation_channel_webhook_url: str = ""
+    # SimHITL — when enabled, the runners automatically respond to HITL checkpoints each
+    # poll cycle so the full idea-to-production flow can be validated without a human in
+    # the loop.  sim_hitl_webhook_url receives a notification for every auto-response
+    # (posts to a separate #poc-escalation-chat channel so the team can observe the flow).
+    sim_hitl_enabled: bool = False
+    sim_hitl_webhook_url: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize conversation-policy settings to JSON-friendly data."""
@@ -739,6 +745,8 @@ class ConversationPolicyConfig:
                 )
             ),
             escalation_channel_webhook_url=str(payload.get("escalation_channel_webhook_url", "")),
+            sim_hitl_enabled=bool(payload.get("sim_hitl_enabled", False)),
+            sim_hitl_webhook_url=str(payload.get("sim_hitl_webhook_url", "")),
         )
 
 

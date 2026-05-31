@@ -29,6 +29,7 @@ from typing import Any, Optional
 
 from admin_console_models import ProductionWorkflowConfig
 from schemas import BuildState, WorkflowStatus
+from sim_hitl import run_sim_hitl_pass
 from uuid import uuid4
 from admin_console_notifications import ConsoleNotifier
 from admin_console_store import AdminConsoleStore
@@ -420,6 +421,25 @@ async def run_production_workflow_runner(
                     logger.warning("Checkpoint maintenance failed: %s", maint_error)
 
             poll_index += 1
+
+            # SimHITL — auto-respond to HITL checkpoints when enabled in config.
+            try:
+                active_config = active_store.get_active_config()
+                conv_policy = (
+                    active_config.runtime.conversation_policy
+                    if active_config and active_config.runtime
+                    else None
+                )
+                if conv_policy and conv_policy.sim_hitl_enabled:
+                    sim_summary = run_sim_hitl_pass(active_store, conv_policy.sim_hitl_webhook_url)
+                    if any(sim_summary.values()):
+                        print(
+                            f"[{_now_str()}] SimHITL: "
+                            f"build_auto_responded={sim_summary['build_auto_responded']} "
+                            f"production_auto_responded={sim_summary['production_auto_responded']}"
+                        )
+            except Exception as sim_error:
+                logger.warning("SimHITL pass failed: %s", sim_error)
 
             try:
                 summary = await run_single_production_poll(active_store, orchestrator)

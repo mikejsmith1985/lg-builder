@@ -385,6 +385,20 @@ class ConversationPolicyRequest(BaseModel):
         max_length=500,
         description="Operator-friendly guidance shown to AI agents when composing clarification prompts.",
     )
+    sim_hitl_enabled: bool = Field(
+        False,
+        description=(
+            "When True, runners automatically respond to HITL checkpoints each poll cycle "
+            "so the full idea-to-production flow can be validated without a human in the loop."
+        ),
+    )
+    sim_hitl_webhook_url: str = Field(
+        "",
+        description=(
+            "Discord incoming webhook URL for the escalation channel (e.g. #poc-escalation-chat). "
+            "SimHITL Bot posts a notification here for every checkpoint it auto-approves."
+        ),
+    )
 
 
 class ConversationPolicyResponse(BaseModel):
@@ -397,6 +411,8 @@ class ConversationPolicyResponse(BaseModel):
     is_reopen_allowed: bool
     multi_response_policy: str
     plain_language_guidance: str
+    sim_hitl_enabled: bool
+    sim_hitl_webhook_url: str
 
 
 class AIRuntimeRequest(BaseModel):

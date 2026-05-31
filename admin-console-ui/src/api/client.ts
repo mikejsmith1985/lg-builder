@@ -478,6 +478,8 @@ function mapConversationPolicyFromApi(raw: Record<string, unknown>): Conversatio
       raw['plain_language_guidance'] ??
       'Ask one clear question at a time in plain language and wait for the Product Owner response.',
     ),
+    simHitlEnabled: Boolean(raw['sim_hitl_enabled'] ?? false),
+    simHitlWebhookUrl: String(raw['sim_hitl_webhook_url'] ?? ''),
   };
 }
 
@@ -491,6 +493,8 @@ function mapConversationPolicyToApi(config: ConversationPolicyConfig): Record<st
     is_reopen_allowed: config.isReopenAllowed,
     multi_response_policy: config.multiResponsePolicy,
     plain_language_guidance: config.plainLanguageGuidance,
+    sim_hitl_enabled: config.simHitlEnabled,
+    sim_hitl_webhook_url: config.simHitlWebhookUrl,
   };
 }
 

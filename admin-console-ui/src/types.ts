@@ -184,6 +184,10 @@ export interface ConversationPolicyConfig {
   isReopenAllowed: boolean;
   multiResponsePolicy: 'first_response_wins' | 'latest_response_wins' | 'primary_channel_only';
   plainLanguageGuidance: string;
+  /** When true, runners auto-respond to HITL checkpoints each poll cycle (no human needed) */
+  simHitlEnabled: boolean;
+  /** Discord incoming webhook URL for poc-escalation-chat — SimHITL posts here per auto-response */
+  simHitlWebhookUrl: string;
 }
 
 /** Runtime controls that define how AI is invoked by the workflow */
