@@ -183,17 +183,52 @@ class DiscordWebhookNotifier:
         response.raise_for_status()
 
 
+_BUILD_PRODUCTION_REPLY_INSTRUCTIONS: dict[str, str] = {
+    "build_waiting_dev": (
+        "↩️ **Reply with your PR URL** — paste the full GitHub/GitLab pull request URL.\n"
+        "   Example: `https://github.com/org/repo/pull/123`"
+    ),
+    "build_waiting_pr_review": (
+        "↩️ **Reply with your review decision** — one of:\n"
+        "   `approve` — merge this PR\n"
+        "   `reject_code` — reject: implementation issue, developer should fix\n"
+        "   `reject_requirements` — reject: requirements unclear, route back to intake"
+    ),
+    "production_verification": (
+        "↩️ **Reply with your verification decision** — one of:\n"
+        "   `verified` — deployment looks good in production\n"
+        "   `issue_found` — there is a problem, do not proceed"
+    ),
+}
+
+
 def _build_discord_checkpoint_message(checkpoint: WorkflowCheckpoint) -> str:
     """Build a plain-text Discord message from a workflow checkpoint.
 
     Discord does not support card formats, so we format the most important fields
     as a compact multi-line string that renders well in both desktop and mobile clients.
-    Ticket title and description are included so the reviewer has full context before
-    answering — without it, questions about an unknown ticket are hard to answer.
+
+    For build and production workflow checkpoints the reply instructions are explicit
+    (exact keywords) so DBAI-TestBot and Boss Nass know exactly what to reply.
+    For intake checkpoints the existing free-text guidance is used.
     """
     checkpoint_state = _extract_checkpoint_state(checkpoint)
-    question_lines = _format_checkpoint_questions(checkpoint_state.get("po_questions", []))
     ticket_context_block = _format_ticket_context_block(checkpoint_state)
+
+    # Build/production checkpoints have structured reply requirements.
+    reply_instructions = _BUILD_PRODUCTION_REPLY_INSTRUCTIONS.get(checkpoint.task_name)
+    if reply_instructions:
+        return (
+            "⏸ **HITL Checkpoint — action required**\n"
+            f"{ticket_context_block}"
+            f"Stage: `{checkpoint.task_name}` | Checkpoint: `{checkpoint.checkpoint_id}`\n"
+            f"Agent: {checkpoint.agent_role} | Status: {checkpoint.approval_status}\n"
+            f"Review at: {ADMIN_CONSOLE_BASE_URL}\n"
+            f"{reply_instructions}"
+        )
+
+    # Intake checkpoints use free-text PO guidance.
+    question_lines = _format_checkpoint_questions(checkpoint_state.get("po_questions", []))
     return (
         "👋 Hi team — I need Product Owner input before I can continue this workflow.\n"
         f"{ticket_context_block}"

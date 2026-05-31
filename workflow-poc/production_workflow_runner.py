@@ -29,6 +29,7 @@ from typing import Any, Optional
 
 from admin_console_models import ProductionWorkflowConfig
 from schemas import BuildState, WorkflowStatus
+from build_production_discord_bridge import BuildProductionDiscordBridge, build_discord_bridge_from_environment
 from sim_hitl import run_sim_hitl_pass
 from uuid import uuid4
 from admin_console_notifications import ConsoleNotifier
@@ -339,6 +340,12 @@ async def run_production_workflow_runner(
     except Exception:
         escalation_notifier = ConsoleNotifier()
 
+    # Discord bridge: resolves build/production HITL checkpoints from Discord replies.
+    discord_bridge = build_discord_bridge_from_environment(active_store)
+    if discord_bridge:
+        print("Discord HITL bridge active (primary channel wired; Boss Nass escalation channel: "
+              f"{'configured' if os.getenv('DISCORD_ESCALATION_CHANNEL_ID') else 'not yet set'}).")
+
     print(
         f"Production workflow runner started "
         f"(poll_interval={poll_interval_seconds}s, "
@@ -422,24 +429,38 @@ async def run_production_workflow_runner(
 
             poll_index += 1
 
-            # SimHITL — auto-respond to HITL checkpoints when enabled in config.
-            try:
-                active_config = active_store.get_active_config()
-                conv_policy = (
-                    active_config.runtime.conversation_policy
-                    if active_config and active_config.runtime
-                    else None
-                )
-                if conv_policy and conv_policy.sim_hitl_enabled:
-                    sim_summary = run_sim_hitl_pass(active_store, conv_policy.sim_hitl_webhook_url)
-                    if any(sim_summary.values()):
+            # Discord HITL bridge — resolve checkpoints from DBAI-TestBot / Boss Nass replies.
+            if discord_bridge is not None:
+                try:
+                    bridge_summary = discord_bridge.poll_and_resolve()
+                    if any(bridge_summary.values()):
                         print(
-                            f"[{_now_str()}] SimHITL: "
-                            f"build_auto_responded={sim_summary['build_auto_responded']} "
-                            f"production_auto_responded={sim_summary['production_auto_responded']}"
+                            f"[{_now_str()}] Discord bridge: "
+                            f"build_resolved={bridge_summary['build_resolved']} "
+                            f"production_resolved={bridge_summary['production_resolved']}"
                         )
-            except Exception as sim_error:
-                logger.warning("SimHITL pass failed: %s", sim_error)
+                except Exception as bridge_error:
+                    logger.warning("Discord bridge poll failed: %s", bridge_error)
+
+            # SimHITL — bypass Discord entirely when explicitly enabled (CI / no-Discord mode).
+            else:
+                try:
+                    active_config = active_store.get_active_config()
+                    conv_policy = (
+                        active_config.runtime.conversation_policy
+                        if active_config and active_config.runtime
+                        else None
+                    )
+                    if conv_policy and conv_policy.sim_hitl_enabled:
+                        sim_summary = run_sim_hitl_pass(active_store, conv_policy.sim_hitl_webhook_url)
+                        if any(sim_summary.values()):
+                            print(
+                                f"[{_now_str()}] SimHITL: "
+                                f"build_auto_responded={sim_summary['build_auto_responded']} "
+                                f"production_auto_responded={sim_summary['production_auto_responded']}"
+                            )
+                except Exception as sim_error:
+                    logger.warning("SimHITL pass failed: %s", sim_error)
 
             try:
                 summary = await run_single_production_poll(active_store, orchestrator)
