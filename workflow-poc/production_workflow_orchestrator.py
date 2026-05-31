@@ -182,6 +182,7 @@ class ProductionWorkflowOrchestrator:
         jira_issue_url: Optional[str] = None,
         deployed_version: Optional[str] = None,
         deployed_environment: str = "production",
+        existing_run_id: Optional[str] = None,
     ) -> ProductionWorkflowExecutionResult:
         """Start a new production workflow run for a completed build deployment.
 
@@ -196,11 +197,14 @@ class ProductionWorkflowOrchestrator:
             jira_issue_url: Full URL to the Jira issue.
             deployed_version: Deployed artefact version string (optional, for audit log).
             deployed_environment: Target deployment environment (default: "production").
+            existing_run_id: Optional pre-assigned run ID (e.g. from the API layer).
+                When supplied, the orchestrator re-uses it so the API record and the
+                orchestrator state share a single key in the store.
 
         Returns:
             A `ProductionWorkflowExecutionResult` with the run outcome.
         """
-        run_id = self._create_run_id()
+        run_id = existing_run_id or self._create_run_id()
         now_timestamp = self._create_timestamp()
         production_state = ProductionState(
             production_run_id=run_id,

@@ -198,6 +198,7 @@ class BuildWorkflowOrchestrator:
         jira_issue_url: Optional[str],
         jira_content: dict[str, Any],
         intake_ticket_id: str,
+        existing_run_id: Optional[str] = None,
     ) -> BuildWorkflowExecutionResult:
         """Start a new build workflow run for a Jira issue.
 
@@ -210,11 +211,14 @@ class BuildWorkflowOrchestrator:
             jira_issue_url: Full URL to the Jira issue.
             jira_content: Dict of Jira field values forwarded to the planning agent.
             intake_ticket_id: The originating ServiceNow ticket ID.
+            existing_run_id: Optional pre-assigned run ID (e.g. from the API layer).
+                When supplied, the orchestrator re-uses it instead of generating a new
+                UUID so the API record and the orchestrator state share a single key.
 
         Returns:
             A `BuildWorkflowExecutionResult` with the run outcome.
         """
-        run_id = self._create_run_id()
+        run_id = existing_run_id or self._create_run_id()
         now_timestamp = self._create_timestamp()
         build_state = BuildState(
             build_run_id=run_id,
