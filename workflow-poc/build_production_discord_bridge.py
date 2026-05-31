@@ -350,12 +350,13 @@ def build_discord_bridge_from_environment(store: AdminConsoleStore) -> Optional[
       DISCORD_BOT_TOKEN        — bot token (DBAI-TestBot) for reading poc-chat
       DISCORD_CHANNEL_ID       — numeric channel ID for poc-chat
 
-    Optional env vars (for Boss Nass / escalation path):
-      BOSS_NASS_BOT_TOKEN            — Boss Nass's bot token (explicit name)
-      BOSSNASS                       — Forge Vault auto-inject alias for Boss Nass's token;
-                                       BOSS_NASS_BOT_TOKEN takes precedence if both are set
+    Optional env vars (for escalation HITL via DBAI-BossBot):
+      BOSS_NASS_BOT_TOKEN            — explicit escalation bot token (legacy)
+      DBAI_BOSSBOT                   — Forge Vault auto-inject alias for DBAI-BossBot (preferred)
+      BOSSNASS                       — Forge Vault auto-inject alias (legacy)
+                                       Precedence: BOSS_NASS_BOT_TOKEN > DBAI_BOSSBOT > BOSSNASS > DISCORD_BOT_TOKEN
       DISCORD_ESCALATION_CHANNEL_ID  — numeric channel ID for poc-escalation-chat (1510437633455558717)
-      DISCORD_TEST_ALLOW_BOT_REPLIES — "true" to accept bot replies (needed for DBAI-TestBot/Boss Nass)
+      DISCORD_TEST_ALLOW_BOT_REPLIES — "true" to accept bot replies (needed for DBAI-TestBot/DBAI-BossBot)
     """
     bot_token = os.getenv("DISCORD_BOT_TOKEN", "").strip()
     channel_id = os.getenv("DISCORD_CHANNEL_ID", "").strip()
@@ -367,9 +368,10 @@ def build_discord_bridge_from_environment(store: AdminConsoleStore) -> Optional[
 
     allow_bot_replies = os.getenv("DISCORD_TEST_ALLOW_BOT_REPLIES", "").lower() in ("1", "true", "yes")
 
-    # Resolve Boss Nass token: explicit env var takes precedence, then Forge Vault auto-inject alias.
-    boss_nass_token = (
+    # Resolve escalation bot token: explicit env var > vault entries > primary bot token.
+    escalation_bot_token = (
         os.getenv("BOSS_NASS_BOT_TOKEN", "").strip()
+        or os.getenv("DBAI_BOSSBOT", "").strip()
         or os.getenv("BOSSNASS", "").strip()
         or bot_token
     )
@@ -384,16 +386,23 @@ def build_discord_bridge_from_environment(store: AdminConsoleStore) -> Optional[
         primary_bot_token=bot_token,
         primary_channel_id=channel_id,
         store=store,
-        escalation_bot_token=boss_nass_token,
+        escalation_bot_token=escalation_bot_token,
         escalation_channel_id=escalation_channel_id,
         allow_bot_replies=allow_bot_replies,
     )
-    boss_nass_source = "vault (BOSSNASS)" if os.getenv("BOSSNASS") and not os.getenv("BOSS_NASS_BOT_TOKEN") else "BOSS_NASS_BOT_TOKEN"
+    # Determine which escalation token source is active for logging.
+    escalation_source = (
+        "BOSS_NASS_BOT_TOKEN (explicit)"
+        if os.getenv("BOSS_NASS_BOT_TOKEN")
+        else "DBAI_BOSSBOT (vault auto-inject)" if os.getenv("DBAI_BOSSBOT")
+        else "BOSSNASS (vault legacy)" if os.getenv("BOSSNASS")
+        else "DISCORD_BOT_TOKEN (fallback)"
+    )
     logger.info(
-        "Discord bridge configured: primary_channel=%s escalation_channel=%s boss_nass_token_source=%s allow_bot_replies=%s",
+        "Discord bridge configured: primary_channel=%s escalation_channel=%s escalation_token_source=%s allow_bot_replies=%s",
         channel_id,
         escalation_channel_id,
-        boss_nass_source,
+        escalation_source,
         allow_bot_replies,
     )
     return bridge

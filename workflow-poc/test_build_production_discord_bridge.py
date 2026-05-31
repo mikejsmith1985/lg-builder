@@ -300,17 +300,46 @@ class TestFactory:
             assert bridge._primary_channel == "123456789"
             assert bridge._allow_bot_replies is True
 
-    def test_boss_nass_channel_wired_when_env_set(self):
+    def test_escalation_token_from_boss_nass_bot_token(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             store = _make_store(tmpdir)
             env = {
                 "DISCORD_BOT_TOKEN": "dbai-token",
                 "DISCORD_CHANNEL_ID": "111",
-                "BOSS_NASS_BOT_TOKEN": "boss-nass-token",
+                "BOSS_NASS_BOT_TOKEN": "explicit-token",
                 "DISCORD_ESCALATION_CHANNEL_ID": "222",
                 "DISCORD_TEST_ALLOW_BOT_REPLIES": "true",
             }
             with patch.dict("os.environ", env):
                 bridge = build_discord_bridge_from_environment(store)
-            assert bridge._escalation_token == "boss-nass-token"
+            assert bridge._escalation_token == "explicit-token"
             assert bridge._escalation_channel == "222"
+
+    def test_escalation_token_from_dbai_bossbot_vault(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            store = _make_store(tmpdir)
+            env = {
+                "DISCORD_BOT_TOKEN": "dbai-token",
+                "DISCORD_CHANNEL_ID": "111",
+                "DBAI_BOSSBOT": "vault-injected-token",
+                "DISCORD_ESCALATION_CHANNEL_ID": "222",
+                "DISCORD_TEST_ALLOW_BOT_REPLIES": "true",
+            }
+            with patch.dict("os.environ", env):
+                bridge = build_discord_bridge_from_environment(store)
+            assert bridge._escalation_token == "vault-injected-token"
+
+    def test_escalation_token_precedence(self):
+        """BOSS_NASS_BOT_TOKEN > DBAI_BOSSBOT > BOSSNASS > fallback"""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            store = _make_store(tmpdir)
+            env = {
+                "DISCORD_BOT_TOKEN": "fallback",
+                "DISCORD_CHANNEL_ID": "111",
+                "BOSSNASS": "legacy-vault",
+                "DBAI_BOSSBOT": "new-vault",
+                "BOSS_NASS_BOT_TOKEN": "explicit",
+            }
+            with patch.dict("os.environ", env):
+                bridge = build_discord_bridge_from_environment(store)
+            assert bridge._escalation_token == "explicit"
