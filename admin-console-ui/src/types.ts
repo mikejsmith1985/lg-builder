@@ -226,6 +226,15 @@ export interface RuntimeStatus {
   statusMessage: string;
 }
 
+/** Langfuse LLM observability configuration */
+export interface LangfuseConfig {
+  isEnabled: boolean;
+  publicKey: string;
+  secretKey: string;   // masked in API responses
+  host: string;
+  dashboardUrl: string;
+}
+
 /** Full admin console configuration returned by GET /api/config */
 export interface AdminConsoleConfig {
   configId: string;

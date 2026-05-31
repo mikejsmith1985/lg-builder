@@ -9,6 +9,8 @@ import {
   saveRuntimeConfig,
   testAiConnection,
   getAvailableModels,
+  getLangfuseConfig,
+  saveLangfuseConfig,
 } from '../api/client';
 import type {
   RuntimeExperienceConfig,
@@ -17,6 +19,7 @@ import type {
   LifecycleTimelineEntry,
   NotificationPlatform,
   AiConnectionTestResult,
+  LangfuseConfig,
 } from '../types';
 import { InfoTip } from '../components/Tooltip';
 
@@ -205,6 +208,11 @@ export default function Runtime() {
   const [isLoadingModels, setIsLoadingModels] = useState<boolean>(false);
   const [modelsErrorMessage, setModelsErrorMessage] = useState<string | null>(null);
 
+  const DEFAULT_LANGFUSE: LangfuseConfig = { isEnabled: false, publicKey: '', secretKey: '', host: 'https://cloud.langfuse.com', dashboardUrl: 'https://cloud.langfuse.com' };
+  const [langfuseConfig, setLangfuseConfig] = useState<LangfuseConfig>(DEFAULT_LANGFUSE);
+  const [isSavingLangfuse, setIsSavingLangfuse] = useState(false);
+  const [langfuseSaveStatus, setLangfuseSaveStatus] = useState<'idle' | 'saved' | 'error'>('idle');
+
   const configuredModelName = runtimeConfig.aiRuntime.modelName.trim();
   const modelOptionNames = configuredModelName && !availableModels.includes(configuredModelName)
     ? [configuredModelName, ...availableModels]
@@ -214,10 +222,11 @@ export default function Runtime() {
     setErrorMessage(null);
     setIsLoading(true);
     try {
-      const [adminConfig, loadedRuntimeStatus, stopEvents] = await Promise.all([
+      const [adminConfig, loadedRuntimeStatus, stopEvents, loadedLangfuse] = await Promise.all([
         getAdminConfig(),
         getRuntimeStatus(),
         getStopEvents(),
+        getLangfuseConfig(),
       ]);
       const loadedRuntime = adminConfig.runtime ?? DEFAULT_RUNTIME_CONFIG;
       const isKeyAlreadyStored = loadedRuntime.aiRuntime.credentialReference === '__KEY_STORED__';
@@ -231,6 +240,7 @@ export default function Runtime() {
       });
       setRuntimeStatus(loadedRuntimeStatus);
       setTimelineStopEvents(stopEvents.slice(0, 5));
+      setLangfuseConfig(loadedLangfuse);
     } catch (runtimeLoadError) {
       const message = runtimeLoadError instanceof Error ? runtimeLoadError.message : 'Failed to load runtime settings.';
       setErrorMessage(message);
@@ -326,6 +336,21 @@ export default function Runtime() {
       });
     } finally {
       setIsTestingAiConnection(false);
+    }
+  };
+
+  const handleSaveLangfuse = async () => {
+    setIsSavingLangfuse(true);
+    setLangfuseSaveStatus('idle');
+    try {
+      const saved = await saveLangfuseConfig(langfuseConfig);
+      setLangfuseConfig(saved);
+      setLangfuseSaveStatus('saved');
+      setTimeout(() => setLangfuseSaveStatus('idle'), 3500);
+    } catch {
+      setLangfuseSaveStatus('error');
+    } finally {
+      setIsSavingLangfuse(false);
     }
   };
 
@@ -727,6 +752,117 @@ export default function Runtime() {
           </button>
         </div>
       </form>
+
+      {/* ── Langfuse Observability ── */}
+      <div className="bg-gray-50 dark:bg-gray-800/30 border border-gray-200 dark:border-gray-800 rounded-xl p-5 space-y-5">
+        <div>
+          <h2 className="text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase tracking-wider flex items-center gap-1.5">
+            Langfuse Observability
+            <InfoTip tip="Langfuse records every AI call made by this workflow — prompts sent, responses received, latency, and token cost — in a searchable dashboard. Use it to understand what the AI is doing, spot mistakes, and tune your prompts over time." />
+          </h2>
+          <p className="text-xs text-gray-500 dark:text-gray-500 mt-1">
+            Connect Langfuse to get a live dashboard showing every LLM call, token usage, and cost per ticket.
+          </p>
+        </div>
+
+        {/* Enable toggle */}
+        <label className="flex items-center gap-3 cursor-pointer w-fit">
+          <div
+            className={`relative w-10 h-5 rounded-full transition-colors ${langfuseConfig.isEnabled ? 'bg-cyan-500' : 'bg-gray-300 dark:bg-gray-600'}`}
+            onClick={() => setLangfuseConfig(prev => ({ ...prev, isEnabled: !prev.isEnabled }))}
+          >
+            <div className={`absolute top-0.5 left-0.5 w-4 h-4 bg-white rounded-full shadow transition-transform ${langfuseConfig.isEnabled ? 'translate-x-5' : ''}`} />
+          </div>
+          <span className="text-sm font-medium text-gray-700 dark:text-gray-200">
+            {langfuseConfig.isEnabled ? 'Enabled — traces are being sent' : 'Disabled'}
+          </span>
+        </label>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <div>
+            <label className="block text-xs font-medium text-gray-500 dark:text-gray-400 mb-1.5 flex items-center gap-1">
+              Public Key
+              <InfoTip tip="Starts with 'pk-lf-'. Found in your Langfuse project settings under API Keys. This key is safe to share — it only identifies your project." />
+            </label>
+            <DarkInput
+              id="langfuse-public-key"
+              type="text"
+              value={langfuseConfig.publicKey}
+              onChange={e => setLangfuseConfig(prev => ({ ...prev, publicKey: e.target.value }))}
+              placeholder="pk-lf-..."
+              disabled={isSavingLangfuse}
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-medium text-gray-500 dark:text-gray-400 mb-1.5 flex items-center gap-1">
+              Secret Key
+              <InfoTip tip="Starts with 'sk-lf-'. Keep this private — it lets anyone write traces to your project. Found in Langfuse project settings under API Keys." />
+            </label>
+            <DarkInput
+              id="langfuse-secret-key"
+              type="password"
+              value={langfuseConfig.secretKey}
+              onChange={e => setLangfuseConfig(prev => ({ ...prev, secretKey: e.target.value }))}
+              placeholder={langfuseConfig.secretKey ? '(stored — enter new value to replace)' : 'sk-lf-...'}
+              disabled={isSavingLangfuse}
+            />
+          </div>
+          <div className="md:col-span-2">
+            <label className="block text-xs font-medium text-gray-500 dark:text-gray-400 mb-1.5 flex items-center gap-1">
+              Host URL
+              <InfoTip tip="Leave as-is to use Langfuse Cloud (free tier available). If you're running Langfuse yourself on your own server, enter its URL here instead." />
+            </label>
+            <DarkInput
+              id="langfuse-host"
+              type="text"
+              value={langfuseConfig.host}
+              onChange={e => setLangfuseConfig(prev => ({ ...prev, host: e.target.value }))}
+              placeholder="https://cloud.langfuse.com"
+              disabled={isSavingLangfuse}
+            />
+          </div>
+        </div>
+
+        <div className="flex items-center gap-4 flex-wrap">
+          <button
+            type="button"
+            onClick={() => void handleSaveLangfuse()}
+            disabled={isSavingLangfuse}
+            className="px-4 py-2 rounded-lg text-sm font-semibold bg-cyan-500 hover:bg-cyan-400 text-gray-950 transition-colors disabled:opacity-50"
+          >
+            {isSavingLangfuse ? 'Saving…' : 'Save Langfuse Settings'}
+          </button>
+          {langfuseSaveStatus === 'saved' && (
+            <span className="text-sm text-emerald-400">✓ Saved — set WORKFLOW_OBSERVABILITY_PROVIDER=langfuse in your env to activate</span>
+          )}
+          {langfuseSaveStatus === 'error' && (
+            <span className="text-sm text-rose-400">Save failed — check the console</span>
+          )}
+          {langfuseConfig.publicKey && (
+            <a
+              href={langfuseConfig.dashboardUrl}
+              target="_blank"
+              rel="noreferrer"
+              className="text-sm text-cyan-500 hover:text-cyan-400 underline underline-offset-2 transition-colors"
+            >
+              Open Langfuse dashboard ↗
+            </a>
+          )}
+        </div>
+
+        {/* Getting started hint */}
+        {!langfuseConfig.isEnabled && !langfuseConfig.publicKey && (
+          <div className="rounded-lg border border-indigo-500/20 bg-indigo-500/5 p-3 text-xs text-indigo-600 dark:text-indigo-300/80 space-y-1">
+            <p className="font-medium">New to Langfuse?</p>
+            <ol className="list-decimal ml-4 space-y-0.5">
+              <li>Sign up free at <span className="font-mono">cloud.langfuse.com</span></li>
+              <li>Create a project and copy your API keys from project settings</li>
+              <li>Paste them above and click Save</li>
+              <li>Add <span className="font-mono">WORKFLOW_OBSERVABILITY_PROVIDER=langfuse</span> to your environment and restart</li>
+            </ol>
+          </div>
+        )}
+      </div>
 
       {/* Recent Lifecycle Timeline */}
       <section className="space-y-3">

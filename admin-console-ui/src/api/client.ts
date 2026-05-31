@@ -25,6 +25,7 @@ import type {
   ServiceNowFieldOption,
   LiveScenarioResult,
   AiConnectionTestResult,
+  LangfuseConfig,
 } from '../types';
 
 // ── Constants ──────────────────────────────────────────────────────────────
@@ -740,6 +741,33 @@ export async function saveRuntimeConfig(config: RuntimeExperienceConfig): Promis
     mapRuntimeToApi(config),
   );
   return mapRuntimeFromApi(response.data);
+}
+
+/** Retrieves Langfuse observability config (secret key masked) */
+export async function getLangfuseConfig(): Promise<LangfuseConfig> {
+  const response = await httpClient.get<Record<string, unknown>>('/config/langfuse');
+  return mapLangfuseFromApi(response.data);
+}
+
+/** Saves Langfuse observability credentials */
+export async function saveLangfuseConfig(config: LangfuseConfig): Promise<LangfuseConfig> {
+  const response = await httpClient.put<Record<string, unknown>>('/config/langfuse', {
+    is_enabled: config.isEnabled,
+    public_key: config.publicKey,
+    secret_key: config.secretKey,
+    host: config.host,
+  });
+  return mapLangfuseFromApi(response.data);
+}
+
+function mapLangfuseFromApi(raw: Record<string, unknown>): LangfuseConfig {
+  return {
+    isEnabled: Boolean(raw['is_enabled'] ?? false),
+    publicKey: String(raw['public_key'] ?? ''),
+    secretKey: String(raw['secret_key'] ?? ''),
+    host: String(raw['host'] ?? 'https://cloud.langfuse.com'),
+    dashboardUrl: String(raw['dashboard_url'] ?? 'https://cloud.langfuse.com'),
+  };
 }
 
 /** Retrieves a PO-friendly runtime readiness summary for the Runtime page */
