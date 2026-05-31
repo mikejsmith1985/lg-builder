@@ -130,3 +130,64 @@ def test_workflow_stop_event_and_response_produce_json_ready_payloads():
 
     assert stop_event.to_dict()["checkpoint_id"] == "checkpoint_123"
     assert stop_response.to_dict()["action"] == "approve"
+
+
+# ── FieldMappingConfig dataclasses ────────────────────────────────────────────
+
+from admin_console_models import (  # noqa: E402
+    FieldMappingConfig,
+    JiraFieldMappingEntry,
+    SnowReadFieldEntry,
+    SnowWriteBackFieldEntry,
+)
+
+
+def test_field_mapping_config_default_has_expected_jira_fields():
+    """GIVEN the default field mapping config THEN core Jira fields (summary, description) are present."""
+    config = FieldMappingConfig.default()
+    keys = {e.jira_field_key for e in config.jira_fields}
+    assert "summary" in keys
+    assert "description" in keys
+
+
+def test_field_mapping_config_default_has_snow_read_fields():
+    """GIVEN the default field mapping config THEN SNow short_description is mapped."""
+    config = FieldMappingConfig.default()
+    names = {e.snow_field_name for e in config.snow_read_fields}
+    assert "short_description" in names
+
+
+def test_field_mapping_config_roundtrips_through_dict():
+    """GIVEN a FieldMappingConfig WHEN serialized to dict and back THEN it is identical."""
+    original = FieldMappingConfig(
+        jira_fields=(JiraFieldMappingEntry("summary", "ticket_title", "Summary", True),),
+        snow_read_fields=(SnowReadFieldEntry("description", "ticket_description", "Desc", True),),
+        snow_write_fields=(SnowWriteBackFieldEntry("u_jira_key", "jira_issue_id", "Jira Key", True),),
+    )
+    restored = FieldMappingConfig.from_dict(original.to_dict())
+    assert restored.jira_fields[0].jira_field_key == "summary"
+    assert restored.snow_read_fields[0].snow_field_name == "description"
+    assert restored.snow_write_fields[0].snow_field_name == "u_jira_key"
+
+
+def test_field_mapping_config_from_dict_with_empty_input_returns_empty_config():
+    """GIVEN an empty dict WHEN calling from_dict THEN a config with no entries is returned."""
+    config = FieldMappingConfig.from_dict({})
+    assert config.jira_fields == ()
+    assert config.snow_read_fields == ()
+    assert config.snow_write_fields == ()
+
+
+def test_jira_field_mapping_entry_defaults():
+    """GIVEN a JiraFieldMappingEntry with minimal args THEN defaults are set correctly."""
+    entry = JiraFieldMappingEntry(jira_field_key="summary", source="ticket_title")
+    assert entry.label == ""
+    assert entry.enabled is True
+
+
+def test_snow_write_back_field_entry_stores_all_fields():
+    """GIVEN a SnowWriteBackFieldEntry THEN all constructor values are accessible."""
+    entry = SnowWriteBackFieldEntry("u_jira_key", "jira_issue_id", "Jira Key", True)
+    assert entry.snow_field_name == "u_jira_key"
+    assert entry.value_source == "jira_issue_id"
+    assert entry.label == "Jira Key"

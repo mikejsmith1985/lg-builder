@@ -188,3 +188,88 @@ def test_full_config_round_trip_persists_workflow_blueprint():
 
         assert restored_config is not None
         assert restored_config.workflow_blueprint == workflow_blueprint
+
+
+# ── Field mapping config store methods ────────────────────────────────────────
+
+from admin_console_models import (  # noqa: E402
+    FieldMappingConfig,
+    JiraFieldMappingEntry,
+    SnowReadFieldEntry,
+    SnowWriteBackFieldEntry,
+)
+
+
+def _store_with_active_config(db_path: str) -> "AdminConsoleStore":
+    """Create a store pre-seeded with an active full_config row.
+
+    upsert_field_mapping_config is UPDATE-only on the active full_config row, so
+    a config row must exist before field-mapping tests can exercise persistence.
+    """
+    from admin_console_models import AdminConsoleConfig
+    store = AdminConsoleStore(database_path=db_path)
+    store.upsert_full_config(AdminConsoleConfig(config_id="default", config_name="test-config"))
+    return store
+
+
+def test_get_field_mapping_config_returns_default_when_nothing_stored():
+    """GIVEN a fresh store with no field mapping saved WHEN get_field_mapping_config is called
+    THEN the built-in default (summary, description fields) is returned."""
+    with tempfile.TemporaryDirectory() as tmp:
+        store = AdminConsoleStore(database_path=f"{tmp}/admin.sqlite3")
+        config = store.get_field_mapping_config()
+        expected = FieldMappingConfig.default()
+        assert config.jira_fields == expected.jira_fields
+        assert config.snow_read_fields == expected.snow_read_fields
+
+
+def test_upsert_field_mapping_config_persists_and_is_retrievable():
+    """GIVEN a custom field mapping and an existing full_config row WHEN upserted
+    THEN get_field_mapping_config returns the custom config."""
+    with tempfile.TemporaryDirectory() as tmp:
+        store = _store_with_active_config(f"{tmp}/admin.sqlite3")
+        custom = FieldMappingConfig(
+            jira_fields=(JiraFieldMappingEntry("customfield_99999", "po_responses", "PO Notes", True),),
+            snow_read_fields=(SnowReadFieldEntry("u_business_value", "custom", "Business Value", True),),
+            snow_write_fields=(SnowWriteBackFieldEntry("u_jira_key", "jira_issue_id", "Jira Key", True),),
+        )
+        store.upsert_field_mapping_config(custom)
+        restored = store.get_field_mapping_config()
+
+        assert len(restored.jira_fields) == 1
+        assert restored.jira_fields[0].jira_field_key == "customfield_99999"
+        assert restored.snow_read_fields[0].snow_field_name == "u_business_value"
+        assert restored.snow_write_fields[0].snow_field_name == "u_jira_key"
+
+
+def test_upsert_field_mapping_config_is_idempotent():
+    """GIVEN two successive upserts WHEN retrieving THEN the latest config wins."""
+    with tempfile.TemporaryDirectory() as tmp:
+        store = _store_with_active_config(f"{tmp}/admin.sqlite3")
+        first = FieldMappingConfig(
+            jira_fields=(JiraFieldMappingEntry("summary", "ticket_title", "Summary", True),),
+        )
+        second = FieldMappingConfig(
+            jira_fields=(
+                JiraFieldMappingEntry("summary", "ticket_title", "Summary", True),
+                JiraFieldMappingEntry("description", "ticket_description", "Desc", True),
+            ),
+        )
+        store.upsert_field_mapping_config(first)
+        store.upsert_field_mapping_config(second)
+        restored = store.get_field_mapping_config()
+
+        assert len(restored.jira_fields) == 2
+
+
+def test_field_mapping_config_survives_store_restart():
+    """GIVEN a config saved to SQLite WHEN a new store instance opens the same DB THEN config persists."""
+    with tempfile.TemporaryDirectory() as tmp:
+        db_path = f"{tmp}/admin.sqlite3"
+        _store_with_active_config(db_path).upsert_field_mapping_config(
+            FieldMappingConfig(
+                snow_write_fields=(SnowWriteBackFieldEntry("u_jira_key", "jira_issue_id", "Jira Key", True),),
+            )
+        )
+        restored = AdminConsoleStore(database_path=db_path).get_field_mapping_config()
+        assert restored.snow_write_fields[0].snow_field_name == "u_jira_key"

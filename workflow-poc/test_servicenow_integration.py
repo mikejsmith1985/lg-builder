@@ -194,3 +194,58 @@ def test_outbound_integration_marks_ticket_auto_rejected():
             },
         )
     ]
+
+
+# ── SERVICENOW_JIRA_LINK_FIELD cross-reference ─────────────────────────────────
+
+def test_mark_ready_writes_jira_url_to_custom_snow_field_when_env_var_set(monkeypatch):
+    """GIVEN SERVICENOW_JIRA_LINK_FIELD=u_jira_key WHEN marking ready THEN the custom field
+    receives the Jira URL alongside the standard comments and state fields."""
+    monkeypatch.setenv("SERVICENOW_JIRA_LINK_FIELD", "u_jira_key")
+    outbound_api_client = OutboundApiClientStub()
+    outbound_integration = ServiceNowOutboundIntegration(api_client=outbound_api_client)
+
+    outbound_integration.mark_ticket_ready_for_development(
+        ticket_record_identifier="sys-id-abc",
+        jira_issue_id="SDLC-123",
+        jira_issue_url="https://example.atlassian.net/browse/SDLC-123",
+    )
+
+    assert len(outbound_api_client.field_updates) == 1
+    _sys_id, patch_payload = outbound_api_client.field_updates[0]
+    assert "u_jira_key" in patch_payload
+    assert patch_payload["u_jira_key"] == "https://example.atlassian.net/browse/SDLC-123"
+
+
+def test_mark_ready_uses_issue_id_as_fallback_when_url_is_none(monkeypatch):
+    """GIVEN SERVICENOW_JIRA_LINK_FIELD set and no Jira URL WHEN marking ready THEN
+    the custom field falls back to the issue ID."""
+    monkeypatch.setenv("SERVICENOW_JIRA_LINK_FIELD", "u_jira_key")
+    outbound_api_client = OutboundApiClientStub()
+    outbound_integration = ServiceNowOutboundIntegration(api_client=outbound_api_client)
+
+    outbound_integration.mark_ticket_ready_for_development(
+        ticket_record_identifier="sys-id-abc",
+        jira_issue_id="SDLC-456",
+        jira_issue_url=None,
+    )
+
+    _sys_id, patch_payload = outbound_api_client.field_updates[0]
+    assert patch_payload["u_jira_key"] == "SDLC-456"
+
+
+def test_mark_ready_does_not_add_custom_field_when_env_var_absent(monkeypatch):
+    """GIVEN SERVICENOW_JIRA_LINK_FIELD not set WHEN marking ready THEN the patch payload
+    contains only comments and state — no extra custom field."""
+    monkeypatch.delenv("SERVICENOW_JIRA_LINK_FIELD", raising=False)
+    outbound_api_client = OutboundApiClientStub()
+    outbound_integration = ServiceNowOutboundIntegration(api_client=outbound_api_client)
+
+    outbound_integration.mark_ticket_ready_for_development(
+        ticket_record_identifier="sys-id-abc",
+        jira_issue_id="SDLC-789",
+        jira_issue_url="https://example.atlassian.net/browse/SDLC-789",
+    )
+
+    _sys_id, patch_payload = outbound_api_client.field_updates[0]
+    assert set(patch_payload.keys()) == {"comments", "state"}

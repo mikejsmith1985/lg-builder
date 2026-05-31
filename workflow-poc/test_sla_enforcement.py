@@ -92,3 +92,120 @@ def test_zero_sla_means_wait_forever(tmp_path):
 
     assert rejected_ids == []
     assert _status(overdue) == "pending"
+
+
+def test_on_rejected_callback_fires_for_each_auto_rejected_checkpoint(tmp_path):
+    """GIVEN two overdue checkpoints WHEN auto-rejected THEN on_rejected fires once per checkpoint."""
+    now = datetime(2026, 5, 29, 18, 0, 0, tzinfo=timezone.utc)
+    _write_checkpoint(tmp_path, "cp_a", "pending", now - timedelta(minutes=500))
+    _write_checkpoint(tmp_path, "cp_b", "pending", now - timedelta(minutes=600))
+
+    fired: list[str] = []
+    enforce_pending_checkpoint_sla(
+        str(tmp_path), now, 300, is_auto_reject_enabled=True,
+        on_rejected=lambda cid, _payload: fired.append(cid),
+    )
+
+    assert sorted(fired) == ["cp_a", "cp_b"]
+
+
+def test_on_rejected_callback_not_fired_when_auto_reject_disabled(tmp_path):
+    """GIVEN auto-reject disabled WHEN enforcing THEN on_rejected is never called."""
+    now = datetime(2026, 5, 29, 18, 0, 0, tzinfo=timezone.utc)
+    _write_checkpoint(tmp_path, "overdue", "pending", now - timedelta(minutes=999))
+
+    fired: list[str] = []
+    enforce_pending_checkpoint_sla(
+        str(tmp_path), now, 300, is_auto_reject_enabled=False,
+        on_rejected=lambda cid, _payload: fired.append(cid),
+    )
+
+    assert fired == []
+
+
+def test_on_rejected_callback_failure_does_not_abort_remaining_checkpoints(tmp_path):
+    """GIVEN a callback that raises WHEN enforcing THEN the other checkpoints are still processed."""
+    now = datetime(2026, 5, 29, 18, 0, 0, tzinfo=timezone.utc)
+    p_a = _write_checkpoint(tmp_path, "cp_a", "pending", now - timedelta(minutes=400))
+    p_b = _write_checkpoint(tmp_path, "cp_b", "pending", now - timedelta(minutes=500))
+
+    def _exploding_callback(cid: str, _payload: dict) -> None:
+        raise RuntimeError("simulated webhook failure")
+
+    rejected_ids = enforce_pending_checkpoint_sla(
+        str(tmp_path), now, 300, is_auto_reject_enabled=True,
+        on_rejected=_exploding_callback,
+    )
+
+    assert len(rejected_ids) == 2
+    assert _status(p_a) == "rejected"
+    assert _status(p_b) == "rejected"
+
+
+# ── escalate_pending_checkpoints ───────────────────────────────────────────────
+
+from sla_enforcement import escalate_pending_checkpoints  # noqa: E402 (appended below existing imports)
+
+
+def test_escalate_stamps_escalation_state_on_overdue_pending_checkpoint(tmp_path):
+    """GIVEN a checkpoint past response_sla_minutes WHEN escalated THEN escalation_state is set."""
+    now = datetime(2026, 5, 29, 18, 0, 0, tzinfo=timezone.utc)
+    path = _write_checkpoint(tmp_path, "cp1", "pending", now - timedelta(minutes=90))
+
+    escalated = escalate_pending_checkpoints(str(tmp_path), now, response_sla_minutes=60)
+
+    assert escalated == ["cp1"]
+    with open(path, encoding="utf-8") as f:
+        payload = json.load(f)
+    assert payload["escalation_state"] == "escalated"
+    assert "escalation_notified_at" in payload
+
+
+def test_escalate_skips_checkpoint_within_response_sla(tmp_path):
+    """GIVEN a checkpoint still within the response window WHEN escalated THEN it is not touched."""
+    now = datetime(2026, 5, 29, 18, 0, 0, tzinfo=timezone.utc)
+    path = _write_checkpoint(tmp_path, "recent", "pending", now - timedelta(minutes=30))
+
+    escalated = escalate_pending_checkpoints(str(tmp_path), now, response_sla_minutes=60)
+
+    assert escalated == []
+    with open(path, encoding="utf-8") as f:
+        assert "escalation_state" not in json.load(f)
+
+
+def test_escalate_is_idempotent_when_already_escalated(tmp_path):
+    """GIVEN a checkpoint already stamped escalated WHEN escalate runs again THEN it is skipped."""
+    now = datetime(2026, 5, 29, 18, 0, 0, tzinfo=timezone.utc)
+    path = _write_checkpoint(tmp_path, "already", "pending", now - timedelta(minutes=200))
+    with open(path, encoding="utf-8") as f:
+        payload = json.load(f)
+    payload["escalation_state"] = "escalated"
+    payload["escalation_notified_at"] = (now - timedelta(minutes=30)).isoformat()
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(payload, f)
+
+    escalated = escalate_pending_checkpoints(str(tmp_path), now, response_sla_minutes=60)
+
+    assert escalated == []
+
+
+def test_escalate_skips_already_rejected_checkpoints(tmp_path):
+    """GIVEN a checkpoint already auto-rejected WHEN escalating THEN it is not re-escalated."""
+    now = datetime(2026, 5, 29, 18, 0, 0, tzinfo=timezone.utc)
+    path = _write_checkpoint(tmp_path, "done", "rejected", now - timedelta(minutes=999))
+
+    escalated = escalate_pending_checkpoints(str(tmp_path), now, response_sla_minutes=60)
+
+    assert escalated == []
+    with open(path, encoding="utf-8") as f:
+        assert "escalation_state" not in json.load(f)
+
+
+def test_escalate_zero_sla_escalates_nothing(tmp_path):
+    """GIVEN response_sla_minutes=0 (wait forever) WHEN escalating THEN nothing is escalated."""
+    now = datetime(2026, 5, 29, 18, 0, 0, tzinfo=timezone.utc)
+    _write_checkpoint(tmp_path, "overdue", "pending", now - timedelta(minutes=99999))
+
+    escalated = escalate_pending_checkpoints(str(tmp_path), now, response_sla_minutes=0)
+
+    assert escalated == []

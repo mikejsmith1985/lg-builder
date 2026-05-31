@@ -169,3 +169,90 @@ def test_jira_api_client_rejects_mcp_mode(monkeypatch):
             username="jira-user",
             api_token="jira-token",
         )
+
+
+# ── SNow ↔ Jira bidirectional cross-reference ──────────────────────────────────
+
+def _make_mapper() -> JiraFieldMapper:
+    return JiraFieldMapper()
+
+
+def _base_jira_content() -> dict:
+    return {
+        "title": "Enable Slack approval flow",
+        "description": "Business context.\nUser story.\nAcceptance criteria.",
+        "acceptance_criteria": ["AC1", "AC2"],
+    }
+
+
+def _base_normalized_ticket(source_ticket_number: str | None = None) -> dict:
+    metadata: dict = {}
+    if source_ticket_number:
+        metadata["source_ticket_number"] = source_ticket_number
+    return {
+        "title": "Enable Slack approval flow",
+        "description": "Business context.",
+        "category": "automation",
+        "priority": "medium",
+        "additional_metadata": metadata,
+    }
+
+
+def test_jira_field_mapper_appends_snow_ref_label_when_source_ticket_number_present(monkeypatch):
+    """GIVEN a ticket with a SNow source number WHEN Jira fields are mapped
+    THEN a snow-ref:<number> label is included in the labels list."""
+    monkeypatch.delenv("JIRA_SNOW_TICKET_FIELD_KEY", raising=False)
+    mapper = _make_mapper()
+
+    fields = mapper.map_fields(
+        jira_content=_base_jira_content(),
+        normalized_ticket=_base_normalized_ticket(source_ticket_number="INC0012345"),
+        project_key="SDLC",
+    )
+
+    assert "snow-ref:INC0012345" in fields["labels"]
+
+
+def test_jira_field_mapper_no_snow_ref_label_when_no_source_ticket(monkeypatch):
+    """GIVEN a ticket with no SNow source ticket number WHEN mapping THEN no snow-ref label is added."""
+    monkeypatch.delenv("JIRA_SNOW_TICKET_FIELD_KEY", raising=False)
+    mapper = _make_mapper()
+
+    fields = mapper.map_fields(
+        jira_content=_base_jira_content(),
+        normalized_ticket=_base_normalized_ticket(),
+        project_key="SDLC",
+    )
+
+    snow_labels = [lbl for lbl in fields.get("labels", []) if lbl.startswith("snow-ref:")]
+    assert snow_labels == []
+
+
+def test_jira_field_mapper_writes_custom_field_when_env_var_set(monkeypatch):
+    """GIVEN JIRA_SNOW_TICKET_FIELD_KEY set WHEN mapping THEN the custom field carries the SNow number."""
+    monkeypatch.setenv("JIRA_SNOW_TICKET_FIELD_KEY", "customfield_10200")
+    mapper = _make_mapper()
+
+    fields = mapper.map_fields(
+        jira_content=_base_jira_content(),
+        normalized_ticket=_base_normalized_ticket(source_ticket_number="INC0099999"),
+        project_key="SDLC",
+    )
+
+    assert fields.get("customfield_10200") == "INC0099999"
+    assert "snow-ref:INC0099999" in fields["labels"]
+
+
+def test_jira_field_mapper_no_custom_field_when_env_var_absent(monkeypatch):
+    """GIVEN JIRA_SNOW_TICKET_FIELD_KEY not set WHEN mapping THEN no custom field key is added."""
+    monkeypatch.delenv("JIRA_SNOW_TICKET_FIELD_KEY", raising=False)
+    mapper = _make_mapper()
+
+    fields = mapper.map_fields(
+        jira_content=_base_jira_content(),
+        normalized_ticket=_base_normalized_ticket(source_ticket_number="INC0012345"),
+        project_key="SDLC",
+    )
+
+    custom_keys = [k for k in fields if k.startswith("customfield_") and k != "customfield_10137"]
+    assert custom_keys == []

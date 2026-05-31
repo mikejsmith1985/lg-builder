@@ -603,3 +603,96 @@ def test_multi_channel_notifier_suppresses_duplicate_checkpoint_notifications_wi
     multi_notifier.notify_checkpoint_created(checkpoint)
 
     assert notified_checkpoint_ids == ["cp_duplicate_guard"]
+
+
+# ── Escalation notification methods ────────────────────────────────────────────
+
+from admin_console_notifications import (  # noqa: E402
+    DISCORD_ESCALATION_WEBHOOK_URL_ENV_NAME,
+    build_escalation_notifier_from_environment,
+)
+
+
+def test_discord_notifier_notify_checkpoint_escalated_posts_to_webhook(monkeypatch):
+    """GIVEN a DiscordWebhookNotifier WHEN notify_checkpoint_escalated is called
+    THEN it POSTs an @here-prefixed escalation message to the webhook URL."""
+    posted: list[dict] = []
+
+    def _fake_post(url, json=None, timeout=None):
+        posted.append({"url": url, "body": json})
+
+        class _Resp:
+            status_code = 204
+            def raise_for_status(self): pass
+
+        return _Resp()
+
+    monkeypatch.setattr("admin_console_notifications.requests.post", _fake_post)
+    notifier = DiscordWebhookNotifier(webhook_url="https://discord.com/api/webhooks/fake/url")
+
+    notifier.notify_checkpoint_escalated(
+        checkpoint_id="cp_escalation_test",
+        ticket_id="INC0099001",
+        task_name="HITL Review",
+        elapsed_minutes=75,
+        escalation_sla_minutes=120,
+    )
+
+    assert len(posted) == 1
+    content = posted[0]["body"]["content"]
+    assert "INC0099001" in content
+    assert "75" in content or "escalat" in content.lower()
+
+
+def test_discord_notifier_notify_checkpoint_auto_rejected_posts_to_webhook(monkeypatch):
+    """GIVEN a DiscordWebhookNotifier WHEN notify_checkpoint_auto_rejected is called
+    THEN it POSTs a final auto-rejected message to the webhook URL."""
+    posted: list[dict] = []
+
+    def _fake_post(url, json=None, timeout=None):
+        posted.append({"url": url, "body": json})
+
+        class _Resp:
+            status_code = 204
+            def raise_for_status(self): pass
+
+        return _Resp()
+
+    monkeypatch.setattr("admin_console_notifications.requests.post", _fake_post)
+    notifier = DiscordWebhookNotifier(webhook_url="https://discord.com/api/webhooks/fake/url")
+
+    notifier.notify_checkpoint_auto_rejected(
+        checkpoint_id="cp_timeout_test",
+        ticket_id="INC0099002",
+        total_minutes=300,
+    )
+
+    assert len(posted) == 1
+    content = posted[0]["body"]["content"]
+    assert "INC0099002" in content
+
+
+def test_console_notifier_escalation_methods_do_not_raise():
+    """GIVEN a ConsoleNotifier WHEN escalation methods are called THEN they run without error."""
+    notifier = ConsoleNotifier()
+    notifier.notify_checkpoint_escalated(
+        checkpoint_id="cp_console", ticket_id="INC0000001",
+        task_name="Test", elapsed_minutes=61, escalation_sla_minutes=240,
+    )
+    notifier.notify_checkpoint_auto_rejected(
+        checkpoint_id="cp_console", ticket_id="INC0000001", total_minutes=300,
+    )
+
+
+def test_build_escalation_notifier_from_environment_returns_none_when_env_var_absent(monkeypatch):
+    """GIVEN DISCORD_ESCALATION_WEBHOOK_URL not set WHEN building THEN returns None."""
+    monkeypatch.delenv(DISCORD_ESCALATION_WEBHOOK_URL_ENV_NAME, raising=False)
+    assert build_escalation_notifier_from_environment() is None
+
+
+def test_build_escalation_notifier_from_environment_returns_notifier_when_env_var_set(monkeypatch):
+    """GIVEN DISCORD_ESCALATION_WEBHOOK_URL set WHEN building THEN returns DiscordWebhookNotifier."""
+    monkeypatch.setenv(DISCORD_ESCALATION_WEBHOOK_URL_ENV_NAME, "https://discord.com/api/webhooks/esc/token")
+    notifier = build_escalation_notifier_from_environment()
+    assert isinstance(notifier, DiscordWebhookNotifier)
+    assert notifier.webhook_url == "https://discord.com/api/webhooks/esc/token"
