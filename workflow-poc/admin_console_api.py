@@ -107,8 +107,11 @@ from admin_console_store import AdminConsoleStore, resolve_default_database_path
 CORS_DEV_ORIGIN = "http://localhost:5173"
 
 # Path to the pre-built static diagram viewer — the docs/ folder committed in the repo root.
-# StaticFiles serves this at /diagrams-viewer/ so the React frontend can embed it in an iframe.
-DIAGRAMS_VIEWER_STATIC_DIR = Path(__file__).parent.parent / "docs"
+# In Docker the DIAGRAMS_VIEWER_DIR env var overrides this (set to /app/docs by the Dockerfile)
+# so the path is correct regardless of where the working directory is.
+DIAGRAMS_VIEWER_STATIC_DIR = Path(
+    os.environ.get("DIAGRAMS_VIEWER_DIR") or str(Path(__file__).parent.parent / "docs")
+)
 
 # Sentinel strings for stop-event status filtering — avoids magic string comparisons in endpoints.
 STOP_STATUS_PENDING = "pending"
@@ -2289,8 +2292,15 @@ async def put_field_mapping_config(
 
 # Mounted last so it never shadows /api/* routes.
 # The docs/ folder is the pre-built static viewer committed to the repo root.
-app.mount(
-    "/diagrams-viewer",
-    StaticFiles(directory=str(DIAGRAMS_VIEWER_STATIC_DIR), html=True),
-    name="diagrams-viewer",
-)
+# Guarded so a missing directory logs a warning instead of crashing the API.
+if DIAGRAMS_VIEWER_STATIC_DIR.is_dir():
+    app.mount(
+        "/diagrams-viewer",
+        StaticFiles(directory=str(DIAGRAMS_VIEWER_STATIC_DIR), html=True),
+        name="diagrams-viewer",
+    )
+else:
+    logger.warning(
+        "Diagram viewer static directory not found at %s — /diagrams-viewer will not be served.",
+        DIAGRAMS_VIEWER_STATIC_DIR,
+    )

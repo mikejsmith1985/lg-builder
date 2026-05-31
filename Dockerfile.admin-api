@@ -20,6 +20,9 @@ COPY workflow-poc/admin_console_models.py .
 COPY workflow-poc/admin_console_store.py .
 COPY workflow-poc/admin_console_notifications.py .
 
+# Copy the pre-built SDLC Diagram Viewer static site so it can be served at /diagrams-viewer/
+COPY docs/ ./docs/
+
 # Expose port 8000 for the API
 EXPOSE 8000
 
@@ -35,6 +38,8 @@ RUN useradd -m -u 1001 appuser \
 # Set environment variables for CORS configuration and database
 ENV CORS_ALLOWED_ORIGINS=http://localhost:3000,http://admin-ui:3000
 ENV ADMIN_CONSOLE_DB_PATH=/data/admin.sqlite3
+# Tell the API where to find the copied diagram viewer static files
+ENV DIAGRAMS_VIEWER_DIR=/app/docs
 
 USER appuser
 
