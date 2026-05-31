@@ -351,10 +351,9 @@ def build_discord_bridge_from_environment(store: AdminConsoleStore) -> Optional[
       DISCORD_CHANNEL_ID       — numeric channel ID for poc-chat
 
     Optional env vars (for escalation HITL via DBAI-BossBot):
-      BOSS_NASS_BOT_TOKEN            — explicit escalation bot token (legacy)
+      BOSS_NASS_BOT_TOKEN            — explicit escalation bot token
       DBAI_BOSSBOT                   — Forge Vault auto-inject alias for DBAI-BossBot (preferred)
-      BOSSNASS                       — Forge Vault auto-inject alias (legacy)
-                                       Precedence: BOSS_NASS_BOT_TOKEN > DBAI_BOSSBOT > BOSSNASS > DISCORD_BOT_TOKEN
+                                       Precedence: BOSS_NASS_BOT_TOKEN > DBAI_BOSSBOT > DISCORD_BOT_TOKEN
       DISCORD_ESCALATION_CHANNEL_ID  — numeric channel ID for poc-escalation-chat (1510437633455558717)
       DISCORD_TEST_ALLOW_BOT_REPLIES — "true" to accept bot replies (needed for DBAI-TestBot/DBAI-BossBot)
     """
@@ -372,7 +371,6 @@ def build_discord_bridge_from_environment(store: AdminConsoleStore) -> Optional[
     escalation_bot_token = (
         os.getenv("BOSS_NASS_BOT_TOKEN", "").strip()
         or os.getenv("DBAI_BOSSBOT", "").strip()
-        or os.getenv("BOSSNASS", "").strip()
         or bot_token
     )
 
@@ -395,7 +393,6 @@ def build_discord_bridge_from_environment(store: AdminConsoleStore) -> Optional[
         "BOSS_NASS_BOT_TOKEN (explicit)"
         if os.getenv("BOSS_NASS_BOT_TOKEN")
         else "DBAI_BOSSBOT (vault auto-inject)" if os.getenv("DBAI_BOSSBOT")
-        else "BOSSNASS (vault legacy)" if os.getenv("BOSSNASS")
         else "DISCORD_BOT_TOKEN (fallback)"
     )
     logger.info(

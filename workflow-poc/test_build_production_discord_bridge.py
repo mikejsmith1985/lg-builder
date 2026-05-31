@@ -330,13 +330,12 @@ class TestFactory:
             assert bridge._escalation_token == "vault-injected-token"
 
     def test_escalation_token_precedence(self):
-        """BOSS_NASS_BOT_TOKEN > DBAI_BOSSBOT > BOSSNASS > fallback"""
+        """BOSS_NASS_BOT_TOKEN > DBAI_BOSSBOT > fallback"""
         with tempfile.TemporaryDirectory() as tmpdir:
             store = _make_store(tmpdir)
             env = {
                 "DISCORD_BOT_TOKEN": "fallback",
                 "DISCORD_CHANNEL_ID": "111",
-                "BOSSNASS": "legacy-vault",
                 "DBAI_BOSSBOT": "new-vault",
                 "BOSS_NASS_BOT_TOKEN": "explicit",
             }
