@@ -17,9 +17,15 @@ from typing import Any, Optional, Protocol
 
 OBSERVABILITY_PROVIDER_ENV_NAME = "WORKFLOW_OBSERVABILITY_PROVIDER"
 OBSERVABILITY_PROVIDER_LANGSMITH = "langsmith"
+OBSERVABILITY_PROVIDER_LANGFUSE = "langfuse"
 OBSERVABILITY_PROVIDER_APPLICATION_INSIGHTS = "application_insights"
 OBSERVABILITY_PROVIDER_BOTH = "both"
 OBSERVABILITY_PROVIDER_LOGGING = "logging"
+
+LANGFUSE_PUBLIC_KEY_ENV_NAME = "LANGFUSE_PUBLIC_KEY"
+LANGFUSE_SECRET_KEY_ENV_NAME = "LANGFUSE_SECRET_KEY"
+LANGFUSE_HOST_ENV_NAME = "LANGFUSE_HOST"
+LANGFUSE_DEFAULT_HOST = "https://cloud.langfuse.com"
 
 logger = logging.getLogger(__name__)
 
@@ -107,6 +113,73 @@ class ApplicationInsightsTraceSink:
         self.fallback_trace_sink.emit_trace_event(workflow_trace_event)
 
 
+class LangfuseTraceSink:
+    """Trace sink that sends workflow events to Langfuse as traces.
+
+    Langfuse captures every workflow run as a named trace with metadata so you
+    can filter by ticket, phase, or outcome in the Langfuse dashboard. Each LLM
+    call inside the workflow should additionally use langfuse.generation() for
+    token-level cost and latency visibility.
+
+    Falls back silently to logging when the langfuse package is not installed
+    or when credentials are missing, so the workflow never fails due to telemetry.
+    """
+
+    def __init__(
+        self,
+        public_key: str,
+        secret_key: str,
+        host: str = LANGFUSE_DEFAULT_HOST,
+        fallback_trace_sink: Optional[WorkflowTraceSink] = None,
+    ):
+        self.fallback_trace_sink = fallback_trace_sink or LoggingTraceSink()
+        self._client: Any = None
+        try:
+            from langfuse import Langfuse  # type: ignore[import]
+            self._client = Langfuse(public_key=public_key, secret_key=secret_key, host=host)
+            logger.info("Langfuse tracing enabled (host=%s).", host)
+        except ImportError:
+            logger.warning(
+                "langfuse package not installed — install it with: pip install langfuse. "
+                "Falling back to logging sink."
+            )
+        except Exception as client_error:
+            logger.warning("Langfuse client initialisation failed: %s. Falling back to logging.", client_error)
+
+    def emit_trace_event(self, workflow_trace_event: WorkflowTraceEvent) -> None:
+        if self._client is not None:
+            try:
+                self._client.trace(
+                    id=workflow_trace_event.trace_id,
+                    name=workflow_trace_event.event_name,
+                    metadata={
+                        "workflow_phase": workflow_trace_event.workflow_phase,
+                        "occurred_timestamp": workflow_trace_event.occurred_timestamp,
+                        **workflow_trace_event.event_details,
+                    },
+                )
+                return
+            except Exception as emit_error:
+                logger.debug("Langfuse trace emission failed: %s", emit_error)
+        self.fallback_trace_sink.emit_trace_event(workflow_trace_event)
+
+    @classmethod
+    def from_environment(cls) -> "LangfuseTraceSink":
+        """Build from LANGFUSE_* env vars, falling back to a logging sink if unconfigured."""
+        public_key = (os.getenv(LANGFUSE_PUBLIC_KEY_ENV_NAME) or "").strip()
+        secret_key = (os.getenv(LANGFUSE_SECRET_KEY_ENV_NAME) or "").strip()
+        host = (os.getenv(LANGFUSE_HOST_ENV_NAME) or LANGFUSE_DEFAULT_HOST).strip()
+        return cls(public_key=public_key, secret_key=secret_key, host=host)
+
+    def flush(self) -> None:
+        """Flush any buffered events before process exit."""
+        if self._client is not None:
+            try:
+                self._client.flush()
+            except Exception:
+                pass
+
+
 class WorkflowObservabilityTracer:
     """Coordinates trace emission across configured observability sinks."""
 
@@ -120,6 +193,8 @@ class WorkflowObservabilityTracer:
             OBSERVABILITY_PROVIDER_LOGGING,
         ).strip().lower()
 
+        if configured_provider == OBSERVABILITY_PROVIDER_LANGFUSE:
+            return cls(trace_sinks=[LangfuseTraceSink.from_environment()])
         if configured_provider == OBSERVABILITY_PROVIDER_LANGSMITH:
             return cls(trace_sinks=[LangSmithTraceSink()])
         if configured_provider == OBSERVABILITY_PROVIDER_APPLICATION_INSIGHTS:

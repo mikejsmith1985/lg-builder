@@ -270,6 +270,33 @@ class JiraConfigResponse(BaseModel):
     auto_labels: list[str]
 
 
+# ── Langfuse observability request / response models ─────────────────────────
+
+
+class LangfuseConfigRequest(BaseModel):
+    """Inbound payload for saving Langfuse LLM observability credentials."""
+
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    is_enabled: bool = Field(False, description="Enable Langfuse tracing for all LLM calls.")
+    public_key: str = Field("", description="Langfuse project public key (starts with pk-).")
+    secret_key: str = Field("", description="Langfuse project secret key (starts with sk-).")
+    host: str = Field(
+        "https://cloud.langfuse.com",
+        description="Langfuse server URL. Use the default for cloud or your self-hosted URL.",
+    )
+
+
+class LangfuseConfigResponse(BaseModel):
+    """Langfuse observability config returned by the API — secret key is always masked."""
+
+    is_enabled: bool
+    public_key: str
+    secret_key: str   # masked in responses
+    host: str
+    dashboard_url: str  # convenience link to the Langfuse project dashboard
+
+
 # ── Runner request / response models ──────────────────────────────────────────
 
 

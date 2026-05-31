@@ -11,7 +11,7 @@ const NAV_LINKS = [
   { to: '/rules', label: 'Rules', icon: '⚙' },
   { to: '/watchers', label: 'Watchers', icon: '⬡' },
   { to: '/routes', label: 'Routes', icon: '⬢' },
-  { to: '/approvals', label: 'Approvals', icon: '✦' },
+  { to: '/approvals', label: 'Review Queue', icon: '✦' },
   { to: '/runtime', label: 'Runtime', icon: '◉' },
 ] as const;
 

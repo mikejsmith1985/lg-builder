@@ -49,6 +49,8 @@ from admin_console_api_models import (
     RunnerConfigResponse,
     RuntimeStatusResponse,
     ExecutionLogEntryResponse,
+    LangfuseConfigRequest,
+    LangfuseConfigResponse,
     ServiceNowConfigRequest,
     ServiceNowConfigResponse,
     ServiceNowFieldOptionResponse,
@@ -71,6 +73,7 @@ from admin_console_models import (
     ALLOWED_WORKFLOW_STEP_IDS,
     FieldMappingConfig,
     JiraFieldMappingEntry,
+    LangfuseConfig,
     SnowReadFieldEntry,
     SnowWriteBackFieldEntry,
     JiraConnectionConfig,
@@ -152,6 +155,10 @@ async def _application_lifespan(fastapi_app: FastAPI):
         _seed_jira_config_from_environment(_console_store)
     except Exception as seed_error:
         logger.warning("Could not seed Jira config from environment: %s", seed_error)
+    try:
+        _seed_langfuse_config_from_environment(_console_store)
+    except Exception as seed_error:
+        logger.warning("Could not seed Langfuse config from environment: %s", seed_error)
     yield
     logger.info("Admin console API shutting down")
 
@@ -529,6 +536,35 @@ def _seed_jira_config_from_environment(store: AdminConsoleStore) -> None:
         username,
         project_key or "SDLC (default)",
     )
+
+
+def _seed_langfuse_config_from_environment(store: AdminConsoleStore) -> None:
+    """Seed Langfuse observability credentials from environment secrets on cold start.
+
+    Reads LANGFUSE_PUBLIC_KEY, LANGFUSE_SECRET_KEY, and optionally LANGFUSE_HOST.
+    No-op when already configured or when credentials are absent from the environment.
+    """
+    from observability import LANGFUSE_PUBLIC_KEY_ENV_NAME, LANGFUSE_SECRET_KEY_ENV_NAME, LANGFUSE_HOST_ENV_NAME, LANGFUSE_DEFAULT_HOST
+    active_config = store.get_active_config()
+    if (
+        active_config is not None
+        and active_config.langfuse is not None
+        and active_config.langfuse.secret_key.strip()
+    ):
+        return  # already configured
+
+    public_key = (os.getenv(LANGFUSE_PUBLIC_KEY_ENV_NAME) or "").strip()
+    secret_key = (os.getenv(LANGFUSE_SECRET_KEY_ENV_NAME) or "").strip()
+    if not (public_key and secret_key):
+        return  # nothing to seed
+
+    host = (os.getenv(LANGFUSE_HOST_ENV_NAME) or LANGFUSE_DEFAULT_HOST).strip()
+    base_config = active_config or AdminConsoleConfig(
+        config_id=DEFAULT_FULL_CONFIG_ID, config_name=DEFAULT_FULL_CONFIG_NAME
+    )
+    seeded = LangfuseConfig(is_enabled=True, public_key=public_key, secret_key=secret_key, host=host)
+    store.upsert_full_config(dataclasses.replace(base_config, langfuse=seeded))
+    logger.info("Seeded Langfuse config from environment (host=%s).", host)
 
 
 def _validate_no_duplicates(step_ids: list[str], field_name: str) -> None:
@@ -1700,6 +1736,46 @@ async def update_jira_config(
     updated_config = dataclasses.replace(active_config, jira=new_jira)
     store.upsert_full_config(updated_config)
     return _jira_to_response(new_jira)
+
+
+@app.get("/api/config/langfuse", response_model=LangfuseConfigResponse)
+async def get_langfuse_config(store: StoreDep) -> LangfuseConfigResponse:
+    """Return current Langfuse observability configuration (secret key masked)."""
+    logger.info("GET /api/config/langfuse")
+    active_config = _get_or_create_default_full_config(store)
+    cfg = active_config.langfuse or LangfuseConfig()
+    return _langfuse_to_response(cfg)
+
+
+@app.put("/api/config/langfuse", response_model=LangfuseConfigResponse)
+async def update_langfuse_config(
+    langfuse_request: LangfuseConfigRequest, store: StoreDep
+) -> LangfuseConfigResponse:
+    """Save Langfuse observability credentials to the active configuration."""
+    logger.info("PUT /api/config/langfuse — enabled=%s", langfuse_request.is_enabled)
+    active_config = _get_or_create_default_full_config(store)
+    new_langfuse = LangfuseConfig(
+        is_enabled=langfuse_request.is_enabled,
+        public_key=langfuse_request.public_key,
+        secret_key=langfuse_request.secret_key,
+        host=langfuse_request.host or "https://cloud.langfuse.com",
+    )
+    updated_config = dataclasses.replace(active_config, langfuse=new_langfuse)
+    store.upsert_full_config(updated_config)
+    return _langfuse_to_response(new_langfuse)
+
+
+def _langfuse_to_response(cfg: LangfuseConfig) -> LangfuseConfigResponse:
+    masked_secret = (f"{cfg.secret_key[:4]}{'*' * 8}" if len(cfg.secret_key) > 4 else ("*" * len(cfg.secret_key))) if cfg.secret_key else ""
+    host = cfg.host or "https://cloud.langfuse.com"
+    dashboard_url = host.rstrip("/") + "/project" if cfg.public_key else host
+    return LangfuseConfigResponse(
+        is_enabled=cfg.is_enabled,
+        public_key=cfg.public_key,
+        secret_key=masked_secret,
+        host=host,
+        dashboard_url=dashboard_url,
+    )
 
 
 @app.put("/api/config/runner", response_model=RunnerConfigResponse)

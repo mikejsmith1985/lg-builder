@@ -497,6 +497,33 @@ class ServiceNowConnectionConfig:
 
 
 @dataclass(frozen=True)
+class LangfuseConfig:
+    """Langfuse LLM observability configuration.
+
+    When enabled, every workflow run is sent to Langfuse as a named trace so
+    operators can inspect prompts, responses, token usage, latency, and cost
+    in the Langfuse dashboard without reading container logs.
+    """
+
+    is_enabled: bool = False
+    public_key: str = ""
+    secret_key: str = ""
+    host: str = "https://cloud.langfuse.com"
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, payload: dict[str, Any]) -> LangfuseConfig:
+        return cls(
+            is_enabled=bool(payload.get("is_enabled", False)),
+            public_key=str(payload.get("public_key", "")),
+            secret_key=str(payload.get("secret_key", "")),
+            host=str(payload.get("host", "https://cloud.langfuse.com")),
+        )
+
+
+@dataclass(frozen=True)
 class JiraConnectionConfig:
     """Full connection settings for a Jira project integration."""
 
@@ -907,6 +934,7 @@ class AdminConsoleConfig:
     is_active: bool = True
     servicenow: Optional[ServiceNowConnectionConfig] = None
     jira: Optional[JiraConnectionConfig] = None
+    langfuse: Optional[LangfuseConfig] = None
     runner: RunnerConfig = field(default_factory=RunnerConfig)
     validation: ValidationKeywordConfig = field(default_factory=ValidationKeywordConfig)
     runtime: RuntimeExperienceConfig = field(default_factory=RuntimeExperienceConfig)
@@ -923,8 +951,10 @@ class AdminConsoleConfig:
         """Rehydrate a full admin config from a JSON-compatible payload."""
         servicenow_data = payload.get("servicenow")
         jira_data = payload.get("jira")
+        langfuse_data = payload.get("langfuse")
         servicenow = ServiceNowConnectionConfig.from_dict(servicenow_data) if servicenow_data else None
         jira = JiraConnectionConfig.from_dict(jira_data) if jira_data else None
+        langfuse = LangfuseConfig.from_dict(langfuse_data) if langfuse_data else None
         runner = RunnerConfig.from_dict(payload.get("runner") or {})
         validation = ValidationKeywordConfig.from_dict(payload.get("validation") or {})
         runtime = RuntimeExperienceConfig.from_dict(payload.get("runtime") or {})
@@ -939,6 +969,7 @@ class AdminConsoleConfig:
             is_active=bool(payload.get("is_active", True)),
             servicenow=servicenow,
             jira=jira,
+            langfuse=langfuse,
             runner=runner,
             validation=validation,
             runtime=runtime,

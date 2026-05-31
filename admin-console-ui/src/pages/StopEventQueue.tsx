@@ -234,11 +234,26 @@ function ReviewPanel({ event, onSubmit, onClose, isSubmitting }: ReviewPanelProp
               <div className="space-y-2">
                 {(
                   [
-                    { value: 'approve', label: 'Approve', color: 'text-emerald-400' },
-                    { value: 'reject', label: 'Reject', color: 'text-rose-400' },
-                    { value: 'modify', label: 'Modify (needs changes)', color: 'text-indigo-400' },
+                    {
+                      value: 'approve',
+                      label: 'Approve',
+                      color: 'text-emerald-400',
+                      tip: 'The ticket has all the information it needs. The AI will continue processing it and create a Jira ticket.',
+                    },
+                    {
+                      value: 'reject',
+                      label: 'Reject',
+                      color: 'text-rose-400',
+                      tip: 'The ticket cannot be processed. The workflow closes and the requestor is notified in ServiceNow. The event moves to Decision History below — nothing is deleted.',
+                    },
+                    {
+                      value: 'modify',
+                      label: 'Modify (needs changes)',
+                      color: 'text-indigo-400',
+                      tip: 'The ticket needs changes before it can be approved. Use this to flag it for the requestor without fully rejecting it.',
+                    },
                   ] as const
-                ).map(({ value, label, color }) => (
+                ).map(({ value, label, color, tip }) => (
                   <label key={value} className="flex items-center gap-2 cursor-pointer">
                     <input
                       type="radio"
@@ -250,6 +265,7 @@ function ReviewPanel({ event, onSubmit, onClose, isSubmitting }: ReviewPanelProp
                       disabled={isSubmitting}
                     />
                     <span className={`text-sm ${color}`}>{label}</span>
+                    <InfoTip tip={tip} />
                   </label>
                 ))}
               </div>
@@ -401,7 +417,7 @@ function EventTable({
         </thead>
         <tbody className="divide-y divide-gray-800/50">
           {events.map((event) => (
-            <tr key={event.id} className="hover:bg-gray-100 dark:hover:bg-gray-100 dark:hover:bg-gray-800/30 transition-colors">
+            <tr key={event.id} className="hover:bg-gray-50 dark:hover:bg-gray-800/30 transition-colors">
               <td className="px-6 py-4 whitespace-nowrap" title={event.id}>
                 <button
                   onClick={() => handleCopyId(event.id)}
@@ -542,9 +558,23 @@ export default function StopEventQueue() {
   return (
     <div className="space-y-6">
       <div>
-        <h1 className="text-2xl font-semibold text-gray-50">Stop Event Queue</h1>
-        <p className="text-sm text-gray-400 mt-1">
-          Review tickets the AI has paused on and decide what to do next
+        <h1 className="text-2xl font-semibold text-gray-900 dark:text-gray-50">Review Queue</h1>
+        <p className="text-sm text-gray-500 dark:text-gray-400 mt-1">
+          Tickets the AI paused on because it needed human input. Review the context, then approve, reject, or request changes.
+        </p>
+      </div>
+
+      {/* What is this page? */}
+      <div className="bg-indigo-500/5 border border-indigo-500/20 rounded-xl p-4 text-sm space-y-1">
+        <p className="text-indigo-600 dark:text-indigo-300 font-medium flex items-center gap-1.5">
+          <span>ⓘ</span> How this works
+        </p>
+        <p className="text-gray-600 dark:text-indigo-200/70">
+          When the AI detects a ticket is missing required information, it posts clarifying questions to your messaging channel
+          (Discord / Teams / Slack) and creates a <strong>stop event</strong> here. Once the Product Owner replies,
+          the AI resumes automatically. You can also manually <strong>Approve</strong> (accept the ticket as-is),
+          <strong> Reject</strong> (close the request), or <strong>Modify</strong> (flag it as needs-changes) from this page.
+          Resolved events stay visible below so you have a full audit trail.
         </p>
       </div>
 
@@ -588,23 +618,30 @@ export default function StopEventQueue() {
             </div>
           </section>
 
-          {/* Resolved Events Section */}
-          {hasResolvedEvents && (
-            <section>
-              <h2 className="text-xs font-medium text-gray-400 uppercase tracking-wider mb-3">Resolved Events</h2>
-              <div className="bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded-xl shadow-lg shadow-black/20 overflow-hidden">
-                <EventTable
-                  events={resolvedEvents}
-                  showReviewButton={false}
-                  onReview={handleReviewEvent}
-                  showReopenButton={true}
-                  onReopen={handleReopenEvent}
-                  isReopening={isReopening}
-                  emptyMessage="No resolved events yet"
-                />
-              </div>
-            </section>
-          )}
+          {/* Resolved Events Section — always render so users know where rejected items go */}
+          <section>
+            <div className="flex items-center gap-2 mb-3">
+              <h2 className="text-xs font-medium text-gray-400 uppercase tracking-wider flex items-center gap-1">
+                Decision History
+                <InfoTip tip="Every ticket that has been approved, rejected, or marked as needs-changes appears here. Rejected and modified tickets don't disappear — they're archived so you have a full audit trail. You can reopen a rejected event if the requestor provides more information." />
+              </h2>
+              {hasResolvedEvents && (
+                <span className="text-xs text-gray-500 dark:text-gray-600">{resolvedEvents.length} resolved</span>
+              )}
+            </div>
+            <div className="bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded-xl shadow-lg shadow-black/20 overflow-hidden">
+              <EventTable
+                events={resolvedEvents}
+                showReviewButton={false}
+                onReview={handleReviewEvent}
+                showReopenButton={true}
+                onReopen={handleReopenEvent}
+                isReopening={isReopening}
+                emptyMessage="No decisions made yet"
+                emptySubMessage="Approved, rejected, and modified tickets will appear here."
+              />
+            </div>
+          </section>
         </>
       )}
 
