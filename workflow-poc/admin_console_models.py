@@ -909,7 +909,10 @@ class ProductionWorkflowConfig:
     """Configuration for the Production Verification & Monitoring Workflow.
 
     Controls who verifies deployments, how often the monitoring scan runs,
-    and whether defects should auto-spawn new intake runs.
+    whether defects should auto-spawn new intake runs, and which monitoring
+    backend to use. The API key for Azure App Insights is intentionally excluded
+    here — it must be injected at runtime via the AZURE_APP_INSIGHTS_API_KEY
+    environment variable (Forge Vault pattern) so secrets never touch the database.
     """
 
     default_verifier: str = ""
@@ -918,6 +921,14 @@ class ProductionWorkflowConfig:
     monitoring_poll_interval_seconds: float = 60.0
     analytics_enabled: bool = True
     defect_intake_auto_spawn: bool = True
+    # ── Monitoring provider selection ──────────────────────────────────────────
+    # "simulated" uses SIMULATE_DEFECT env var (default for dev/CI).
+    # "azure_app_insights" queries Azure App Insights REST API.
+    # Add new provider types here as the product grows.
+    monitoring_provider_type: str = "simulated"
+    # Non-secret App Insights config — stored in DB, not in Forge Vault.
+    azure_app_insights_app_id: str = ""
+    azure_app_insights_query_window_minutes: int = 30
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize the production workflow config to a JSON-friendly dictionary."""
@@ -925,7 +936,11 @@ class ProductionWorkflowConfig:
 
     @classmethod
     def from_dict(cls, payload: dict[str, Any]) -> ProductionWorkflowConfig:
-        """Rehydrate a production workflow config from a JSON-compatible payload."""
+        """Rehydrate a production workflow config from a JSON-compatible payload.
+
+        Uses .get() with defaults throughout so configs saved before the monitoring
+        provider fields were added continue to deserialise correctly.
+        """
         return cls(
             default_verifier=str(payload.get("default_verifier", "")),
             verify_notification_channel=str(payload.get("verify_notification_channel", "")),
@@ -933,6 +948,11 @@ class ProductionWorkflowConfig:
             monitoring_poll_interval_seconds=float(payload.get("monitoring_poll_interval_seconds", 60.0)),
             analytics_enabled=bool(payload.get("analytics_enabled", True)),
             defect_intake_auto_spawn=bool(payload.get("defect_intake_auto_spawn", True)),
+            monitoring_provider_type=str(payload.get("monitoring_provider_type", "simulated")),
+            azure_app_insights_app_id=str(payload.get("azure_app_insights_app_id", "")),
+            azure_app_insights_query_window_minutes=int(
+                payload.get("azure_app_insights_query_window_minutes", 30)
+            ),
         )
 
 

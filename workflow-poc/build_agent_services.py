@@ -8,6 +8,11 @@ from typing import Any, Dict, List, Optional
 
 from agent_service import AgentServiceConfig, AgentType, BaseAgentService
 from admin_console_models import BuildWorkflowConfig, ProductionWorkflowConfig
+from monitoring_providers import (
+    MonitoringProvider,
+    SimulatedMonitoringProvider,
+    create_monitoring_provider_from_config,
+)
 from schemas import ImplementationPlan
 
 logger = logging.getLogger(__name__)
@@ -306,59 +311,70 @@ class ProductionVerifyAgentService(BaseAgentService):
 
 
 class MonitoringScanAgentService(BaseAgentService):
-    """Pluggable production health scanner; Phase 1 uses simulation for demo purposes."""
+    """Delegates production defect scanning to an injected MonitoringProvider.
+
+    Callers supply the provider — SimulatedMonitoringProvider for dev/CI,
+    AzureAppInsightsMonitoringProvider for Azure-hosted deployments, or any future
+    backend — without this class knowing or caring which one is active.
+    """
 
     def __init__(
         self,
         config: AgentServiceConfig,
         production_config: Optional[ProductionWorkflowConfig] = None,
+        monitoring_provider: Optional[MonitoringProvider] = None,
     ) -> None:
-        """Initialise with an optional ProductionWorkflowConfig.
+        """Initialise with an optional provider and config.
 
-        The interface is intentionally simple so this service can be replaced with a
-        real observability backend (Datadog, PagerDuty, etc.) without changing callers.
+        If monitoring_provider is None the service builds the correct provider
+        from production_config automatically (using the Forge Vault env var for
+        the API key).  Explicit injection is preferred in tests and wiring code.
         """
         super().__init__(config)
-        self._production_config: ProductionWorkflowConfig = (
+        resolved_production_config = (
             production_config if production_config is not None else ProductionWorkflowConfig()
+        )
+        # Prefer an explicitly injected provider; fall back to the factory so the
+        # config-driven provider selection (simulated vs. Azure App Insights) works
+        # transparently in production without callers having to build the provider.
+        self._monitoring_provider: MonitoringProvider = (
+            monitoring_provider
+            if monitoring_provider is not None
+            else create_monitoring_provider_from_config(resolved_production_config)
         )
 
     async def process_request(self, request_data: Dict[str, Any]) -> Dict[str, Any]:
-        """Run a production health scan and return any detected defect signals.
+        """Delegate a production health scan to the configured MonitoringProvider.
 
-        When the SIMULATE_DEFECT environment variable is set to 'true' a synthetic
-        defect is injected so the full HITL workflow can be demonstrated end-to-end
-        without requiring a real production failure.  In all other cases the scan
-        reports no defects, representing normal steady-state operation.
+        Converts the provider's typed MonitoringScanResult into the standard
+        dict contract so the orchestrator layer stays decoupled from provider types.
         """
         production_run_id: str = request_data.get("production_run_id", "")
+        jira_issue_id: str = request_data.get("jira_issue_id", "")
         environment: str = request_data.get("environment", "production")
 
-        # Check the simulation flag — case-insensitive match on "true".
-        is_simulating_defect = os.environ.get("SIMULATE_DEFECT", "").lower() == "true"
+        scan_result = await self._monitoring_provider.scan(
+            production_run_id=production_run_id,
+            jira_issue_id=jira_issue_id,
+            environment=environment,
+        )
 
-        if is_simulating_defect:
-            logger.info(
-                f"SIMULATE_DEFECT is active — injecting synthetic defect for run '{production_run_id}'"
-            )
-            return {
-                "success": True,
-                "defects_found": True,
-                "defect_signals": [
-                    {
-                        "type": "simulated_defect",
-                        "severity": "medium",
-                        "description": "Simulated defect for testing",
-                        "environment": environment,
-                    }
-                ],
+        serialised_signals = [
+            {
+                "type": signal.signal_type,
+                "severity": signal.severity,
+                "description": signal.description,
+                "environment": signal.environment,
+                "source_provider": signal.source_provider,
+                "raw_data": signal.raw_data,
             }
+            for signal in scan_result.defect_signals
+        ]
 
-        logger.info(f"Monitoring scan complete for run '{production_run_id}' — no defects found")
         return {
             "success": True,
-            "defects_found": False,
-            "defect_signals": [],
+            "defects_found": scan_result.has_defects,
+            "defect_signals": serialised_signals,
         }
 
 
@@ -367,6 +383,7 @@ def create_build_agent_service(
     build_config: BuildWorkflowConfig,
     production_config: Optional[ProductionWorkflowConfig] = None,
     llm_text_client: Optional[Any] = None,
+    monitoring_provider: Optional[MonitoringProvider] = None,
 ) -> BaseAgentService:
     """Factory that instantiates the correct build/production agent service by role name.
 
@@ -418,4 +435,5 @@ def create_build_agent_service(
     return MonitoringScanAgentService(
         service_config,
         production_config=production_config,
+        monitoring_provider=monitoring_provider,
     )

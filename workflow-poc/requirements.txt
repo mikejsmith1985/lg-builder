@@ -17,6 +17,9 @@ mcp>=1.27.1
 # Terminal UI for HITL
 rich>=13.0.0
 
+# Async HTTP (used by AzureAppInsightsMonitoringProvider and future integrations)
+aiohttp>=3.9.0
+
 # Observability
 langfuse>=2.0.0
 
