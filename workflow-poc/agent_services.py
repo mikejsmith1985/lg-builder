@@ -19,7 +19,7 @@ from agent_service import (
     AgentType,
 )
 from admin_console_models import WorkflowRuleSetDefinition
-from gap_logic import RequirementsGapQuestionGenerator
+from gap_logic import LlmGapQuestionGenerator, MAX_CLARIFICATION_QUESTIONS, RequirementsGapQuestionGenerator
 from intake_logic import ServiceNowApiError, TicketContentNormalizer, ServiceNowTicketNotFoundError
 from integration_adapters import (
     IntegrationModeError,
@@ -28,6 +28,7 @@ from integration_adapters import (
 )
 from jira_integration import JiraApiError
 from jira_logic import JiraStoryComposer
+from llm_text_client import build_text_llm_client_from_environment
 from llm_validation_client import build_validation_llm_client_from_environment
 from validator_logic import RequirementsValidatorOrchestrator
 
@@ -222,11 +223,25 @@ class GapAgentService(BaseAgentService):
         config: AgentServiceConfig,
         workflow_rule_set: WorkflowRuleSetDefinition | None = None,
     ):
-        """Initialize gap-question generator for deterministic clarification output."""
+        """Initialize the gap-question generator.
+
+        Uses LLM-based generation when a provider is configured so questions reflect
+        the actual ticket content. Falls back to deterministic templates when no model
+        is available so the service always produces output.
+        """
         super().__init__(config)
-        self.gap_question_generator = RequirementsGapQuestionGenerator(
-            workflow_rule_set=workflow_rule_set,
-        )
+        max_questions = workflow_rule_set.gap_max_questions if workflow_rule_set else MAX_CLARIFICATION_QUESTIONS
+        llm_text_client = build_text_llm_client_from_environment()
+        if llm_text_client is not None:
+            self.gap_question_generator = LlmGapQuestionGenerator(
+                llm_text_client=llm_text_client,
+                max_questions=max_questions,
+                template_fallback=RequirementsGapQuestionGenerator(workflow_rule_set=workflow_rule_set),
+            )
+        else:
+            self.gap_question_generator = RequirementsGapQuestionGenerator(
+                workflow_rule_set=workflow_rule_set,
+            )
 
     async def process_request(self, request_data: Dict[str, Any]) -> Dict[str, Any]:
         """

@@ -18,6 +18,7 @@ from typing import Any
 from admin_console_models import (
     AdminConsoleConfig,
     DEFAULT_STORAGE_FILE_NAME,
+    FieldMappingConfig,
     JiraConnectionConfig,
     NotificationChannelConfig,
     RuntimeExperienceConfig,
@@ -26,6 +27,7 @@ from admin_console_models import (
     ValidationKeywordConfig,
     WorkflowBlueprintConfig,
     WorkflowDefinition,
+    WorkflowExecutionLogEntry,
     WorkflowNotificationRouteDefinition,
     WorkflowResponseAction,
     WorkflowRuleSetDefinition,
@@ -143,6 +145,27 @@ class AdminConsoleStore:
                 )
                 """
             )
+            database_connection.execute(
+                """
+                CREATE TABLE IF NOT EXISTS workflow_execution_log (
+                    log_id TEXT PRIMARY KEY,
+                    ticket_id TEXT NOT NULL,
+                    checkpoint_id TEXT,
+                    level TEXT NOT NULL,
+                    event_type TEXT NOT NULL,
+                    message TEXT NOT NULL,
+                    detail_json TEXT NOT NULL DEFAULT '{}',
+                    actor TEXT,
+                    created_at TEXT NOT NULL
+                )
+                """
+            )
+            database_connection.execute(
+                "CREATE INDEX IF NOT EXISTS idx_exec_log_ticket ON workflow_execution_log(ticket_id)"
+            )
+            database_connection.execute(
+                "CREATE INDEX IF NOT EXISTS idx_exec_log_created ON workflow_execution_log(created_at)"
+            )
             configured_columns = {
                 selected_row[1]
                 for selected_row in database_connection.execute("PRAGMA table_info(full_config)").fetchall()
@@ -151,6 +174,8 @@ class AdminConsoleStore:
                 database_connection.execute("ALTER TABLE full_config ADD COLUMN runtime_json TEXT")
             if "workflow_blueprint_json" not in configured_columns:
                 database_connection.execute("ALTER TABLE full_config ADD COLUMN workflow_blueprint_json TEXT")
+            if "field_mappings_json" not in configured_columns:
+                database_connection.execute("ALTER TABLE full_config ADD COLUMN field_mappings_json TEXT")
             database_connection.commit()
 
     def seed_default_configuration(self) -> WorkflowDefinition:
@@ -552,6 +577,86 @@ class AdminConsoleStore:
             database_connection.commit()
         return cursor.rowcount > 0
 
+    # ── Execution log methods ─────────────────────────────────────────────────
+
+    def record_execution_log_entry(self, entry: WorkflowExecutionLogEntry) -> None:
+        """Append one event to the workflow execution log (never raises)."""
+        with closing(sqlite3.connect(self.database_path)) as database_connection:
+            database_connection.execute(
+                """
+                INSERT OR IGNORE INTO workflow_execution_log
+                    (log_id, ticket_id, checkpoint_id, level, event_type,
+                     message, detail_json, actor, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    entry.log_id,
+                    entry.ticket_id,
+                    entry.checkpoint_id,
+                    entry.level,
+                    entry.event_type,
+                    entry.message,
+                    json.dumps(entry.detail, default=str),
+                    entry.actor,
+                    entry.created_at,
+                ),
+            )
+            database_connection.commit()
+
+    def list_execution_log_entries(
+        self,
+        ticket_id: str | None = None,
+        checkpoint_id: str | None = None,
+        limit: int = 500,
+    ) -> list[WorkflowExecutionLogEntry]:
+        """Return execution log entries, newest-first, with optional filters."""
+        where_clauses: list[str] = []
+        params: list[str | int] = []
+        if ticket_id is not None:
+            where_clauses.append("ticket_id = ?")
+            params.append(ticket_id)
+        if checkpoint_id is not None:
+            where_clauses.append("checkpoint_id = ?")
+            params.append(checkpoint_id)
+        where_sql = f"WHERE {' AND '.join(where_clauses)}" if where_clauses else ""
+        params.append(limit)
+        with closing(sqlite3.connect(self.database_path)) as database_connection:
+            rows = database_connection.execute(
+                f"""
+                SELECT log_id, ticket_id, checkpoint_id, level, event_type,
+                       message, detail_json, actor, created_at
+                FROM workflow_execution_log
+                {where_sql}
+                ORDER BY created_at DESC
+                LIMIT ?
+                """,
+                params,
+            ).fetchall()
+        return [
+            WorkflowExecutionLogEntry(
+                log_id=row[0],
+                ticket_id=row[1],
+                checkpoint_id=row[2],
+                level=row[3],
+                event_type=row[4],
+                message=row[5],
+                detail=json.loads(row[6]) if row[6] else {},
+                actor=row[7],
+                created_at=row[8],
+            )
+            for row in rows
+        ]
+
+    def delete_execution_log_entries_older_than(self, cutoff_timestamp_iso: str) -> int:
+        """Purge log entries older than the cutoff to prevent unbounded growth."""
+        with closing(sqlite3.connect(self.database_path)) as database_connection:
+            cursor = database_connection.execute(
+                "DELETE FROM workflow_execution_log WHERE created_at < ?",
+                (cutoff_timestamp_iso,),
+            )
+            database_connection.commit()
+        return cursor.rowcount
+
     # ── Full configuration bundle methods ─────────────────────────────────────
 
     def upsert_full_config(self, config: AdminConsoleConfig) -> None:
@@ -683,3 +788,58 @@ class AdminConsoleStore:
             workflow_blueprint=workflow_blueprint,
             notification_channels=channels,
         )
+
+    # ── Field mapping configuration methods ───────────────────────────────────
+
+    def get_field_mapping_config(self) -> FieldMappingConfig:
+        """Load the field mapping configuration, falling back to the default when none is stored."""
+        with closing(sqlite3.connect(self.database_path)) as database_connection:
+            # Check column exists (migration guard)
+            columns = {
+                row[1]
+                for row in database_connection.execute("PRAGMA table_info(full_config)").fetchall()
+            }
+            if "field_mappings_json" not in columns:
+                return FieldMappingConfig.default()
+            row = database_connection.execute(
+                """
+                SELECT field_mappings_json
+                FROM full_config
+                WHERE is_active = 1
+                ORDER BY updated_at DESC
+                LIMIT 1
+                """
+            ).fetchone()
+        if row is None or not row[0]:
+            return FieldMappingConfig.default()
+        try:
+            return FieldMappingConfig.from_dict(json.loads(row[0]))
+        except Exception:
+            return FieldMappingConfig.default()
+
+    def upsert_field_mapping_config(self, config: FieldMappingConfig) -> None:
+        """Persist the field mapping configuration into the active full_config row.
+
+        Creates a default full_config row if none exists so the column is never orphaned.
+        """
+        field_mappings_json = json.dumps(config.to_dict(), indent=2, sort_keys=True)
+        now_iso = datetime.now(timezone.utc).isoformat()
+        with closing(sqlite3.connect(self.database_path)) as database_connection:
+            # Ensure the column exists (migration guard).
+            columns = {
+                row[1]
+                for row in database_connection.execute("PRAGMA table_info(full_config)").fetchall()
+            }
+            if "field_mappings_json" not in columns:
+                database_connection.execute("ALTER TABLE full_config ADD COLUMN field_mappings_json TEXT")
+            # Update the active row if one exists, otherwise this is a no-op (caller must
+            # have created a config row first via upsert_full_config).
+            database_connection.execute(
+                """
+                UPDATE full_config
+                SET field_mappings_json = ?, updated_at = ?
+                WHERE is_active = 1
+                """,
+                (field_mappings_json, now_iso),
+            )
+            database_connection.commit()

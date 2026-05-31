@@ -20,7 +20,8 @@ import json
 import logging
 import os
 from datetime import datetime, timedelta, timezone
-from typing import Any, Optional
+from pathlib import Path
+from typing import Any, Callable, Optional
 
 logger = logging.getLogger(__name__)
 
@@ -55,6 +56,77 @@ def _pending_since(checkpoint_path: str, checkpoint_payload: dict[str, Any]) -> 
     return datetime.fromtimestamp(os.path.getmtime(checkpoint_path), tz=timezone.utc)
 
 
+def _parse_pending_since(payload: dict[str, Any]) -> Optional[datetime]:
+    """When this checkpoint began waiting — prefer an explicit timestamp field."""
+    for timestamp_field in ("paused_at", "created_at", "checkpoint_created_at"):
+        parsed = _parse_iso_timestamp(payload.get(timestamp_field))
+        if parsed is not None:
+            return parsed
+    return None
+
+
+def _write_checkpoint_atomically(checkpoint_file: Path, payload: dict[str, Any]) -> None:
+    """Write a checkpoint payload atomically via a sibling .tmp file then rename."""
+    temporary_path = checkpoint_file.with_suffix(".json.tmp")
+    with open(temporary_path, "w", encoding="utf-8") as temporary_file:
+        json.dump(payload, temporary_file, indent=2, sort_keys=True)
+    os.replace(temporary_path, checkpoint_file)
+
+
+def escalate_pending_checkpoints(
+    checkpoint_directory: str,
+    now: datetime,
+    response_sla_minutes: int,
+) -> list[str]:
+    """Fire tier-1 escalation: checkpoints past response_sla_minutes but not yet escalated or rejected.
+
+    Stamps escalation_state and escalation_notified_at on qualifying checkpoints and returns their
+    ids. Idempotent — already-stamped checkpoints are skipped so repeated calls do not re-notify.
+    """
+    escalated_ids: list[str] = []
+    if response_sla_minutes <= 0:
+        return escalated_ids
+
+    cutoff = now - timedelta(minutes=response_sla_minutes)
+
+    try:
+        checkpoint_files = [
+            checkpoint_file
+            for checkpoint_file in Path(checkpoint_directory).iterdir()
+            if checkpoint_file.suffix == ".json" and not checkpoint_file.name.startswith("hitl_")
+        ]
+    except (FileNotFoundError, OSError):
+        return escalated_ids
+
+    for checkpoint_file in checkpoint_files:
+        try:
+            payload = json.loads(checkpoint_file.read_text(encoding="utf-8"))
+            approval_status = str(payload.get("approval_status", "pending")).lower()
+            if approval_status not in _PENDING_APPROVAL_STATUSES:
+                continue
+            if payload.get("escalation_state") in ("escalated", "timed_out"):
+                continue  # already escalated or rejected — skip
+            if payload.get("escalation_notified_at"):
+                continue  # already notified — idempotency guard
+            pending_since = _parse_pending_since(payload)
+            if pending_since is None or pending_since > cutoff:
+                continue
+            # Stamp the escalation state and write atomically.
+            payload["escalation_state"] = "escalated"
+            payload["escalation_notified_at"] = now.isoformat()
+            _write_checkpoint_atomically(checkpoint_file, payload)
+            escalated_ids.append(checkpoint_file.stem)
+            logger.info(
+                "Response SLA tier-1 elapsed (%d min) — escalating checkpoint %s.",
+                response_sla_minutes,
+                checkpoint_file.stem,
+            )
+        except Exception:
+            continue
+
+    return escalated_ids
+
+
 def build_sla_timeout_payload(now: datetime, total_sla_minutes: int) -> dict[str, Any]:
     """The terminal auto-reject fields written when the response SLA elapses with no decision."""
     timestamp = now.isoformat()
@@ -78,6 +150,7 @@ def enforce_pending_checkpoint_sla(
     now: datetime,
     total_sla_minutes: int,
     is_auto_reject_enabled: bool,
+    on_rejected: Optional[Callable[[str, dict[str, Any]], None]] = None,
 ) -> list[str]:
     """Auto-reject pending checkpoints whose unanswered age exceeds the SLA window.
 
@@ -85,6 +158,10 @@ def enforce_pending_checkpoint_sla(
     disabled or the SLA is 0 (treated as "wait forever"). Already-resolved checkpoints are
     never touched; original fields (e.g. po_questions) are preserved and only the approval
     fields are set, so the runner finalizes the ticket as rejected on its next cycle.
+
+    When ``on_rejected`` is provided it is called with (checkpoint_id, payload) after each
+    successful write so callers can dispatch escalation notifications without this module
+    needing to know about the notification layer.
     """
     if not is_auto_reject_enabled or total_sla_minutes <= 0:
         return []
@@ -121,5 +198,14 @@ def enforce_pending_checkpoint_sla(
             total_sla_minutes,
             checkpoint_id,
         )
+        if on_rejected is not None:
+            try:
+                on_rejected(checkpoint_id, checkpoint_payload)
+            except Exception as callback_error:
+                logger.warning(
+                    "on_rejected callback failed for checkpoint %s: %s",
+                    checkpoint_id,
+                    callback_error,
+                )
 
     return auto_rejected_checkpoint_ids

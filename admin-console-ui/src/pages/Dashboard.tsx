@@ -4,14 +4,15 @@ import React, { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { getAdminConfig, getStopEvents, getWorkflows } from '../api/client';
 import type { NotificationChannel, StopEvent, Workflow } from '../types';
+import { InfoTip } from '../components/Tooltip';
 
 // ── Constants ──
 
 const STATUS_BADGE_CLASS_MAP: Record<StopEvent['status'], string> = {
-  pending: 'bg-orange-100 text-orange-800',
-  approved: 'bg-green-100 text-green-800',
-  modified: 'bg-yellow-100 text-yellow-800',
-  rejected: 'bg-red-100 text-red-800',
+  pending: 'bg-amber-400/10 text-amber-400 border border-amber-400/30',
+  approved: 'bg-emerald-400/10 text-emerald-400 border border-emerald-400/30',
+  modified: 'bg-indigo-400/10 text-indigo-400 border border-indigo-400/30',
+  rejected: 'bg-rose-400/10 text-rose-400 border border-rose-400/30',
 };
 
 const STATUS_LABEL_MAP: Record<StopEvent['status'], string> = {
@@ -25,9 +26,6 @@ const DASHBOARD_REFRESH_INTERVAL_MS = 5_000;
 
 // ── Helper Functions ──
 
-/**
- * Formats an ISO date string into a human-readable format
- */
 function formatDate(dateString: string): string {
   const date = new Date(dateString);
   return date.toLocaleDateString('en-US', {
@@ -39,30 +37,18 @@ function formatDate(dateString: string): string {
   });
 }
 
-/**
- * Counts the number of stop events with 'pending' status
- */
 function countPendingApprovals(stopEvents: StopEvent[]): number {
   return stopEvents.filter((event) => event.status === 'pending').length;
 }
 
-/**
- * Counts the number of enabled notification channels
- */
 function countActiveChannels(channels: NotificationChannel[]): number {
   return channels.filter((channel) => channel.isEnabled).length;
 }
 
-/**
- * Counts the total number of validation rules across all workflows
- */
 function countConfiguredRules(workflows: Workflow[]): number {
   return workflows.reduce((total, workflow) => total + workflow.validationRules.length, 0);
 }
 
-/**
- * Returns the 3 most recent stop events sorted by creation date
- */
 function getRecentStopEvents(stopEvents: StopEvent[]): StopEvent[] {
   return [...stopEvents]
     .sort((eventA, eventB) => new Date(eventB.createdAt).getTime() - new Date(eventA.createdAt).getTime())
@@ -75,23 +61,28 @@ interface MetricCardProps {
   title: string;
   value: number;
   isAlert?: boolean;
+  tip: string;
+  icon: string;
 }
 
-/**
- * MetricCard displays a single metric with an optional alert badge
- */
-function MetricCard({ title, value, isAlert = false }: MetricCardProps) {
+function MetricCard({ title, value, isAlert = false, tip, icon }: MetricCardProps) {
   return (
-    <div className="bg-white rounded-xl shadow-sm border border-gray-200 p-6">
-      <div className="flex items-center justify-between">
-        <h3 className="text-sm font-medium text-gray-600">{title}</h3>
+    <div className="bg-gray-900 rounded-xl border border-gray-800 p-6 shadow-lg shadow-black/20 hover:border-gray-700 transition-all duration-200">
+      <div className="flex items-start justify-between">
+        <div className="flex items-center gap-2">
+          <span className="text-2xl">{icon}</span>
+          <h3 className="text-xs font-medium text-gray-400 uppercase tracking-wider flex items-center">
+            {title}
+            <InfoTip tip={tip} />
+          </h3>
+        </div>
         {isAlert && value > 0 && (
-          <span className="inline-flex items-center justify-center w-6 h-6 text-xs font-bold text-white bg-red-600 rounded-full">
+          <span className="inline-flex items-center justify-center w-6 h-6 text-xs font-bold text-gray-950 bg-amber-400 rounded-full animate-pulse">
             {value}
           </span>
         )}
       </div>
-      <p className="mt-2 text-3xl font-bold text-gray-900">{value}</p>
+      <p className="mt-3 text-4xl font-bold text-gray-50">{value}</p>
     </div>
   );
 }
@@ -101,17 +92,25 @@ interface QuickActionButtonProps {
   onClick: () => void;
 }
 
-/**
- * QuickActionButton renders a primary action button
- */
 function QuickActionButton({ label, onClick }: QuickActionButtonProps) {
   return (
     <button
       onClick={onClick}
-      className="bg-blue-600 text-white px-6 py-3 rounded-lg font-medium hover:bg-blue-700 transition-colors"
+      className="bg-gray-800 hover:bg-gray-700 text-gray-200 border border-gray-700 px-4 py-2.5 rounded-lg text-sm font-medium transition-all duration-150 hover:border-gray-600 hover:scale-[1.01]"
     >
       {label}
     </button>
+  );
+}
+
+// ── Loading Skeleton ──
+
+function SkeletonCard() {
+  return (
+    <div className="bg-gray-900 rounded-xl border border-gray-800 p-6 space-y-3 animate-pulse">
+      <div className="h-3 bg-gray-800 rounded w-1/2" />
+      <div className="h-8 bg-gray-800 rounded w-1/4" />
+    </div>
   );
 }
 
@@ -123,9 +122,6 @@ interface DashboardData {
   stopEvents: StopEvent[];
 }
 
-/**
- * Dashboard is the main landing page showing key metrics, quick actions, and recent activity
- */
 export default function Dashboard() {
   const navigate = useNavigate();
 
@@ -133,9 +129,6 @@ export default function Dashboard() {
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
-  /**
-   * Fetches all dashboard data in parallel on component mount
-   */
   async function fetchDashboardData(shouldShowLoadingState: boolean = true): Promise<void> {
     if (shouldShowLoadingState) {
       setIsLoading(true);
@@ -160,46 +153,15 @@ export default function Dashboard() {
     }
   }
 
-  /**
-   * Renders a status badge for a stop event
-   */
   function renderStatusBadge(status: StopEvent['status']): JSX.Element {
     const badgeClass = STATUS_BADGE_CLASS_MAP[status];
     const badgeLabel = STATUS_LABEL_MAP[status];
-
     return (
-      <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium ${badgeClass}`}>
+      <span className={`inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium ${badgeClass}`}>
+        {status === 'pending' && <span className="w-1 h-1 bg-amber-400 rounded-full mr-1.5 animate-pulse" />}
         {badgeLabel}
       </span>
     );
-  }
-
-  /**
-   * Navigates to the approvals page
-   */
-  function navigateToApprovals(): void {
-    navigate('/approvals');
-  }
-
-  /**
-   * Navigates to the rules page
-   */
-  function navigateToRules(): void {
-    navigate('/rules');
-  }
-
-  /**
-   * Navigates to the watchers page
-   */
-  function navigateToWatchers(): void {
-    navigate('/watchers');
-  }
-
-  /**
-   * Navigates to the runtime page
-   */
-  function navigateToRuntime(): void {
-    navigate('/runtime');
   }
 
   useEffect(() => {
@@ -215,10 +177,15 @@ export default function Dashboard() {
   // ── Render Loading State ──
   if (isLoading) {
     return (
-      <div className="flex items-center justify-center min-h-screen">
-        <div className="flex flex-col items-center space-y-4">
-          <div className="w-12 h-12 border-4 border-blue-600 border-t-transparent rounded-full animate-spin"></div>
-          <p className="text-gray-600 font-medium">Loading dashboard...</p>
+      <div className="space-y-8">
+        <div>
+          <div className="h-8 bg-gray-800 rounded w-40 animate-pulse" />
+          <div className="h-4 bg-gray-800 rounded w-72 mt-2 animate-pulse" />
+        </div>
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+          <SkeletonCard />
+          <SkeletonCard />
+          <SkeletonCard />
         </div>
       </div>
     );
@@ -228,24 +195,15 @@ export default function Dashboard() {
   if (errorMessage) {
     return (
       <div className="p-6">
-        <div className="bg-red-50 border border-red-200 rounded-lg p-6">
-          <div className="flex items-start">
-            <div className="flex-shrink-0">
-              <svg className="h-6 w-6 text-red-600" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                <path
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  strokeWidth={2}
-                  d="M12 8v4m0 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"
-                />
-              </svg>
-            </div>
-            <div className="ml-3">
-              <h3 className="text-sm font-medium text-red-800">Error Loading Dashboard</h3>
-              <p className="mt-2 text-sm text-red-700">{errorMessage}</p>
+        <div className="bg-rose-400/10 border border-rose-400/30 rounded-xl p-6">
+          <div className="flex items-start gap-3">
+            <span className="text-rose-400 text-lg">✕</span>
+            <div>
+              <h3 className="text-sm font-semibold text-rose-300">Error Loading Dashboard</h3>
+              <p className="mt-1 text-sm text-rose-400/80">{errorMessage}</p>
               <button
                 onClick={() => fetchDashboardData()}
-                className="mt-4 bg-red-600 text-white px-4 py-2 rounded-lg text-sm font-medium hover:bg-red-700 transition-colors"
+                className="mt-4 bg-rose-500/10 hover:bg-rose-500/20 text-rose-400 border border-rose-500/30 px-4 py-2 rounded-lg text-sm font-medium transition-colors"
               >
                 Retry
               </button>
@@ -256,7 +214,6 @@ export default function Dashboard() {
     );
   }
 
-  // ── Render Dashboard Content ──
   if (!dashboardData) {
     return null;
   }
@@ -265,47 +222,77 @@ export default function Dashboard() {
   const activeChannelCount = countActiveChannels(dashboardData.channels);
   const configuredRuleCount = countConfiguredRules(dashboardData.workflows);
   const recentStopEvents = getRecentStopEvents(dashboardData.stopEvents);
-  const hasPendingApprovals = pendingApprovalCount > 0;
 
   return (
-    <div className="p-6 space-y-8">
+    <div className="space-y-8">
       {/* Header */}
       <div>
-        <h1 className="text-3xl font-bold text-gray-900">Dashboard</h1>
-        <p className="mt-2 text-gray-600">
-          Monitor workflow approvals, active watchers, and system activity
+        <h1 className="text-2xl font-semibold text-gray-50">Dashboard</h1>
+        <p className="mt-1 text-sm text-gray-400">
+          Monitor workflow approvals, active channels, and system activity
         </p>
       </div>
 
       {/* Metric Cards */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-        <MetricCard title="Pending Approvals" value={pendingApprovalCount} isAlert={true} />
-        <MetricCard title="Active Channels" value={activeChannelCount} />
-        <MetricCard title="Configured Rules" value={configuredRuleCount} />
+        <MetricCard
+          title="Pending Approvals"
+          value={pendingApprovalCount}
+          isAlert={true}
+          icon="⏳"
+          tip="How many tickets are waiting for a Product Owner to respond. These need human input before the AI can continue."
+        />
+        <MetricCard
+          title="Active Channels"
+          value={activeChannelCount}
+          icon="📡"
+          tip="How many messaging channels (like Discord or Teams) are turned on and will receive alerts from the AI."
+        />
+        <MetricCard
+          title="Configured Rules"
+          value={configuredRuleCount}
+          icon="📋"
+          tip="How many validation rules are set up. These are the checks the AI runs to decide if a ticket is ready to work on."
+        />
       </div>
 
       {/* Quick Actions */}
-      <div className="bg-white rounded-xl shadow-sm border border-gray-200 p-6">
-        <h2 className="text-lg font-semibold text-gray-900 mb-4">Quick Actions</h2>
-        <div className="flex flex-wrap gap-4">
-          <QuickActionButton label="Review Approvals" onClick={navigateToApprovals} />
-          <QuickActionButton label="Configure Rules" onClick={navigateToRules} />
+      <div className="bg-gray-900 rounded-xl border border-gray-800 p-6 shadow-lg shadow-black/20">
+        <h2 className="text-xs font-medium text-gray-400 uppercase tracking-wider mb-4">
+          Quick Actions
+        </h2>
+        <div className="flex flex-wrap gap-3">
+          <button
+            onClick={() => navigate('/approvals')}
+            className="bg-cyan-500 hover:bg-cyan-400 text-gray-950 font-semibold px-4 py-2.5 rounded-lg text-sm transition-all duration-150 hover:scale-[1.01]"
+          >
+            Review Approvals
+          </button>
+          <QuickActionButton label="Configure Rules" onClick={() => navigate('/rules')} />
           <QuickActionButton label="Configure Channels" onClick={() => navigate('/routes')} />
-          <QuickActionButton label="Configure Runtime" onClick={navigateToRuntime} />
-          <QuickActionButton label="Configure Sources" onClick={navigateToWatchers} />
+          <QuickActionButton label="Configure Runtime" onClick={() => navigate('/runtime')} />
+          <QuickActionButton label="Configure Sources" onClick={() => navigate('/watchers')} />
         </div>
       </div>
 
       {/* Recent Activity */}
-      <div className="bg-white rounded-xl shadow-sm border border-gray-200 p-6">
-        <h2 className="text-lg font-semibold text-gray-900 mb-4">Recent Activity</h2>
+      <div className="bg-gray-900 rounded-xl border border-gray-800 shadow-lg shadow-black/20">
+        <div className="px-6 py-4 border-b border-gray-800">
+          <h2 className="text-xs font-medium text-gray-400 uppercase tracking-wider">
+            Recent Activity
+          </h2>
+        </div>
         {recentStopEvents.length === 0 ? (
-          <p className="text-gray-500 text-center py-8">No recent stop events</p>
+          <div className="py-16 text-center">
+            <p className="text-2xl mb-2">🎉</p>
+            <p className="text-sm font-medium text-gray-300">No tickets waiting for review!</p>
+            <p className="text-xs text-gray-500 mt-1">The AI is processing everything automatically.</p>
+          </div>
         ) : (
           <div className="overflow-x-auto">
-            <table className="w-full divide-y divide-gray-200">
-              <thead className="bg-gray-50">
-                <tr>
+            <table className="w-full">
+              <thead>
+                <tr className="border-b border-gray-800">
                   <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
                     Workflow
                   </th>
@@ -320,22 +307,22 @@ export default function Dashboard() {
                   </th>
                 </tr>
               </thead>
-              <tbody className="bg-white divide-y divide-gray-200">
+              <tbody className="divide-y divide-gray-800/50">
                 {recentStopEvents.map((event) => (
-                  <tr key={event.id} className="hover:bg-gray-50">
-                    <td className="px-6 py-4 whitespace-nowrap text-sm font-medium text-gray-900">
+                  <tr key={event.id} className="hover:bg-gray-800/30 transition-colors">
+                    <td className="px-6 py-4 whitespace-nowrap text-sm font-medium text-gray-100">
                       {event.workflowName}
                     </td>
-                    <td className="px-6 py-4 text-sm text-gray-700">
+                    <td className="px-6 py-4 text-sm text-gray-300 max-w-xs">
                       <div>{event.reason}</div>
                       {event.summary && (
-                        <div className="mt-1 text-xs text-gray-500">{event.summary}</div>
+                        <div className="mt-0.5 text-xs text-gray-500 truncate">{event.summary}</div>
                       )}
                     </td>
                     <td className="px-6 py-4 whitespace-nowrap">
                       {renderStatusBadge(event.status)}
                     </td>
-                    <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-500">
+                    <td className="px-6 py-4 whitespace-nowrap text-xs text-gray-500">
                       {formatDate(event.createdAt)}
                     </td>
                   </tr>

@@ -404,3 +404,121 @@ class FailingNotificationAdapter:
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
+
+
+# ── Admin console stop-event recording ───────────────────────────────────────
+
+class _InMemoryAdminConsoleStore:
+    """Lightweight in-memory store that captures recorded stop events."""
+
+    def __init__(self):
+        self.recorded_events: list = []
+
+    def record_stop_event(self, stop_event) -> None:
+        self.recorded_events.append(stop_event)
+
+    def resolve_stop_event(self, stop_event_id: str) -> None:
+        pass
+
+
+def test_create_checkpoint_records_stop_event_immediately():
+    """GIVEN admin_console_store WHEN checkpoint created THEN stop event is written at once."""
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        store = _InMemoryAdminConsoleStore()
+        coordinator = HITLCoordinator(
+            checkpoint_directory=tmp_dir,
+            notification_adapter=RecordingNotificationAdapter(),
+            admin_console_store=store,
+        )
+
+        ticket_state = json.dumps({
+            "ticket_id": "INC-STOP-001",
+            "raw_title": "Enable Slack expense approvals",
+            "po_questions": ["What is the approval limit?", "Which managers are in scope?"],
+        })
+
+        checkpoint = coordinator.create_checkpoint(
+            task_name="waiting_po_input",
+            agent_role="LangGraphOrchestrator",
+            task_output=ticket_state,
+            requires_approval=True,
+        )
+
+        assert len(store.recorded_events) == 1
+        event = store.recorded_events[0]
+        assert event.checkpoint_id == checkpoint.checkpoint_id
+        assert "INC-STOP-001" in event.workflow_name
+        assert "Enable Slack expense approvals" in event.workflow_name
+        assert event.requires_response is True
+        assert event.payload["approval_status"] == "pending"
+        assert "What is the approval limit?" in event.payload["po_questions"]
+
+
+def test_create_checkpoint_without_store_raises_no_error():
+    """GIVEN no admin_console_store WHEN checkpoint created THEN no exception is raised."""
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        coordinator = HITLCoordinator(
+            checkpoint_directory=tmp_dir,
+            admin_console_store=None,
+        )
+        checkpoint = coordinator.create_checkpoint(
+            task_name="waiting_po_input",
+            agent_role="LangGraphOrchestrator",
+            task_output=json.dumps({"ticket_id": "INC-NO-STORE"}),
+            requires_approval=True,
+        )
+        assert checkpoint.checkpoint_id.startswith("waiting_po_input_")
+
+
+def test_create_checkpoint_skips_stop_event_when_approval_not_required():
+    """GIVEN requires_approval=False WHEN checkpoint created THEN no stop event is written."""
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        store = _InMemoryAdminConsoleStore()
+        coordinator = HITLCoordinator(
+            checkpoint_directory=tmp_dir,
+            admin_console_store=store,
+        )
+        coordinator.create_checkpoint(
+            task_name="intermediate_step",
+            agent_role="IntakeAgent",
+            task_output=json.dumps({"ticket_id": "INC-NA"}),
+            requires_approval=False,
+        )
+        assert len(store.recorded_events) == 0
+
+
+def test_create_checkpoint_handles_malformed_task_output_gracefully():
+    """GIVEN invalid JSON in task_output WHEN checkpoint created THEN stop event still written."""
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        store = _InMemoryAdminConsoleStore()
+        coordinator = HITLCoordinator(
+            checkpoint_directory=tmp_dir,
+            admin_console_store=store,
+        )
+        coordinator.create_checkpoint(
+            task_name="waiting_po_input",
+            agent_role="LangGraphOrchestrator",
+            task_output="not valid json {{{{",
+            requires_approval=True,
+        )
+        assert len(store.recorded_events) == 1
+
+
+def test_create_checkpoint_handles_store_write_failure_gracefully():
+    """GIVEN a store that raises WHEN checkpoint created THEN checkpoint is still returned."""
+    class _FailingStore:
+        def record_stop_event(self, stop_event) -> None:
+            raise RuntimeError("DB write failed")
+
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        coordinator = HITLCoordinator(
+            checkpoint_directory=tmp_dir,
+            admin_console_store=_FailingStore(),
+        )
+        checkpoint = coordinator.create_checkpoint(
+            task_name="waiting_po_input",
+            agent_role="LangGraphOrchestrator",
+            task_output=json.dumps({"ticket_id": "INC-FAIL"}),
+            requires_approval=True,
+        )
+        assert checkpoint is not None

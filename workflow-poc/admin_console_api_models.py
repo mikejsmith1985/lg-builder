@@ -127,6 +127,20 @@ class StopEventResponse(BaseModel):
     payload: dict[str, Any]
 
 
+class ExecutionLogEntryResponse(BaseModel):
+    """One event from the workflow execution log, returned by GET /api/execution-log."""
+
+    log_id: str
+    ticket_id: str
+    checkpoint_id: str | None
+    level: str
+    event_type: str
+    message: str
+    actor: str | None
+    detail: dict[str, Any]
+    created_at: str
+
+
 class StatusResponse(BaseModel):
     """Summary of current admin console health for dashboard display."""
 
@@ -682,3 +696,60 @@ class RuntimeStatusResponse(BaseModel):
         ..., description="True when at least one enabled notification route matches the primary channel."
     )
     status_message: str = Field(..., description="Plain-language summary of runtime readiness.")
+
+
+# ── Field mapping request / response models ────────────────────────────────────
+
+
+class JiraFieldMappingEntryModel(BaseModel):
+    """One mapping from a workflow value source to a specific Jira field."""
+
+    jira_field_key: str = Field(..., min_length=1, description="Jira field key, e.g. 'summary' or 'customfield_10137'.")
+    source: str = Field(..., min_length=1, description="Workflow value source, e.g. 'ticket_title'.")
+    label: str = Field("", description="Human-readable label for the admin console UI.")
+    enabled: bool = Field(True, description="Whether this mapping is active.")
+
+
+class SnowReadFieldEntryModel(BaseModel):
+    """One mapping from a ServiceNow field to a normalized workflow field."""
+
+    snow_field_name: str = Field(..., min_length=1, description="ServiceNow field name, e.g. 'short_description'.")
+    maps_to: str = Field(..., min_length=1, description="Normalized workflow field, e.g. 'ticket_title'.")
+    label: str = Field("", description="Human-readable label for the admin console UI.")
+    enabled: bool = Field(True, description="Whether this mapping is active.")
+
+
+class SnowWriteBackFieldEntryModel(BaseModel):
+    """One mapping from a workflow value back to a ServiceNow field on DOR writeback."""
+
+    snow_field_name: str = Field(..., min_length=1, description="ServiceNow field name, e.g. 'u_jira_key'.")
+    value_source: str = Field(..., min_length=1, description="Workflow value source, e.g. 'jira_issue_id'.")
+    label: str = Field("", description="Human-readable label for the admin console UI.")
+    enabled: bool = Field(True, description="Whether this mapping is active.")
+
+
+class FieldMappingConfigRequest(BaseModel):
+    """Inbound payload for saving field mapping configuration."""
+
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    jira_fields: list[JiraFieldMappingEntryModel] = Field(
+        default_factory=list,
+        description="Ordered list of Jira field mappings.",
+    )
+    snow_read_fields: list[SnowReadFieldEntryModel] = Field(
+        default_factory=list,
+        description="ServiceNow fields to read during ticket intake.",
+    )
+    snow_write_fields: list[SnowWriteBackFieldEntryModel] = Field(
+        default_factory=list,
+        description="ServiceNow fields to update on DOR writeback.",
+    )
+
+
+class FieldMappingConfigResponse(BaseModel):
+    """Field mapping configuration returned by the API."""
+
+    jira_fields: list[JiraFieldMappingEntryModel]
+    snow_read_fields: list[SnowReadFieldEntryModel]
+    snow_write_fields: list[SnowWriteBackFieldEntryModel]

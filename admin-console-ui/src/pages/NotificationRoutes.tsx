@@ -9,37 +9,42 @@ import {
   testNotificationChannel,
 } from '../api/client';
 import type { NotificationChannel, NotificationPlatform } from '../types';
+import { InfoTip } from '../components/Tooltip';
 
 // ── Constants ───────────────────────────────────────────────────────────────
 
-const NOTIFICATION_PLATFORMS: { value: NotificationPlatform; label: string; hint: string }[] = [
+const NOTIFICATION_PLATFORMS: { value: NotificationPlatform; label: string; hint: string; color: string }[] = [
   {
     value: 'discord',
     label: 'Discord',
     hint: 'In Discord: Server Settings → Integrations → Webhooks → New Webhook',
+    color: 'bg-indigo-500/10 text-indigo-400 border-indigo-500/30',
   },
   {
     value: 'teams',
     label: 'Microsoft Teams',
     hint: 'In Teams: Channel → ··· → Connectors → Incoming Webhook → Configure',
+    color: 'bg-blue-500/10 text-blue-400 border-blue-500/30',
   },
   {
     value: 'slack',
     label: 'Slack',
     hint: 'In Slack: Your App → Incoming Webhooks → Add New Webhook to Workspace',
+    color: 'bg-emerald-500/10 text-emerald-400 border-emerald-500/30',
   },
   {
     value: 'webex',
     label: 'Webex',
     hint: 'At developer.webex.com: My Apps → Create a New App → Incoming Webhook',
+    color: 'bg-orange-500/10 text-orange-400 border-orange-500/30',
   },
 ];
 
 const PLATFORM_BADGE_CLASS: Record<NotificationPlatform, string> = {
-  discord: 'bg-indigo-100 text-indigo-800',
-  teams: 'bg-blue-100 text-blue-800',
-  slack: 'bg-green-100 text-green-800',
-  webex: 'bg-orange-100 text-orange-800',
+  discord: 'bg-indigo-500/10 text-indigo-400 border border-indigo-500/30',
+  teams: 'bg-blue-500/10 text-blue-400 border border-blue-500/30',
+  slack: 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/30',
+  webex: 'bg-orange-500/10 text-orange-400 border border-orange-500/30',
 };
 
 const DEFAULT_NEW_CHANNEL: NotificationChannel = {
@@ -56,19 +61,44 @@ const HTTPS_URL_PREFIX = 'https://';
 
 // ── Helpers ─────────────────────────────────────────────────────────────────
 
-/** Returns the human-readable label for a notification platform */
 function getPlatformLabel(platform: NotificationPlatform): string {
   return NOTIFICATION_PLATFORMS.find((p) => p.value === platform)?.label ?? platform;
 }
 
-/** Returns the webhook setup hint for a notification platform */
 function getPlatformHint(platform: NotificationPlatform): string {
   return NOTIFICATION_PLATFORMS.find((p) => p.value === platform)?.hint ?? '';
 }
 
-/** Validates that a URL starts with https:// */
 function validateWebhookUrl(url: string): boolean {
   return url.trim().startsWith(HTTPS_URL_PREFIX) && url.trim().length > HTTPS_URL_PREFIX.length;
+}
+
+// ── Shared form components ──────────────────────────────────────────────────
+
+interface DarkInputProps extends React.InputHTMLAttributes<HTMLInputElement> {}
+function DarkInput({ className, ...props }: DarkInputProps) {
+  return (
+    <input
+      {...props}
+      className={`w-full px-3 py-2 bg-gray-800 border border-gray-700 rounded-lg text-sm text-gray-100
+        placeholder-gray-500 focus:outline-none focus:ring-2 focus:ring-cyan-500 focus:border-cyan-500
+        disabled:opacity-50 ${className ?? ''}`}
+    />
+  );
+}
+
+interface DarkSelectProps extends React.SelectHTMLAttributes<HTMLSelectElement> {}
+function DarkSelect({ className, children, ...props }: DarkSelectProps) {
+  return (
+    <select
+      {...props}
+      className={`w-full px-3 py-2 bg-gray-800 border border-gray-700 rounded-lg text-sm text-gray-100
+        focus:outline-none focus:ring-2 focus:ring-cyan-500 focus:border-cyan-500
+        disabled:opacity-50 ${className ?? ''}`}
+    >
+      {children}
+    </select>
+  );
 }
 
 // ── Channel card ────────────────────────────────────────────────────────────
@@ -81,23 +111,11 @@ interface ChannelCardProps {
   isTestingThisChannel: boolean;
 }
 
-/**
- * ChannelCard — displays a single configured notification channel with its
- * platform badge, event toggles (read-only), test button, and delete button.
- */
-function ChannelCard({
-  channel,
-  onDelete,
-  onTest,
-  testResult,
-  isTestingThisChannel,
-}: ChannelCardProps) {
+function ChannelCard({ channel, onDelete, onTest, testResult, isTestingThisChannel }: ChannelCardProps) {
   const [isDeleting, setIsDeleting] = useState(false);
 
   const handleDeleteClick = async () => {
-    if (!window.confirm(`Delete channel "${channel.channelName}"? This cannot be undone.`)) {
-      return;
-    }
+    if (!window.confirm(`Delete channel "${channel.channelName}"? This cannot be undone.`)) return;
     setIsDeleting(true);
     try {
       await onDelete(channel.channelName);
@@ -106,45 +124,47 @@ function ChannelCard({
     }
   };
 
-  const handleTestClick = async () => {
-    await onTest(channel.channelName);
-  };
-
   return (
-    <div className="bg-white border border-gray-200 rounded-lg p-4">
+    <div className={`bg-gray-900 border rounded-xl p-4 shadow-lg shadow-black/20 transition-all duration-150 ${
+      channel.isEnabled ? 'border-gray-800 hover:border-gray-700' : 'border-gray-800 opacity-60'
+    }`}>
       <div className="flex items-start justify-between mb-3">
         <div>
-          <h3 className="text-sm font-semibold text-gray-900">{channel.channelName}</h3>
-          <span className={`inline-block mt-1 px-2 py-0.5 text-xs font-medium rounded-full ${PLATFORM_BADGE_CLASS[channel.platform]}`}>
+          <h3 className="text-sm font-semibold text-gray-100">{channel.channelName}</h3>
+          <span className={`inline-block mt-1 px-2 py-0.5 text-xs font-medium rounded-full border ${PLATFORM_BADGE_CLASS[channel.platform]}`}>
             {getPlatformLabel(channel.platform)}
           </span>
         </div>
         <div className="flex items-center gap-2">
           {!channel.isEnabled && (
-            <span className="px-2 py-0.5 text-xs font-medium bg-gray-100 text-gray-500 rounded-full">
+            <span className="px-2 py-0.5 text-xs font-medium bg-gray-800 text-gray-500 rounded-full border border-gray-700">
               Disabled
             </span>
+          )}
+          {channel.isEnabled && (
+            <span className="w-1.5 h-1.5 bg-emerald-400 rounded-full animate-pulse" title="Active" />
           )}
         </div>
       </div>
 
-      <p className="text-xs font-mono text-gray-400 truncate mb-3" title={channel.webhookUrl}>
-        {channel.webhookUrl}
+      <p className="text-xs font-mono text-gray-500 truncate mb-3 flex items-center gap-1" title={channel.webhookUrl}>
+        <span className="text-gray-600">URL:</span> {channel.webhookUrl}
+        <InfoTip tip="The webhook URL Discord/Teams/Slack/Webex gave you. This is where the AI sends messages when a ticket needs your attention." />
       </p>
 
-      {/* Event toggles (read-only display) */}
-      <div className="flex gap-3 mb-4">
+      {/* Event toggles */}
+      <div className="flex gap-2 flex-wrap mb-4">
         <EventBadge label="On Stop" isActive={channel.notifyOnStop} />
         <EventBadge label="On Complete" isActive={channel.notifyOnComplete} />
         <EventBadge label="On Error" isActive={channel.notifyOnError} />
       </div>
 
-      <div className="flex items-center gap-3">
+      <div className="flex items-center gap-2 flex-wrap">
         <button
           type="button"
-          onClick={handleTestClick}
+          onClick={() => onTest(channel.channelName)}
           disabled={isTestingThisChannel || isDeleting}
-          className="text-xs bg-gray-100 text-gray-700 px-3 py-1.5 rounded-md hover:bg-gray-200 disabled:opacity-50"
+          className="text-xs bg-gray-800 hover:bg-gray-700 border border-gray-700 text-gray-300 px-3 py-1.5 rounded-lg transition-colors disabled:opacity-50"
         >
           {isTestingThisChannel ? 'Sending...' : 'Send Test'}
         </button>
@@ -152,12 +172,12 @@ function ChannelCard({
           type="button"
           onClick={handleDeleteClick}
           disabled={isDeleting || isTestingThisChannel}
-          className="text-xs bg-red-50 text-red-700 px-3 py-1.5 rounded-md hover:bg-red-100 disabled:opacity-50"
+          className="text-xs bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/30 text-rose-400 px-3 py-1.5 rounded-lg transition-colors disabled:opacity-50"
         >
           {isDeleting ? 'Deleting...' : 'Delete'}
         </button>
         {testResult && (
-          <span className={`text-xs font-medium ${testResult.success ? 'text-green-700' : 'text-red-700'}`}>
+          <span className={`text-xs font-medium ${testResult.success ? 'text-emerald-400' : 'text-rose-400'}`}>
             {testResult.success ? '✓' : '✗'} {testResult.message}
           </span>
         )}
@@ -171,11 +191,12 @@ interface EventBadgeProps {
   isActive: boolean;
 }
 
-/** EventBadge — small colored indicator showing whether a notification event is enabled */
 function EventBadge({ label, isActive }: EventBadgeProps) {
   return (
-    <span className={`text-xs px-2 py-0.5 rounded-full font-medium ${
-      isActive ? 'bg-green-100 text-green-700' : 'bg-gray-100 text-gray-400'
+    <span className={`text-xs px-2 py-0.5 rounded-full font-medium border ${
+      isActive
+        ? 'bg-emerald-400/10 text-emerald-400 border-emerald-400/30'
+        : 'bg-gray-800 text-gray-500 border-gray-700'
     }`}>
       {label}
     </span>
@@ -190,67 +211,52 @@ interface AddChannelFormProps {
   isSubmitting: boolean;
 }
 
-/**
- * AddChannelForm — form for adding a new notification channel.
- * Includes platform picker, webhook URL validation, and per-event toggles.
- */
 function AddChannelForm({ onSubmit, onCancel, isSubmitting }: AddChannelFormProps) {
   const [formValues, setFormValues] = useState<NotificationChannel>({ ...DEFAULT_NEW_CHANNEL });
   const [hasSubmitAttempted, setHasSubmitAttempted] = useState(false);
 
-  const isUrlInvalid =
-    hasSubmitAttempted && formValues.webhookUrl.trim() && !validateWebhookUrl(formValues.webhookUrl);
+  const isUrlInvalid = hasSubmitAttempted && formValues.webhookUrl.trim() && !validateWebhookUrl(formValues.webhookUrl);
   const selectedPlatformHint = getPlatformHint(formValues.platform);
 
-  const handleFieldChange = <Key extends keyof NotificationChannel>(
-    field: Key,
-    value: NotificationChannel[Key]
-  ) => {
-    setFormValues((previous) => ({ ...previous, [field]: value }));
+  const handleFieldChange = <Key extends keyof NotificationChannel>(field: Key, value: NotificationChannel[Key]) => {
+    setFormValues((prev) => ({ ...prev, [field]: value }));
   };
 
   const handleSubmit = async (event: React.FormEvent) => {
     event.preventDefault();
     setHasSubmitAttempted(true);
-
-    if (!formValues.channelName.trim() || !validateWebhookUrl(formValues.webhookUrl)) {
-      return;
-    }
-
+    if (!formValues.channelName.trim() || !validateWebhookUrl(formValues.webhookUrl)) return;
     await onSubmit(formValues);
     setFormValues({ ...DEFAULT_NEW_CHANNEL });
     setHasSubmitAttempted(false);
   };
 
   return (
-    <div className="bg-gray-50 border border-gray-200 rounded-lg p-6">
-      <h3 className="text-base font-semibold text-gray-900 mb-5">Add Notification Channel</h3>
+    <div className="bg-gray-900 border border-gray-800 rounded-xl p-6 shadow-lg shadow-black/20">
+      <h3 className="text-sm font-semibold text-gray-100 mb-5">Add Notification Channel</h3>
       <form onSubmit={handleSubmit} className="space-y-5">
         {/* Platform + Name row */}
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           <div>
-            <label htmlFor="channel-platform" className="block text-sm font-medium text-gray-700 mb-1">
-              Platform <span className="text-red-500">*</span>
+            <label htmlFor="channel-platform" className="block text-xs font-medium text-gray-400 mb-1.5">
+              Platform <span className="text-rose-400">*</span>
             </label>
-            <select
+            <DarkSelect
               id="channel-platform"
               value={formValues.platform}
               onChange={(e) => handleFieldChange('platform', e.target.value as NotificationPlatform)}
               disabled={isSubmitting}
-              className="w-full px-3 py-2 border border-gray-300 rounded-md text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
             >
-              {NOTIFICATION_PLATFORMS.map((platform) => (
-                <option key={platform.value} value={platform.value}>
-                  {platform.label}
-                </option>
+              {NOTIFICATION_PLATFORMS.map((p) => (
+                <option key={p.value} value={p.value}>{p.label}</option>
               ))}
-            </select>
+            </DarkSelect>
           </div>
           <div>
-            <label htmlFor="channel-name" className="block text-sm font-medium text-gray-700 mb-1">
-              Channel Name <span className="text-red-500">*</span>
+            <label htmlFor="channel-name" className="block text-xs font-medium text-gray-400 mb-1.5">
+              Channel Name <span className="text-rose-400">*</span>
             </label>
-            <input
+            <DarkInput
               id="channel-name"
               type="text"
               value={formValues.channelName}
@@ -258,17 +264,17 @@ function AddChannelForm({ onSubmit, onCancel, isSubmitting }: AddChannelFormProp
               required
               disabled={isSubmitting}
               placeholder="Engineering Alerts"
-              className="w-full px-3 py-2 border border-gray-300 rounded-md text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
             />
           </div>
         </div>
 
         {/* Webhook URL */}
         <div>
-          <label htmlFor="channel-webhook-url" className="block text-sm font-medium text-gray-700 mb-1">
-            Webhook URL <span className="text-red-500">*</span>
+          <label htmlFor="channel-webhook-url" className="block text-xs font-medium text-gray-400 mb-1.5 flex items-center">
+            Webhook URL <span className="text-rose-400 ml-0.5">*</span>
+            <InfoTip tip="The webhook URL Discord/Teams/Slack/Webex gave you. This is where the AI sends messages when a ticket needs your attention. It must start with https://" />
           </label>
-          <input
+          <DarkInput
             id="channel-webhook-url"
             type="url"
             value={formValues.webhookUrl}
@@ -276,12 +282,10 @@ function AddChannelForm({ onSubmit, onCancel, isSubmitting }: AddChannelFormProp
             required
             disabled={isSubmitting}
             placeholder="https://..."
-            className={`w-full px-3 py-2 border rounded-md text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 ${
-              isUrlInvalid ? 'border-red-300' : 'border-gray-300'
-            }`}
+            className={isUrlInvalid ? 'border-rose-500' : ''}
           />
           {isUrlInvalid && (
-            <p className="mt-1 text-xs text-red-600">Webhook URL must start with https://</p>
+            <p className="mt-1 text-xs text-rose-400">Webhook URL must start with https://</p>
           )}
           {selectedPlatformHint && (
             <p className="mt-1 text-xs text-gray-500">💡 {selectedPlatformHint}</p>
@@ -290,27 +294,30 @@ function AddChannelForm({ onSubmit, onCancel, isSubmitting }: AddChannelFormProp
 
         {/* Notification event toggles */}
         <fieldset>
-          <legend className="text-sm font-medium text-gray-700 mb-2">Notify on Events</legend>
+          <legend className="text-xs font-medium text-gray-400 uppercase tracking-wider mb-2">
+            Notify on Events
+            <InfoTip tip="Choose which events will trigger a notification to this channel." />
+          </legend>
           <div className="flex flex-wrap gap-5">
             <CheckboxField
               id="notify-on-stop"
               label="Workflow Stopped (human review needed)"
               isChecked={formValues.notifyOnStop}
-              onChange={(isChecked) => handleFieldChange('notifyOnStop', isChecked)}
+              onChange={(checked) => handleFieldChange('notifyOnStop', checked)}
               isDisabled={isSubmitting}
             />
             <CheckboxField
               id="notify-on-complete"
               label="Workflow Completed"
               isChecked={formValues.notifyOnComplete}
-              onChange={(isChecked) => handleFieldChange('notifyOnComplete', isChecked)}
+              onChange={(checked) => handleFieldChange('notifyOnComplete', checked)}
               isDisabled={isSubmitting}
             />
             <CheckboxField
               id="notify-on-error"
               label="Workflow Error"
               isChecked={formValues.notifyOnError}
-              onChange={(isChecked) => handleFieldChange('notifyOnError', isChecked)}
+              onChange={(checked) => handleFieldChange('notifyOnError', checked)}
               isDisabled={isSubmitting}
             />
           </div>
@@ -321,7 +328,7 @@ function AddChannelForm({ onSubmit, onCancel, isSubmitting }: AddChannelFormProp
           id="channel-is-enabled"
           label="Enable this channel immediately"
           isChecked={formValues.isEnabled}
-          onChange={(isChecked) => handleFieldChange('isEnabled', isChecked)}
+          onChange={(checked) => handleFieldChange('isEnabled', checked)}
           isDisabled={isSubmitting}
         />
 
@@ -330,7 +337,7 @@ function AddChannelForm({ onSubmit, onCancel, isSubmitting }: AddChannelFormProp
           <button
             type="submit"
             disabled={isSubmitting}
-            className="bg-blue-600 text-white px-5 py-2 rounded-md text-sm font-medium hover:bg-blue-700 disabled:opacity-50"
+            className="bg-cyan-500 hover:bg-cyan-400 text-gray-950 font-semibold px-5 py-2 rounded-lg text-sm transition-all duration-150 disabled:opacity-50"
           >
             {isSubmitting ? 'Adding...' : 'Add Channel'}
           </button>
@@ -338,7 +345,7 @@ function AddChannelForm({ onSubmit, onCancel, isSubmitting }: AddChannelFormProp
             type="button"
             onClick={onCancel}
             disabled={isSubmitting}
-            className="bg-white text-gray-700 border border-gray-300 px-5 py-2 rounded-md text-sm font-medium hover:bg-gray-50 disabled:opacity-50"
+            className="bg-gray-800 hover:bg-gray-700 border border-gray-700 text-gray-200 px-5 py-2 rounded-lg text-sm font-medium transition-colors disabled:opacity-50"
           >
             Cancel
           </button>
@@ -356,29 +363,24 @@ interface CheckboxFieldProps {
   isDisabled?: boolean;
 }
 
-/** CheckboxField — labelled checkbox used for event toggle fields in the add-channel form */
 function CheckboxField({ id, label, isChecked, onChange, isDisabled = false }: CheckboxFieldProps) {
   return (
-    <label htmlFor={id} className="flex items-center gap-2 cursor-pointer">
+    <label htmlFor={id} className="flex items-center gap-2 cursor-pointer hover:text-gray-100 transition-colors">
       <input
         id={id}
         type="checkbox"
         checked={isChecked}
         onChange={(e) => onChange(e.target.checked)}
         disabled={isDisabled}
-        className="h-4 w-4 text-blue-600 border-gray-300 rounded"
+        className="h-4 w-4 accent-cyan-400 border-gray-700 rounded"
       />
-      <span className="text-sm text-gray-700">{label}</span>
+      <span className="text-sm text-gray-300">{label}</span>
     </label>
   );
 }
 
 // ── Main page component ─────────────────────────────────────────────────────
 
-/**
- * NotificationRoutes — manage webhook notification channels for workflow events.
- * Supports Discord, Teams, Slack, and Webex with per-event enable toggles.
- */
 export default function NotificationRoutes() {
   const [channels, setChannels] = useState<NotificationChannel[]>([]);
   const [isLoading, setIsLoading] = useState(true);
@@ -386,17 +388,15 @@ export default function NotificationRoutes() {
   const [isFormVisible, setIsFormVisible] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [submitErrorMessage, setSubmitErrorMessage] = useState<string | null>(null);
-  const [testResultMap, setTestResultMap] = useState<
-    Record<string, { success: boolean; message: string }>
-  >({});
+  const [testResultMap, setTestResultMap] = useState<Record<string, { success: boolean; message: string }>>({});
   const [testingChannelName, setTestingChannelName] = useState<string | null>(null);
 
   const fetchChannels = async () => {
     setIsLoading(true);
     setLoadErrorMessage(null);
     try {
-      const fetchedConfig = await getAdminConfig();
-      setChannels(fetchedConfig.notificationChannels);
+      const fetched = await getAdminConfig();
+      setChannels(fetched.notificationChannels);
     } catch {
       setLoadErrorMessage('Failed to load notification channels. Please check the server is running.');
     } finally {
@@ -412,8 +412,8 @@ export default function NotificationRoutes() {
     setIsSubmitting(true);
     setSubmitErrorMessage(null);
     try {
-      const savedChannel = await addNotificationChannel(channel);
-      setChannels((previous) => [...previous, savedChannel]);
+      const saved = await addNotificationChannel(channel);
+      setChannels((prev) => [...prev, saved]);
       setIsFormVisible(false);
     } catch {
       setSubmitErrorMessage('Failed to add notification channel. Please try again.');
@@ -425,10 +425,9 @@ export default function NotificationRoutes() {
   const handleDeleteChannel = async (channelName: string) => {
     try {
       await deleteNotificationChannel(channelName);
-      setChannels((previous) => previous.filter((channel) => channel.channelName !== channelName));
-      // Clear test result for deleted channel
-      setTestResultMap((previous) => {
-        const updated = { ...previous };
+      setChannels((prev) => prev.filter((c) => c.channelName !== channelName));
+      setTestResultMap((prev) => {
+        const updated = { ...prev };
         delete updated[channelName];
         return updated;
       });
@@ -441,10 +440,10 @@ export default function NotificationRoutes() {
     setTestingChannelName(channelName);
     try {
       const result = await testNotificationChannel(channelName);
-      setTestResultMap((previous) => ({ ...previous, [channelName]: result }));
+      setTestResultMap((prev) => ({ ...prev, [channelName]: result }));
     } catch {
-      setTestResultMap((previous) => ({
-        ...previous,
+      setTestResultMap((prev) => ({
+        ...prev,
         [channelName]: { success: false, message: 'Test failed — check webhook URL.' },
       }));
     } finally {
@@ -453,18 +452,25 @@ export default function NotificationRoutes() {
   };
 
   if (isLoading) {
-    return <div className="p-6 text-center py-16 text-gray-600">Loading notification channels...</div>;
+    return (
+      <div className="space-y-4">
+        <p className="sr-only">Loading notification channels...</p>
+        {[1, 2].map((i) => (
+          <div key={i} className="h-32 bg-gray-900 border border-gray-800 rounded-xl animate-pulse" />
+        ))}
+      </div>
+    );
   }
 
   if (loadErrorMessage) {
     return (
-      <div className="p-6">
-        <div className="bg-red-50 border border-red-200 text-red-800 px-4 py-3 rounded-md text-sm mb-4">
+      <div className="space-y-4">
+        <div className="bg-rose-400/10 border border-rose-400/30 text-rose-400 px-4 py-3 rounded-xl text-sm">
           {loadErrorMessage}
         </div>
         <button
           onClick={fetchChannels}
-          className="bg-blue-600 text-white px-4 py-2 rounded-md text-sm font-medium hover:bg-blue-700"
+          className="bg-cyan-500 hover:bg-cyan-400 text-gray-950 font-semibold px-4 py-2 rounded-lg text-sm transition-colors"
         >
           Retry
         </button>
@@ -473,44 +479,43 @@ export default function NotificationRoutes() {
   }
 
   return (
-    <div className="p-6 max-w-4xl">
-      <div className="flex items-center justify-between mb-6">
+    <div className="space-y-6 max-w-4xl">
+      <div className="flex items-start justify-between gap-4 flex-wrap">
         <div>
-          <h1 className="text-2xl font-bold text-gray-900">Notification Channels</h1>
-          <p className="text-sm text-gray-600 mt-1">
+          <h1 className="text-2xl font-semibold text-gray-50">Notification Channels</h1>
+          <p className="text-sm text-gray-400 mt-1">
             Send webhook alerts to Discord, Teams, Slack, or Webex when workflows stop, complete, or error
           </p>
         </div>
         {!isFormVisible && (
           <button
             onClick={() => setIsFormVisible(true)}
-            className="bg-blue-600 text-white px-4 py-2 rounded-md text-sm font-medium hover:bg-blue-700"
+            className="bg-cyan-500 hover:bg-cyan-400 text-gray-950 font-semibold px-4 py-2 rounded-lg text-sm transition-all duration-150 hover:scale-[1.01]"
           >
-            Add Channel
+            + Add Channel
           </button>
         )}
       </div>
 
       {submitErrorMessage && (
-        <div className="mb-4 bg-red-50 border border-red-200 text-red-800 px-4 py-3 rounded-md text-sm">
+        <div className="bg-rose-400/10 border border-rose-400/30 text-rose-400 px-4 py-3 rounded-xl text-sm">
           {submitErrorMessage}
         </div>
       )}
 
       {isFormVisible && (
-        <div className="mb-6">
-          <AddChannelForm
-            onSubmit={handleAddChannel}
-            onCancel={() => setIsFormVisible(false)}
-            isSubmitting={isSubmitting}
-          />
-        </div>
+        <AddChannelForm
+          onSubmit={handleAddChannel}
+          onCancel={() => setIsFormVisible(false)}
+          isSubmitting={isSubmitting}
+        />
       )}
 
       {channels.length === 0 ? (
-        <div className="text-center py-16 text-gray-500 bg-white border border-gray-200 rounded-lg">
-          <p className="text-sm font-medium mb-1">No notification channels configured</p>
-          <p className="text-xs text-gray-400">Click "Add Channel" to configure your first webhook</p>
+        <div className="text-center py-16 bg-gray-900 border border-gray-800 rounded-xl">
+          <p className="text-3xl mb-3">📡</p>
+          <p className="text-sm font-medium text-gray-300">No notification channels configured</p>
+          <p className="text-xs text-gray-500 mt-1">Click "Add Channel" to configure your first webhook</p>
         </div>
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">

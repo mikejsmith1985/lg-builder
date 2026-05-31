@@ -13,7 +13,7 @@ import tempfile
 import pytest
 
 from intake_logic import ServiceNowApiError
-from langgraph_orchestrator import FileStateCheckpointer, LangGraphWorkflowOrchestrator, SQLiteStateCheckpointer
+from langgraph_orchestrator import FileStateCheckpointer, LangGraphWorkflowOrchestrator, SQLiteStateCheckpointer, _is_explicit_po_approval
 
 
 class StaticAsyncService:
@@ -302,6 +302,100 @@ async def test_orchestrator_interrupts_not_ready_path_and_resumes_with_po_input(
 
         assert first_execution.is_interrupted is True
         assert first_execution.route_name == "not_ready_path"
+        assert resumed_execution.route_name == "ready_path"
+        assert resumed_execution.is_interrupted is False
+
+
+@pytest.mark.parametrize("approval_text", [
+    "Approve, looks good proceed with implementation",
+    "approved — ship it",
+    "LGTM",
+    "looks good to me",
+    "go ahead",
+    "proceed",
+    "  Approve  ",
+])
+def test_is_explicit_po_approval_detects_approval_phrases(approval_text):
+    """GIVEN a PO response that starts with a known approval phrase WHEN checked THEN it is identified as an approval."""
+    assert _is_explicit_po_approval(approval_text) is True
+
+
+@pytest.mark.parametrize("non_approval_text", [
+    "Acceptance criteria: export in CSV format.",
+    "We need more details on the user persona.",
+    "modify — add SLA constraint",
+    "reject — out of scope",
+    "",
+])
+def test_is_explicit_po_approval_rejects_non_approval_phrases(non_approval_text):
+    """GIVEN a PO response that does not start with an approval phrase WHEN checked THEN it is not identified as an approval."""
+    assert _is_explicit_po_approval(non_approval_text) is False
+
+
+@pytest.mark.asyncio
+async def test_resume_with_explicit_approval_bypasses_revalidation_and_completes():
+    """GIVEN a workflow waiting for PO input WHEN the PO replies 'Approve' THEN the workflow skips re-validation and completes."""
+    with tempfile.TemporaryDirectory() as temporary_directory:
+        not_ready_validation_response = {
+            "success": True,
+            "validation_result": {
+                "is_ready": False,
+                "business_value_found": False,
+                "user_persona_identified": False,
+                "acceptance_criteria_explicit": False,
+                "system_constraints_identified": True,
+                "missing_criteria": ["Business Value", "User Persona", "Acceptance Criteria"],
+                "justification": "Ticket is not ready.",
+                "criteria_details": [],
+            },
+        }
+        workflow_orchestrator = LangGraphWorkflowOrchestrator(
+            intake_service=StaticAsyncService(
+                [
+                    {
+                        "success": True,
+                        "normalized_data": {
+                            "title": "PO-UAT HITL Scenario: clarification required before execution",
+                            "description": "Something needs to change in the system.",
+                            "priority": "Medium",
+                            "category": "workflow",
+                            "requester_name": "Test User",
+                            "requester_role": "Business Stakeholder",
+                            "additional_metadata": {},
+                        },
+                        "ticket_id": "INC999",
+                    }
+                ]
+            ),
+            validator_service=StaticAsyncService([not_ready_validation_response]),
+            gap_service=StaticAsyncService(
+                [
+                    {
+                        "success": True,
+                        "gap_analysis": {
+                            "has_gaps": True,
+                            "questions": [
+                                {"question_text": "What business impact?", "related_criterion": "Business Value", "priority": 1},
+                            ],
+                            "questions_json_array": ["What business impact?"],
+                            "summary": "Missing criteria",
+                        },
+                    }
+                ]
+            ),
+            jira_service=StaticAsyncService([{"success": True, "jira_content": _build_minimal_jira_content("INC999")}]),
+            state_checkpointer=FileStateCheckpointer(checkpoint_directory=temporary_directory),
+        )
+
+        first_execution = await workflow_orchestrator.run_workflow(ticket_identifier="INC999")
+        assert first_execution.is_interrupted is True
+
+        # Approving with "Approve" should bypass re-validation entirely and complete.
+        resumed_execution = await workflow_orchestrator.resume_workflow(
+            run_id=first_execution.run_id,
+            product_owner_response_text="Approve, looks good proceed with implementation",
+        )
+
         assert resumed_execution.route_name == "ready_path"
         assert resumed_execution.is_interrupted is False
 

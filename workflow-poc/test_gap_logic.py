@@ -9,7 +9,7 @@ from pathlib import Path
 from dataclasses import replace
 
 from admin_console_models import GapQuestionTemplateDefinition, WorkflowRuleSetDefinition
-from gap_logic import RequirementsGapQuestionGenerator
+from gap_logic import LlmGapQuestionGenerator, RequirementsGapQuestionGenerator, _parse_numbered_question_list
 
 
 def _load_incomplete_ticket_samples() -> dict:
@@ -135,3 +135,144 @@ def test_question_generator_loads_workflow_rule_set_configuration():
         "What custom follow-up should the Product Owner provide?"
     )
     assert clarification_questions == ["What business outcome should this custom workflow achieve?"]
+
+
+# ── LlmGapQuestionGenerator ──────────────────────────────────────────────────
+
+class _FakeLlmClient:
+    """Mock text LLM client for gap question tests."""
+
+    def __init__(self, response_text: str):
+        self.response_text = response_text
+        self.calls: list[str] = []
+
+    def generate_text(self, prompt: str) -> str:
+        self.calls.append(prompt)
+        return self.response_text
+
+
+def test_llm_gap_generator_returns_ticket_specific_questions():
+    """GIVEN an LLM that returns a numbered list WHEN generating THEN those questions are returned."""
+    llm_response = (
+        "1. What approval limit should trigger a director escalation for this Slack workflow?\n"
+        "2. Which Workday expense types should be excluded from the Slack routing path?\n"
+        "3. What rejection reason categories must the manager choose from in the Slack card?"
+    )
+    fake_llm = _FakeLlmClient(llm_response)
+    generator = LlmGapQuestionGenerator(llm_text_client=fake_llm, max_questions=4)
+
+    questions = generator.generate_questions(
+        ticket_title="Enable Slack approval flow for manager expense sign-off",
+        ticket_description="Route Workday expense approvals to Slack DMs for North America managers.",
+        missing_criteria=["Acceptance Criteria", "System Constraints", "Business Value"],
+    )
+
+    assert len(questions) == 3
+    assert "director escalation" in questions[0]
+    assert "Workday" in questions[1]
+    assert "rejection reason" in questions[2]
+    # Verify the LLM received ticket context in the prompt
+    assert "Enable Slack approval flow" in fake_llm.calls[0]
+    assert "Acceptance Criteria" in fake_llm.calls[0]
+
+
+def test_llm_gap_generator_includes_ticket_title_and_description_in_prompt():
+    """GIVEN a ticket WHEN prompting the LLM THEN both title and description appear in the prompt."""
+    fake_llm = _FakeLlmClient("1. What is the business value?")
+    generator = LlmGapQuestionGenerator(llm_text_client=fake_llm)
+
+    generator.generate_questions(
+        ticket_title="Automate expense approvals",
+        ticket_description="Managers log into the portal to approve expenses manually.",
+        missing_criteria=["Business Value"],
+    )
+
+    assert "Automate expense approvals" in fake_llm.calls[0]
+    assert "Managers log into the portal" in fake_llm.calls[0]
+
+
+def test_llm_gap_generator_falls_back_to_templates_on_llm_failure():
+    """GIVEN an LLM that raises an exception WHEN generating THEN template questions are returned."""
+    class _FailingLlmClient:
+        def generate_text(self, prompt: str) -> str:
+            raise RuntimeError("LLM unreachable")
+
+    generator = LlmGapQuestionGenerator(llm_text_client=_FailingLlmClient())
+    questions = generator.generate_questions(
+        ticket_title="Access control change",
+        ticket_description="Need RBAC updates for the finance team inbox.",
+        missing_criteria=["Business Value", "User Persona"],
+    )
+
+    assert len(questions) >= 1
+    # Should still get template questions, not an empty list
+    assert all(isinstance(q, str) and q for q in questions)
+
+
+def test_llm_gap_generator_falls_back_to_templates_on_unparseable_response():
+    """GIVEN an LLM that returns prose instead of a numbered list WHEN generating THEN templates are used."""
+    fake_llm = _FakeLlmClient("Sure, I would be happy to help you with that request!")
+    generator = LlmGapQuestionGenerator(llm_text_client=fake_llm)
+
+    questions = generator.generate_questions(
+        ticket_title="Inventory sync",
+        ticket_description="Need to sync inventory data from ERP to the warehouse system.",
+        missing_criteria=["Acceptance Criteria"],
+    )
+
+    assert len(questions) >= 1
+
+
+def test_llm_gap_generator_returns_empty_list_for_no_missing_criteria():
+    """GIVEN no missing criteria WHEN generating THEN empty list is returned without LLM call."""
+    fake_llm = _FakeLlmClient("1. This should never be called.")
+    generator = LlmGapQuestionGenerator(llm_text_client=fake_llm)
+
+    questions = generator.generate_questions(
+        ticket_title="Complete ticket",
+        ticket_description="All DoR criteria satisfied.",
+        missing_criteria=[],
+    )
+
+    assert questions == []
+    assert len(fake_llm.calls) == 0
+
+
+def test_llm_gap_generator_respects_max_questions_limit():
+    """GIVEN an LLM that returns five questions WHEN max is three THEN only three are returned."""
+    llm_response = (
+        "1. First question about the ticket.\n"
+        "2. Second question about requirements.\n"
+        "3. Third question about constraints.\n"
+        "4. Fourth question that exceeds the limit.\n"
+        "5. Fifth question that should be dropped."
+    )
+    fake_llm = _FakeLlmClient(llm_response)
+    generator = LlmGapQuestionGenerator(llm_text_client=fake_llm, max_questions=3)
+
+    questions = generator.generate_questions(
+        ticket_title="Any ticket",
+        ticket_description="Any description.",
+        missing_criteria=["Business Value", "User Persona", "Acceptance Criteria"],
+    )
+
+    assert len(questions) == 3
+
+
+def test_parse_numbered_question_list_handles_varied_formats():
+    """GIVEN different numbering styles WHEN parsed THEN all are extracted correctly."""
+    raw_response = (
+        "1. First question with a period.\n"
+        "2) Second question with a parenthesis.\n"
+        "  3. Third question with leading whitespace.\n"
+        "Not a question line.\n"
+        "4. Fourth and final question."
+    )
+
+    questions = _parse_numbered_question_list(raw_response, max_questions=10)
+
+    assert len(questions) == 4
+    assert questions[0] == "First question with a period."
+    assert questions[1] == "Second question with a parenthesis."
+    assert questions[2] == "Third question with leading whitespace."
+    assert questions[3] == "Fourth and final question."

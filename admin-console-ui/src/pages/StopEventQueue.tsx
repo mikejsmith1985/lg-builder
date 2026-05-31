@@ -2,6 +2,7 @@
 import React, { useEffect, useState } from 'react';
 import { getStopEvents, reopenStopEventDecision, submitStopEventDecision } from '../api/client';
 import type { ApprovalPayload, StopEvent } from '../types';
+import { InfoTip } from '../components/Tooltip';
 
 // ── Constants ──
 
@@ -9,10 +10,10 @@ const TRUNCATE_ID_LENGTH = 8;
 const STOP_EVENT_REFRESH_INTERVAL_MS = 5_000;
 
 const STATUS_BADGE_CLASS_MAP: Record<StopEvent['status'], string> = {
-  pending: 'bg-orange-100 text-orange-800',
-  approved: 'bg-green-100 text-green-800',
-  modified: 'bg-yellow-100 text-yellow-800',
-  rejected: 'bg-red-100 text-red-800',
+  pending: 'bg-amber-400/10 text-amber-400 border border-amber-400/30',
+  approved: 'bg-emerald-400/10 text-emerald-400 border border-emerald-400/30',
+  modified: 'bg-indigo-400/10 text-indigo-400 border border-indigo-400/30',
+  rejected: 'bg-rose-400/10 text-rose-400 border border-rose-400/30',
 };
 
 const STATUS_LABEL_MAP: Record<StopEvent['status'], string> = {
@@ -24,16 +25,10 @@ const STATUS_LABEL_MAP: Record<StopEvent['status'], string> = {
 
 // ── Utility Functions ──
 
-/**
- * formatDate — convert ISO date string to human-readable format
- */
 function formatDate(dateString: string): string {
   return new Date(dateString).toLocaleString();
 }
 
-/**
- * truncateId — shorten ID to first N characters with ellipsis
- */
 function truncateId(id: string): string {
   if (id.length <= TRUNCATE_ID_LENGTH) {
     return id;
@@ -43,15 +38,12 @@ function truncateId(id: string): string {
 
 // ── Sub-Components ──
 
-/**
- * StatusBadge — displays color-coded badge for stop event status
- */
 function StatusBadge({ status }: { status: StopEvent['status'] }) {
   const badgeClass = STATUS_BADGE_CLASS_MAP[status];
   const statusLabel = STATUS_LABEL_MAP[status];
-
   return (
-    <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium ${badgeClass}`}>
+    <span className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-xs font-medium ${badgeClass}`}>
+      {status === 'pending' && <span className="w-1 h-1 bg-amber-400 rounded-full animate-pulse" />}
       {statusLabel}
     </span>
   );
@@ -64,9 +56,6 @@ interface ReviewPanelProps {
   isSubmitting: boolean;
 }
 
-/**
- * ReviewPanel — right-side drawer for reviewing and acting on pending stop events
- */
 function ReviewPanel({ event, onSubmit, onClose, isSubmitting }: ReviewPanelProps) {
   const [selectedAction, setSelectedAction] = useState<ApprovalPayload['action']>('approve');
   const [responderEmail, setResponderEmail] = useState('');
@@ -76,20 +65,14 @@ function ReviewPanel({ event, onSubmit, onClose, isSubmitting }: ReviewPanelProp
   const isApproveAction = selectedAction === 'approve';
   const isModifyAction = selectedAction === 'modify';
 
-  /**
-   * handleSubmit — validate form and submit approval/rejection decision
-   */
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setValidationError('');
 
-    // Validate responder ID not empty (email or username)
     if (!responderEmail.trim()) {
       setValidationError('Please enter your name or email');
       return;
     }
-
-    // Validate comments not empty
     if (!comments.trim()) {
       setValidationError('Comments are required');
       return;
@@ -105,10 +88,10 @@ function ReviewPanel({ event, onSubmit, onClose, isSubmitting }: ReviewPanelProp
   };
 
   const submitButtonClass = isApproveAction
-    ? 'bg-green-600 hover:bg-green-700 text-white'
+    ? 'bg-emerald-500 hover:bg-emerald-400 text-gray-950 font-semibold'
     : isModifyAction
-      ? 'bg-yellow-600 hover:bg-yellow-700 text-white'
-      : 'bg-red-600 hover:bg-red-700 text-white';
+      ? 'bg-indigo-500 hover:bg-indigo-400 text-gray-950 font-semibold'
+      : 'bg-rose-500/10 hover:bg-rose-500/20 text-rose-400 border border-rose-500/30';
 
   const submitButtonText = isSubmitting
     ? (isApproveAction ? 'Approving...' : isModifyAction ? 'Submitting...' : 'Rejecting...')
@@ -117,20 +100,20 @@ function ReviewPanel({ event, onSubmit, onClose, isSubmitting }: ReviewPanelProp
   return (
     <div className="fixed inset-0 overflow-hidden z-50">
       {/* Backdrop */}
-      <div 
-        className="bg-black bg-opacity-30 absolute inset-0" 
+      <div
+        className="bg-black/60 backdrop-blur-sm absolute inset-0"
         onClick={onClose}
         aria-hidden="true"
       />
-      
+
       {/* Panel */}
-      <div className="absolute right-0 top-0 h-full w-full max-w-md bg-white shadow-xl flex flex-col">
+      <div className="absolute right-0 top-0 h-full w-full max-w-md bg-gray-900 border-l border-gray-800 shadow-2xl flex flex-col">
         {/* Header */}
-        <div className="px-6 py-4 border-b border-gray-200 flex items-center justify-between">
-          <h3 className="text-lg font-semibold text-gray-900">Review Stop Event</h3>
+        <div className="px-6 py-4 border-b border-gray-800 flex items-center justify-between">
+          <h3 className="text-base font-semibold text-gray-50">Review Stop Event</h3>
           <button
             onClick={onClose}
-            className="text-gray-400 hover:text-gray-500 text-2xl leading-none"
+            className="text-gray-400 hover:text-gray-200 text-2xl leading-none transition-colors"
             aria-label="Close panel"
           >
             ×
@@ -138,165 +121,152 @@ function ReviewPanel({ event, onSubmit, onClose, isSubmitting }: ReviewPanelProp
         </div>
 
         {/* Info Section */}
-        <div className="px-6 py-4 bg-gray-50 border-b border-gray-200">
+        <div className="px-6 py-4 bg-gray-800/50 border-b border-gray-800 overflow-y-auto max-h-[55vh]">
           <div className="space-y-2 text-sm">
-            <div>
-              <span className="font-medium text-gray-700">Workflow:</span>
-              <span className="ml-2 text-gray-900">{event.workflowName}</span>
+            <div className="flex gap-2">
+              <span className="text-gray-500 font-medium min-w-[80px]">Workflow:</span>
+              <span className="text-gray-100">{event.workflowName}</span>
             </div>
-            <div>
-              <span className="font-medium text-gray-700">Reason:</span>
-              <span className="ml-2 text-gray-900">{event.reason}</span>
+            <div className="flex gap-2">
+              <span className="text-gray-500 font-medium min-w-[80px]">Reason:</span>
+              <span className="text-gray-100">{event.reason}</span>
             </div>
             {event.summary && (
-              <div>
-                <span className="font-medium text-gray-700">Summary:</span>
-                <span className="ml-2 text-gray-900">{event.summary}</span>
+              <div className="flex gap-2">
+                <span className="text-gray-500 font-medium min-w-[80px]">Summary:</span>
+                <span className="text-gray-100">{event.summary}</span>
               </div>
             )}
             {event.checkpointId && (
-              <div>
-                <span className="font-medium text-gray-700">Checkpoint:</span>
-                <span className="ml-2 font-mono text-xs text-gray-500">{event.checkpointId}</span>
+              <div className="flex gap-2">
+                <span className="text-gray-500 font-medium min-w-[80px]">Checkpoint:</span>
+                <span className="font-mono text-xs text-cyan-400">{event.checkpointId}</span>
               </div>
             )}
             {event.payload.workflowStatus && (
-              <div>
-                <span className="font-medium text-gray-700">Workflow stage:</span>
-                <span className="ml-2 inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium bg-blue-100 text-blue-800">
+              <div className="flex gap-2">
+                <span className="text-gray-500 font-medium min-w-[80px]">Stage:</span>
+                <span className="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium bg-indigo-400/10 text-indigo-400 border border-indigo-400/30">
                   {event.payload.workflowStatus}
                 </span>
               </div>
             )}
-            <div>
-              <span className="font-medium text-gray-700">Created:</span>
-              <span className="ml-2 text-gray-900">{formatDate(event.createdAt)}</span>
+            <div className="flex gap-2">
+              <span className="text-gray-500 font-medium min-w-[80px]">Created:</span>
+              <span className="text-gray-300 text-xs">{formatDate(event.createdAt)}</span>
             </div>
             {event.payload.conversationStatus && (
-              <div>
-                <span className="font-medium text-gray-700">Conversation status:</span>
-                <span className="ml-2 text-gray-900">{event.payload.conversationStatus}</span>
+              <div className="flex gap-2">
+                <span className="text-gray-500 font-medium min-w-[80px]">Conv. Status:</span>
+                <span className="text-gray-300">{event.payload.conversationStatus}</span>
               </div>
             )}
             {event.payload.escalationState && (
-              <div>
-                <span className="font-medium text-gray-700">Escalation state:</span>
-                <span className="ml-2 text-gray-900">{event.payload.escalationState}</span>
+              <div className="flex gap-2">
+                <span className="text-gray-500 font-medium min-w-[80px]">Escalation:</span>
+                <span className="text-gray-300">{event.payload.escalationState}</span>
               </div>
             )}
           </div>
+
           {event.payload.lifecycleTimeline && event.payload.lifecycleTimeline.length > 0 && (
-            <div className="mt-4 rounded-lg border border-gray-200 bg-white p-4">
-              <p className="text-sm font-semibold text-gray-900">Lifecycle Timeline</p>
-              <ol className="mt-2 space-y-2">
+            <div className="mt-4 rounded-lg border border-gray-700 bg-gray-900 p-4">
+              <p className="text-xs font-semibold text-gray-300 uppercase tracking-wider mb-2">Lifecycle Timeline</p>
+              <ol className="space-y-2">
                 {event.payload.lifecycleTimeline.map((timelineStep, timelineIndex) => (
                   <li
                     key={`${timelineStep.stage}-${timelineStep.timestamp}-${timelineIndex}`}
-                    className="rounded-md border border-gray-100 bg-gray-50 px-3 py-2"
+                    className="rounded-md border border-gray-800 bg-gray-800/50 px-3 py-2"
                   >
-                    <p className="text-sm font-medium text-gray-900">{timelineStep.stage}</p>
+                    <p className="text-sm font-medium text-gray-200">{timelineStep.stage}</p>
                     <p className="text-xs text-gray-500">{formatDate(timelineStep.timestamp)}</p>
-                    {timelineStep.actorName ? (
-                      <p className="text-xs text-gray-600">Actor: {timelineStep.actorName}</p>
-                    ) : null}
-                    {timelineStep.notes ? (
-                      <p className="text-xs text-gray-600">{timelineStep.notes}</p>
-                    ) : null}
+                    {timelineStep.actorName && (
+                      <p className="text-xs text-gray-400">Actor: {timelineStep.actorName}</p>
+                    )}
+                    {timelineStep.notes && (
+                      <p className="text-xs text-gray-400">{timelineStep.notes}</p>
+                    )}
                   </li>
                 ))}
               </ol>
             </div>
           )}
+
           {event.payload.gapAnalysis?.questions.length ? (
-            <div className="mt-4 rounded-lg border border-orange-200 bg-orange-50 p-4">
-              <p className="text-sm font-semibold text-orange-900">Gap Questions sent to Product Owner channel</p>
-              <ol className="mt-2 list-decimal space-y-1 pl-5 text-sm text-orange-900">
+            <div className="mt-4 rounded-lg border border-amber-400/30 bg-amber-400/5 p-4">
+              <p className="text-xs font-semibold text-amber-300 uppercase tracking-wider mb-2">Gap Questions sent to Product Owner channel</p>
+              <ol className="space-y-1 list-decimal pl-5 text-sm text-amber-200">
                 {event.payload.gapAnalysis.questions.map((question) => (
                   <li key={`${question.relatedCriterion}-${question.questionText}`}>
                     {question.questionText}
                     {question.relatedCriterion && (
-                      <span className="ml-1 text-xs text-orange-700">({question.relatedCriterion})</span>
+                      <span className="ml-1 text-xs text-amber-400/70">({question.relatedCriterion})</span>
                     )}
                   </li>
                 ))}
               </ol>
             </div>
           ) : null}
+
           {event.payload.poResponses ? (
-            <div className="mt-4 rounded-lg border border-green-200 bg-green-50 p-4">
-              <p className="text-sm font-semibold text-green-900">Product Owner Response</p>
-              <p className="mt-2 whitespace-pre-wrap text-sm text-green-900">{event.payload.poResponses}</p>
+            <div className="mt-4 rounded-lg border border-emerald-400/30 bg-emerald-400/5 p-4">
+              <p className="text-xs font-semibold text-emerald-300 uppercase tracking-wider mb-2">Product Owner Response</p>
+              <p className="whitespace-pre-wrap text-sm text-emerald-200">{event.payload.poResponses}</p>
               {event.payload.approvalResponderName && (
-                <p className="mt-2 text-xs text-green-700">
+                <p className="mt-2 text-xs text-emerald-400/70">
                   Responded by {event.payload.approvalResponderName}
                 </p>
               )}
             </div>
           ) : event.payload.poQuestions.length > 0 ? (
-            <p className="mt-4 text-sm font-medium text-orange-700">Waiting for a Product Owner reply...</p>
+            <p className="mt-4 text-sm font-medium text-amber-400">Waiting for a Product Owner reply...</p>
           ) : null}
         </div>
 
         {/* Form Section */}
         <div className="flex-1 overflow-y-auto px-6 py-6">
-          <form onSubmit={handleSubmit} className="space-y-6">
+          <form onSubmit={handleSubmit} className="space-y-5">
             {/* Action Radio Buttons */}
             <div>
-              <label className="block text-sm font-medium text-gray-700 mb-3">
+              <label className="block text-xs font-medium text-gray-400 uppercase tracking-wider mb-3">
                 Decision
               </label>
               <div className="space-y-2">
-                <label className="flex items-center">
-                  <input
-                    type="radio"
-                    name="action"
-                    value="approve"
-                    checked={selectedAction === 'approve'}
-                    onChange={() => setSelectedAction('approve')}
-                    className="h-4 w-4 text-green-600 border-gray-300 focus:ring-green-500"
-                    disabled={isSubmitting}
-                  />
-                  <span className="ml-2 text-sm text-gray-900">Approve</span>
-                </label>
-                <label className="flex items-center">
-                  <input
-                    type="radio"
-                    name="action"
-                    value="reject"
-                    checked={selectedAction === 'reject'}
-                    onChange={() => setSelectedAction('reject')}
-                    className="h-4 w-4 text-red-600 border-gray-300 focus:ring-red-500"
-                    disabled={isSubmitting}
-                  />
-                  <span className="ml-2 text-sm text-gray-900">Reject</span>
-                </label>
-                <label className="flex items-center">
-                  <input
-                    type="radio"
-                    name="action"
-                    value="modify"
-                    checked={selectedAction === 'modify'}
-                    onChange={() => setSelectedAction('modify')}
-                    className="h-4 w-4 text-yellow-600 border-gray-300 focus:ring-yellow-500"
-                    disabled={isSubmitting}
-                  />
-                  <span className="ml-2 text-sm text-gray-900">Modify (needs changes)</span>
-                </label>
+                {(
+                  [
+                    { value: 'approve', label: 'Approve', color: 'text-emerald-400' },
+                    { value: 'reject', label: 'Reject', color: 'text-rose-400' },
+                    { value: 'modify', label: 'Modify (needs changes)', color: 'text-indigo-400' },
+                  ] as const
+                ).map(({ value, label, color }) => (
+                  <label key={value} className="flex items-center gap-2 cursor-pointer">
+                    <input
+                      type="radio"
+                      name="action"
+                      value={value}
+                      checked={selectedAction === value}
+                      onChange={() => setSelectedAction(value)}
+                      className="accent-cyan-400"
+                      disabled={isSubmitting}
+                    />
+                    <span className={`text-sm ${color}`}>{label}</span>
+                  </label>
+                ))}
               </div>
             </div>
 
             {/* Responder Email */}
             <div>
-              <label htmlFor="responderEmail" className="block text-sm font-medium text-gray-700 mb-1">
-                Your ID (email or username) <span className="text-red-500">*</span>
+              <label htmlFor="responderEmail" className="block text-xs font-medium text-gray-400 uppercase tracking-wider mb-1.5">
+                Your ID (email or username) <span className="text-rose-400">*</span>
               </label>
               <input
                 type="text"
                 id="responderEmail"
                 value={responderEmail}
                 onChange={(e) => setResponderEmail(e.target.value)}
-                className="w-full px-3 py-2 border border-gray-300 rounded-md shadow-sm focus:outline-none focus:ring-blue-500 focus:border-blue-500"
-                placeholder="your.name@example.com or chat-username"
+                className="w-full px-3 py-2 bg-gray-800 border border-gray-700 rounded-lg text-sm text-gray-100 placeholder-gray-500 focus:outline-none focus:ring-2 focus:ring-cyan-500 focus:border-cyan-500"
+                placeholder="your.name@example.com"
                 required
                 disabled={isSubmitting}
               />
@@ -304,15 +274,15 @@ function ReviewPanel({ event, onSubmit, onClose, isSubmitting }: ReviewPanelProp
 
             {/* Comments */}
             <div>
-              <label htmlFor="comments" className="block text-sm font-medium text-gray-700 mb-1">
-                Comments <span className="text-red-500">*</span>
+              <label htmlFor="comments" className="block text-xs font-medium text-gray-400 uppercase tracking-wider mb-1.5">
+                Comments <span className="text-rose-400">*</span>
               </label>
               <textarea
                 id="comments"
                 value={comments}
                 onChange={(e) => setComments(e.target.value)}
                 rows={4}
-                className="w-full px-3 py-2 border border-gray-300 rounded-md shadow-sm focus:outline-none focus:ring-blue-500 focus:border-blue-500"
+                className="w-full px-3 py-2 bg-gray-800 border border-gray-700 rounded-lg text-sm text-gray-100 placeholder-gray-500 focus:outline-none focus:ring-2 focus:ring-cyan-500 focus:border-cyan-500"
                 placeholder="Enter your review comments..."
                 required
                 disabled={isSubmitting}
@@ -321,7 +291,7 @@ function ReviewPanel({ event, onSubmit, onClose, isSubmitting }: ReviewPanelProp
 
             {/* Validation Error */}
             {validationError && (
-              <div className="text-sm text-red-600 bg-red-50 px-3 py-2 rounded-md">
+              <div className="text-sm text-rose-400 bg-rose-400/10 border border-rose-400/30 px-3 py-2 rounded-lg">
                 {validationError}
               </div>
             )}
@@ -331,7 +301,7 @@ function ReviewPanel({ event, onSubmit, onClose, isSubmitting }: ReviewPanelProp
               <button
                 type="submit"
                 disabled={isSubmitting}
-                className={`flex-1 px-4 py-2 rounded-md font-medium transition-colors disabled:opacity-50 disabled:cursor-not-allowed ${submitButtonClass}`}
+                className={`flex-1 px-4 py-2 rounded-lg text-sm font-medium transition-all duration-150 disabled:opacity-50 disabled:cursor-not-allowed ${submitButtonClass}`}
               >
                 {submitButtonText}
               </button>
@@ -339,7 +309,7 @@ function ReviewPanel({ event, onSubmit, onClose, isSubmitting }: ReviewPanelProp
                 type="button"
                 onClick={onClose}
                 disabled={isSubmitting}
-                className="px-4 py-2 border border-gray-300 rounded-md text-gray-700 bg-white hover:bg-gray-50 font-medium transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+                className="px-4 py-2 bg-gray-800 hover:bg-gray-700 border border-gray-700 rounded-lg text-gray-200 text-sm font-medium transition-colors disabled:opacity-50"
               >
                 Cancel
               </button>
@@ -358,11 +328,10 @@ interface EventTableProps {
   showReopenButton?: boolean;
   onReopen?: (event: StopEvent) => Promise<void>;
   isReopening?: boolean;
+  emptyMessage?: string;
+  emptySubMessage?: string;
 }
 
-/**
- * EventTable — displays stop events in a structured table format
- */
 function EventTable({
   events,
   showReviewButton,
@@ -370,68 +339,98 @@ function EventTable({
   showReopenButton = false,
   onReopen,
   isReopening = false,
+  emptyMessage = 'No events to display',
+  emptySubMessage,
 }: EventTableProps) {
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+
+  const handleCopyId = (id: string) => {
+    void navigator.clipboard.writeText(id);
+    setCopiedId(id);
+    window.setTimeout(() => setCopiedId(null), 1500);
+  };
+
   if (events.length === 0) {
     return (
-      <div className="text-center py-8 text-gray-500">
-        No events to display
+      <div className="text-center py-12">
+        <p className="text-4xl mb-3">🎉</p>
+        <p className="text-sm font-medium text-gray-300">{emptyMessage}</p>
+        {emptySubMessage && <p className="text-xs text-gray-500 mt-1">{emptySubMessage}</p>}
       </div>
     );
   }
 
   return (
     <div className="overflow-x-auto">
-      <table className="min-w-full divide-y divide-gray-200">
-        <thead className="bg-gray-50">
-          <tr>
-            <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
-              ID
+      <table className="min-w-full">
+        <thead>
+          <tr className="border-b border-gray-800">
+            <th className="px-6 py-3 text-left">
+              <span className="text-xs font-medium text-gray-500 uppercase tracking-wider flex items-center">
+                ID
+                <InfoTip tip="A short ID that identifies this stop event. Click it to copy the full ID to your clipboard." />
+              </span>
             </th>
-            <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
-              Workflow
+            <th className="px-6 py-3 text-left">
+              <span className="text-xs font-medium text-gray-500 uppercase tracking-wider">Workflow</span>
             </th>
-            <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
-              Reason
+            <th className="px-6 py-3 text-left">
+              <span className="text-xs font-medium text-gray-500 uppercase tracking-wider flex items-center">
+                Reason
+                <InfoTip tip="Why the AI stopped and asked for human input — usually because the ticket is missing key information." />
+              </span>
             </th>
-            <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
-              Created At
+            <th className="px-6 py-3 text-left">
+              <span className="text-xs font-medium text-gray-500 uppercase tracking-wider flex items-center">
+                Created At
+                <InfoTip tip="When the AI paused and sent this to the approval queue." />
+              </span>
             </th>
-            <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
-              Status
+            <th className="px-6 py-3 text-left">
+              <span className="text-xs font-medium text-gray-500 uppercase tracking-wider flex items-center">
+                Status
+                <InfoTip tip="Pending = waiting for your decision. Approved/Modified/Rejected = already handled." />
+              </span>
             </th>
             {(showReviewButton || showReopenButton) && (
-              <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
-                Actions
+              <th className="px-6 py-3 text-left">
+                <span className="text-xs font-medium text-gray-500 uppercase tracking-wider">Actions</span>
               </th>
             )}
           </tr>
         </thead>
-        <tbody className="bg-white divide-y divide-gray-200">
+        <tbody className="divide-y divide-gray-800/50">
           {events.map((event) => (
-            <tr key={event.id} className="hover:bg-gray-50">
-              <td className="px-6 py-4 whitespace-nowrap text-sm font-mono text-gray-900" title={event.id}>
-                {truncateId(event.id)}
+            <tr key={event.id} className="hover:bg-gray-800/30 transition-colors">
+              <td className="px-6 py-4 whitespace-nowrap" title={event.id}>
+                <button
+                  onClick={() => handleCopyId(event.id)}
+                  className="font-mono text-xs text-cyan-400 hover:text-cyan-300 transition-colors"
+                  title="Click to copy full ID"
+                >
+                  {copiedId === event.id ? 'Copied!' : truncateId(event.id)}
+                </button>
               </td>
-              <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-900">
+              <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-200">
                 {event.workflowName}
               </td>
-              <td className="px-6 py-4 text-sm text-gray-900">
-                <div>{event.reason}</div>
-                {event.summary && <div className="mt-1 text-xs text-gray-500">{event.summary}</div>}
+              <td className="px-6 py-4 text-sm text-gray-300 max-w-[200px]">
+                <div className="truncate">{event.reason}</div>
+                {event.summary && <div className="mt-0.5 text-xs text-gray-500 truncate">{event.summary}</div>}
               </td>
-              <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-500">
+              <td className="px-6 py-4 whitespace-nowrap text-xs text-gray-500">
                 {formatDate(event.createdAt)}
               </td>
-              <td className="px-6 py-4 whitespace-nowrap text-sm">
+              <td className="px-6 py-4 whitespace-nowrap">
                 <StatusBadge status={event.status} />
               </td>
               {(showReviewButton || showReopenButton) && (
-                <td className="px-6 py-4 whitespace-nowrap text-sm">
+                <td className="px-6 py-4 whitespace-nowrap">
                   <div className="flex items-center gap-2">
                     {showReviewButton ? (
                       <button
                         onClick={() => onReview(event)}
-                        className="text-xs bg-blue-100 text-blue-800 px-3 py-1 rounded-md hover:bg-blue-200 transition-colors"
+                        className="text-xs bg-cyan-500/10 text-cyan-400 border border-cyan-500/30 px-3 py-1.5 rounded-lg hover:bg-cyan-500/20 transition-colors"
                       >
                         Review
                       </button>
@@ -440,7 +439,7 @@ function EventTable({
                       <button
                         onClick={() => void onReopen(event)}
                         disabled={isReopening}
-                        className="text-xs bg-amber-100 text-amber-800 px-3 py-1 rounded-md hover:bg-amber-200 transition-colors disabled:opacity-50"
+                        className="text-xs bg-amber-400/10 text-amber-400 border border-amber-400/30 px-3 py-1.5 rounded-lg hover:bg-amber-400/20 transition-colors disabled:opacity-50"
                       >
                         Reopen
                       </button>
@@ -458,9 +457,6 @@ function EventTable({
 
 // ── Main Component ──
 
-/**
- * StopEventQueue — main page component for managing workflow stop event approvals
- */
 export default function StopEventQueue() {
   const [allEvents, setAllEvents] = useState<StopEvent[]>([]);
   const [isLoading, setIsLoading] = useState(true);
@@ -471,9 +467,6 @@ export default function StopEventQueue() {
 
   const isPanelOpen = selectedEvent !== null;
 
-  /**
-   * fetchStopEventList — load all stop events from the API
-   */
   const fetchStopEventList = async (shouldShowLoadingState: boolean = true) => {
     if (shouldShowLoadingState) {
       setIsLoading(true);
@@ -491,9 +484,6 @@ export default function StopEventQueue() {
     }
   };
 
-  /**
-   * handleSubmitDecision — process approval or rejection decision for a stop event
-   */
   const handleSubmitDecision = async (payload: ApprovalPayload) => {
     if (!selectedEvent) return;
 
@@ -511,16 +501,10 @@ export default function StopEventQueue() {
     }
   };
 
-  /**
-   * handleReviewEvent — open review panel for selected event
-   */
   const handleReviewEvent = (event: StopEvent) => {
     setSelectedEvent(event);
   };
 
-  /**
-   * handleReopenEvent — returns a rejected event to pending review for another PO cycle.
-   */
   const handleReopenEvent = async (event: StopEvent) => {
     setIsReopening(true);
     setErrorMessage(null);
@@ -534,9 +518,6 @@ export default function StopEventQueue() {
     }
   };
 
-  /**
-   * handleClosePanel — close review panel
-   */
   const handleClosePanel = () => {
     if (!isSubmitting) {
       setSelectedEvent(null);
@@ -559,19 +540,26 @@ export default function StopEventQueue() {
   const hasResolvedEvents = resolvedEvents.length > 0;
 
   return (
-    <div className="p-6">
-      <h1 className="text-2xl font-bold text-gray-900 mb-6">Stop Event Queue</h1>
+    <div className="space-y-6">
+      <div>
+        <h1 className="text-2xl font-semibold text-gray-50">Stop Event Queue</h1>
+        <p className="text-sm text-gray-400 mt-1">
+          Review tickets the AI has paused on and decide what to do next
+        </p>
+      </div>
 
       {/* Loading State */}
       {isLoading && (
-        <div className="flex justify-center items-center py-12">
-          <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-blue-600"></div>
+        <div className="space-y-3">
+          {[1, 2, 3].map((i) => (
+            <div key={i} className="h-14 bg-gray-900 border border-gray-800 rounded-xl animate-pulse" />
+          ))}
         </div>
       )}
 
       {/* Error State */}
       {errorMessage && (
-        <div className="bg-red-50 border border-red-200 text-red-800 px-4 py-3 rounded-md mb-6">
+        <div className="bg-rose-400/10 border border-rose-400/30 text-rose-400 px-4 py-3 rounded-xl text-sm">
           <strong className="font-semibold">Error:</strong> {errorMessage}
         </div>
       )}
@@ -580,20 +568,22 @@ export default function StopEventQueue() {
       {!isLoading && (
         <>
           {/* Pending Events Section */}
-          <section className="mb-8">
-            <h2 className="text-xl font-semibold text-gray-900 mb-4 flex items-center gap-2">
-              Pending Events
+          <section>
+            <div className="flex items-center gap-2 mb-3">
+              <h2 className="text-xs font-medium text-gray-400 uppercase tracking-wider">Pending Events</h2>
               {hasPendingEvents && (
-                <span className="inline-flex items-center justify-center px-2 py-1 text-xs font-bold leading-none text-white bg-orange-600 rounded-full">
+                <span className="inline-flex items-center justify-center px-2 py-0.5 text-xs font-bold text-gray-950 bg-amber-400 rounded-full animate-pulse">
                   {pendingEvents.length}
                 </span>
               )}
-            </h2>
-            <div className="bg-white shadow-sm rounded-lg border border-gray-200">
+            </div>
+            <div className="bg-gray-900 border border-gray-800 rounded-xl shadow-lg shadow-black/20 overflow-hidden">
               <EventTable
                 events={pendingEvents}
                 showReviewButton={true}
                 onReview={handleReviewEvent}
+                emptyMessage="No tickets waiting for review!"
+                emptySubMessage="The AI is processing everything automatically."
               />
             </div>
           </section>
@@ -601,8 +591,8 @@ export default function StopEventQueue() {
           {/* Resolved Events Section */}
           {hasResolvedEvents && (
             <section>
-              <h2 className="text-xl font-semibold text-gray-900 mb-4">Resolved Events</h2>
-              <div className="bg-white shadow-sm rounded-lg border border-gray-200">
+              <h2 className="text-xs font-medium text-gray-400 uppercase tracking-wider mb-3">Resolved Events</h2>
+              <div className="bg-gray-900 border border-gray-800 rounded-xl shadow-lg shadow-black/20 overflow-hidden">
                 <EventTable
                   events={resolvedEvents}
                   showReviewButton={false}
@@ -610,6 +600,7 @@ export default function StopEventQueue() {
                   showReopenButton={true}
                   onReopen={handleReopenEvent}
                   isReopening={isReopening}
+                  emptyMessage="No resolved events yet"
                 />
               </div>
             </section>

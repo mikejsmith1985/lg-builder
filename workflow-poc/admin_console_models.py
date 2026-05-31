@@ -98,7 +98,7 @@ class WorkflowRuleSetDefinition:
     def from_default_poc_behavior(cls) -> WorkflowRuleSetDefinition:
         """Create a rule set that matches the current hardcoded POC behavior."""
         return cls(
-            validation_min_llm_words=20,
+            validation_min_llm_words=5,
             validation_business_value_keywords=(
                 "business value",
                 "roi",
@@ -408,6 +408,49 @@ class WorkflowStopResponse:
         return response_payload
 
 
+# ── Execution log event type constants ───────────────────────────────────────
+
+LOG_EVENT_WORKFLOW_STARTED = "workflow_started"
+LOG_EVENT_WORKFLOW_RESUMED = "workflow_resumed"
+LOG_EVENT_WORKFLOW_COMPLETED = "workflow_completed"
+LOG_EVENT_WORKFLOW_FAILED = "workflow_failed"
+LOG_EVENT_DOR_VALIDATION = "dor_validation"
+LOG_EVENT_GAP_ANALYSIS = "gap_analysis"
+LOG_EVENT_HITL_CHECKPOINT = "hitl_checkpoint_created"
+LOG_EVENT_DISCORD_REPLY = "discord_reply_received"
+LOG_EVENT_LLM_CLASSIFIED = "llm_classified"
+LOG_EVENT_CHECKPOINT_RESOLVED = "checkpoint_resolved"
+LOG_EVENT_CLARIFICATION_SENT = "clarification_sent"
+LOG_EVENT_SLA_BREACH = "sla_breach"
+
+LOG_LEVEL_INFO = "info"
+LOG_LEVEL_SUCCESS = "success"
+LOG_LEVEL_WARNING = "warning"
+LOG_LEVEL_ERROR = "error"
+
+
+@dataclass(frozen=True)
+class WorkflowExecutionLogEntry:
+    """A single timestamped event in the workflow execution log.
+
+    Written by the workflow runner and bridge processes; read by the admin console
+    frontend to show a live conversation timeline for each ticket.
+    """
+
+    ticket_id: str
+    level: str
+    event_type: str
+    message: str
+    checkpoint_id: str | None = None
+    actor: str | None = None
+    detail: dict[str, Any] = field(default_factory=dict)
+    log_id: str = field(default_factory=lambda: f"log_{uuid4().hex[:12]}")
+    created_at: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
 # ── Infrastructure connection configuration models ────────────────────────────
 
 
@@ -604,6 +647,10 @@ class ConversationPolicyConfig:
     plain_language_guidance: str = (
         "Ask one clear question at a time in plain language and wait for the Product Owner response."
     )
+    # Optional dedicated escalation channel — when set, SLA tier-1 and auto-reject events
+    # are also posted here (e.g. a #sla-alerts Discord webhook). Falls back to the env var
+    # DISCORD_ESCALATION_WEBHOOK_URL when empty so operators can configure it either way.
+    escalation_channel_webhook_url: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize conversation-policy settings to JSON-friendly data."""
@@ -625,6 +672,7 @@ class ConversationPolicyConfig:
                     "Ask one clear question at a time in plain language and wait for the Product Owner response.",
                 )
             ),
+            escalation_channel_webhook_url=str(payload.get("escalation_channel_webhook_url", "")),
         )
 
 
@@ -725,6 +773,83 @@ class WorkflowBlueprintConfig:
             ),
             ready_path_steps=list(payload.get("ready_path_steps", cls.default().ready_path_steps)),
             not_ready_path_steps=list(payload.get("not_ready_path_steps", cls.default().not_ready_path_steps)),
+        )
+
+
+# ── Field mapping configuration ────────────────────────────────────────────────
+# These dataclasses describe how ticket fields are read from ServiceNow and written to Jira
+# and back. Operators configure this in the admin console's Field Mapping screen; the runner
+# reads the stored config at startup and applies it during intake and writeback.
+
+
+@dataclass(frozen=True)
+class JiraFieldMappingEntry:
+    """One mapping from a workflow value to a specific Jira field."""
+
+    jira_field_key: str        # e.g. "summary", "customfield_10137"
+    source: str                # "ticket_title", "ticket_description", "acceptance_criteria",
+    #                            "snow_ticket_number", "po_responses"
+    label: str = ""            # human-readable label for the admin console UI
+    enabled: bool = True
+
+
+@dataclass(frozen=True)
+class SnowReadFieldEntry:
+    """One mapping from a ServiceNow source field to a normalized workflow field."""
+
+    snow_field_name: str       # e.g. "short_description", "description", "u_business_value"
+    maps_to: str               # "ticket_title", "ticket_description", "custom"
+    label: str = ""
+    enabled: bool = True
+
+
+@dataclass(frozen=True)
+class SnowWriteBackFieldEntry:
+    """One mapping from a workflow value back to a ServiceNow field on DOR writeback."""
+
+    snow_field_name: str       # e.g. "u_jira_key", "comments"
+    value_source: str          # "jira_issue_id", "jira_issue_url", "jira_comment"
+    label: str = ""
+    enabled: bool = True
+
+
+@dataclass(frozen=True)
+class FieldMappingConfig:
+    """Field-mapping configuration controlling how data flows between ServiceNow and Jira."""
+
+    jira_fields: tuple = field(default_factory=tuple)
+    snow_read_fields: tuple = field(default_factory=tuple)
+    snow_write_fields: tuple = field(default_factory=tuple)
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize field-mapping settings to JSON-friendly data."""
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> FieldMappingConfig:
+        """Rehydrate field-mapping settings from a JSON-compatible payload."""
+        return cls(
+            jira_fields=tuple(JiraFieldMappingEntry(**entry) for entry in data.get("jira_fields", [])),
+            snow_read_fields=tuple(SnowReadFieldEntry(**entry) for entry in data.get("snow_read_fields", [])),
+            snow_write_fields=tuple(SnowWriteBackFieldEntry(**entry) for entry in data.get("snow_write_fields", [])),
+        )
+
+    @classmethod
+    def default(cls) -> FieldMappingConfig:
+        """Return a sensible default mapping that mirrors the existing hardcoded field behavior."""
+        return cls(
+            jira_fields=(
+                JiraFieldMappingEntry("summary", "ticket_title", "Summary", True),
+                JiraFieldMappingEntry("description", "ticket_description", "Description", True),
+                JiraFieldMappingEntry("customfield_10137", "acceptance_criteria", "Acceptance Criteria", True),
+            ),
+            snow_read_fields=(
+                SnowReadFieldEntry("short_description", "ticket_title", "Short Description", True),
+                SnowReadFieldEntry("description", "ticket_description", "Description", True),
+            ),
+            snow_write_fields=(
+                SnowWriteBackFieldEntry("comments", "jira_comment", "Comments", True),
+            ),
         )
 
 

@@ -26,6 +26,9 @@ SERVICENOW_WEBHOOK_SECRET_ENV_CANDIDATES = (
     "SERVICENOW_WEBHOOK_SECRET",
     "SERVICE_NOW_WEBHOOK_SECRET",
 )
+# Optional ServiceNow custom field that receives the Jira issue key on DOR-ready writeback.
+# Set SERVICENOW_JIRA_LINK_FIELD to a field name (e.g. "u_jira_key") to enable the cross-reference.
+SERVICENOW_JIRA_LINK_FIELD_ENV_NAME = "SERVICENOW_JIRA_LINK_FIELD"
 SERVICE_NOW_READY_STATE_ENVIRONMENT_NAME = "SERVICE_NOW_READY_STATE"
 DEFAULT_SERVICE_NOW_READY_STATE = "2"
 SERVICE_NOW_REJECTED_STATE_ENVIRONMENT_NAME = "SERVICE_NOW_REJECTED_STATE"
@@ -184,13 +187,17 @@ class ServiceNowOutboundIntegration:
         if jira_issue_url:
             comment_lines.append(f"Jira URL: {jira_issue_url}")
 
-        self.api_client.patch_ticket_record(
-            ticket_record_identifier,
-            {
-                "comments": "\n".join(comment_lines),
-                "state": self.ready_state_value,
-            },
-        )
+        patch_payload: dict[str, Any] = {
+            "comments": "\n".join(comment_lines),
+            "state": self.ready_state_value,
+        }
+
+        # Write the Jira key into a dedicated SNow custom field when the operator configured one.
+        snow_jira_link_field = os.getenv(SERVICENOW_JIRA_LINK_FIELD_ENV_NAME, "").strip()
+        if snow_jira_link_field:
+            patch_payload[snow_jira_link_field] = jira_issue_url or jira_issue_id
+
+        self.api_client.patch_ticket_record(ticket_record_identifier, patch_payload)
 
     def mark_ticket_auto_rejected(
         self,

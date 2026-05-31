@@ -17,12 +17,22 @@ import sqlite3
 from typing import Any, Callable, Protocol
 
 from admin_console_models import AdminConsoleConfig
-from admin_console_notifications import ConsoleNotifier, MultiChannelNotifier, NotifierFactory, PLATFORM_DISCORD
+from admin_console_notifications import (
+    ConsoleNotifier,
+    MultiChannelNotifier,
+    NotifierFactory,
+    PLATFORM_DISCORD,
+    build_escalation_notifier_from_environment,
+)
 from admin_console_store import AdminConsoleStore
 from agent_service import AgentServiceConfig, AgentType
 from agent_services import GapAgentService, IntakeAgentService, JiraAgentService, ValidatorAgentService
 from checkpoint_maintenance import resolve_retention_days, run_checkpoint_maintenance
-from sla_enforcement import enforce_pending_checkpoint_sla, resolve_response_sla_total_minutes
+from sla_enforcement import (
+    enforce_pending_checkpoint_sla,
+    escalate_pending_checkpoints,
+    resolve_response_sla_total_minutes,
+)
 from discord_reply_bridge import build_discord_reply_bridge_from_environment, build_teams_reply_bridge_from_environment
 from hitl_coordinator import HITLCoordinator
 from integration_adapters import create_service_now_record_client
@@ -1094,6 +1104,7 @@ async def run_continuous_live_runner(
     workflow_state_database_path = os.path.join(resolved_checkpoint_directory, WORKFLOW_STATE_DATABASE_FILE_NAME)
     processed_ticket_registry = SQLiteProcessedTicketRegistry(database_path=workflow_state_database_path)
     active_workflow_run_registry = SQLiteActiveWorkflowRunRegistry(database_path=workflow_state_database_path)
+    execution_log_store = AdminConsoleStore()
     workflow_orchestrator = LangGraphWorkflowOrchestrator(
         intake_service=_create_live_service(AgentType.INTAKE, "Intake Agent"),
         validator_service=_create_live_service(AgentType.VALIDATOR, "Validator Agent"),
@@ -1103,6 +1114,7 @@ async def run_continuous_live_runner(
         hitl_coordinator=HITLCoordinator(
             checkpoint_directory=resolved_checkpoint_directory,
             notification_adapter=_build_hitl_notification_adapter(resolved_checkpoint_directory),
+            admin_console_store=AdminConsoleStore(),
         ),
         servicenow_outbound=ServiceNowOutboundIntegration(),
         workflow_blueprint=(
@@ -1110,6 +1122,7 @@ async def run_continuous_live_runner(
             if active_admin_console_config is not None
             else None
         ),
+        admin_console_store=execution_log_store,
     )
     service_now_api_client = create_service_now_record_client()
 
@@ -1137,14 +1150,21 @@ async def run_continuous_live_runner(
     # reach a terminal state and leave the poll instead of accumulating. Loaded at startup; the
     # scale-to-zero deployment re-reads it on each cold start, so console changes take effect then.
     sla_total_minutes = 0
+    sla_response_minutes = 0
     sla_auto_reject_enabled = False
     if active_admin_console_config is not None and active_admin_console_config.runtime is not None:
         conversation_policy = active_admin_console_config.runtime.conversation_policy
+        sla_response_minutes = conversation_policy.response_sla_minutes
         sla_total_minutes = resolve_response_sla_total_minutes(
             conversation_policy.response_sla_minutes,
             conversation_policy.escalation_sla_minutes,
         )
         sla_auto_reject_enabled = bool(conversation_policy.is_auto_reject_enabled)
+
+    # Build the escalation notifier — used for tier-1 SLA alerts and auto-reject notices.
+    # Falls back to a no-op ConsoleNotifier when no escalation webhook is configured so the
+    # runner always has a valid object to call without defensive None checks in the loop.
+    escalation_notifier = build_escalation_notifier_from_environment() or ConsoleNotifier()
 
     poll_iteration_index = 0
     # Tracks the last-applied AI model/key so we only rebuild the validator when it changes.
@@ -1155,14 +1175,52 @@ async def run_continuous_live_runner(
             ai_configuration_signature = _refresh_validator_ai_configuration(
                 workflow_orchestrator, ai_configuration_signature
             )
-            # Enforce the response-SLA rule: auto-reject checkpoints unanswered past the window.
+            # Tier-1: escalate overdue checkpoints that haven't been notified yet.
+            if sla_response_minutes > 0:
+                try:
+                    escalated_ids = escalate_pending_checkpoints(
+                        checkpoint_directory=resolved_checkpoint_directory,
+                        now=datetime.now(timezone.utc),
+                        response_sla_minutes=sla_response_minutes,
+                    )
+                    for escalated_id in escalated_ids:
+                        logger.info("SLA tier-1 escalation fired for checkpoint %s.", escalated_id)
+                        try:
+                            escalation_notifier.notify_checkpoint_escalated(
+                                checkpoint_id=escalated_id,
+                                ticket_id=escalated_id,
+                                task_name="HITL Review",
+                                elapsed_minutes=sla_response_minutes,
+                                escalation_sla_minutes=max(0, sla_total_minutes - sla_response_minutes),
+                            )
+                        except Exception as escalation_notify_error:
+                            logger.warning("Escalation notification failed: %s", escalation_notify_error)
+                except Exception as escalation_error:
+                    logger.warning("Tier-1 SLA escalation sweep failed: %s", escalation_error)
+
+            # Tier-2: enforce the response-SLA rule — auto-reject checkpoints unanswered past the window.
             if sla_auto_reject_enabled and sla_total_minutes > 0:
+                def _on_sla_rejected(checkpoint_id: str, _payload: dict) -> None:
+                    try:
+                        escalation_notifier.notify_checkpoint_auto_rejected(
+                            checkpoint_id=checkpoint_id,
+                            ticket_id=checkpoint_id,
+                            total_minutes=sla_total_minutes,
+                        )
+                    except Exception as notify_error:
+                        logger.warning(
+                            "Auto-reject notification failed for checkpoint %s: %s",
+                            checkpoint_id,
+                            notify_error,
+                        )
+
                 try:
                     enforce_pending_checkpoint_sla(
                         checkpoint_directory=resolved_checkpoint_directory,
                         now=datetime.now(timezone.utc),
                         total_sla_minutes=sla_total_minutes,
                         is_auto_reject_enabled=sla_auto_reject_enabled,
+                        on_rejected=_on_sla_rejected,
                     )
                 except Exception as sla_enforcement_error:
                     logger.warning("Response-SLA enforcement failed: %s", sla_enforcement_error)

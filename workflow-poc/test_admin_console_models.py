@@ -24,7 +24,7 @@ def test_default_workflow_definition_mirrors_poc_rules():
     workflow_definition = WorkflowDefinition.create_default()
 
     assert workflow_definition.workflow_name == "default"
-    assert workflow_definition.rule_set.validation_min_llm_words == 20
+    assert workflow_definition.rule_set.validation_min_llm_words == 5
     assert "business value" in workflow_definition.rule_set.validation_business_value_keywords
     assert workflow_definition.rule_set.gap_max_questions == 4
     assert workflow_definition.notification_routes[0].channel_type == "discord_webhook"

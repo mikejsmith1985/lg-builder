@@ -76,6 +76,12 @@ services:
       TEAMS_GRAPH_ACCESS_TOKEN: ${TEAMS_GRAPH_ACCESS_TOKEN:-}
       TEAMS_TEAM_ID: ${TEAMS_TEAM_ID:-}
       TEAMS_CHANNEL_ID: ${TEAMS_CHANNEL_ID:-}
+      # Set to "true" to allow bot-account messages to resolve HITL checkpoints.
+      # Enables automated end-to-end testing without a human Discord account.
+      # The bridge's own bot ID is always excluded to prevent self-reply loops.
+      DISCORD_TEST_ALLOW_BOT_REPLIES: ${DISCORD_TEST_ALLOW_BOT_REPLIES:-false}
+      # Force Python to flush stdout immediately so docker logs shows print() output in real time.
+      PYTHONUNBUFFERED: "1"
     volumes:
       - admin_db:/data
       - workflow_checkpoints:/app/.hitl_checkpoints

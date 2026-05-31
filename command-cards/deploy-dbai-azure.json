@@ -1,0 +1,9 @@
+{
+  "id": 101,
+  "description": "Deploy DBAI to Azure",
+  "command": "bash /mnt/c/ProjectsWin/DBAI/scripts/deploy-azure.sh",
+  "icon": "🚀",
+  "favorite": true,
+  "macroPayload": "# Prereqs: docker login + az login (one-time per session)",
+  "macroDelay": 1500
+}

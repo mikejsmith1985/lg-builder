@@ -16,35 +16,32 @@ interface TabBarProps {
 }
 
 /**
- * TabBar — renders a row of clickable tab buttons with active state styling.
- * The active tab is underlined and highlighted in blue; inactive tabs are gray.
+ * TabBar — renders a row of pill-style tab buttons with active state styling.
+ * Active tab has a cyan accent; inactive tabs are muted gray.
  */
 export default function TabBar({ tabs, activeTabId, onTabChange }: TabBarProps) {
   return (
-    <div className="border-b border-gray-200 mb-6">
-      <nav className="-mb-px flex space-x-6" aria-label="Tabs">
-        {tabs.map((tab) => {
-          const isActive = tab.id === activeTabId;
-          return (
-            <button
-              key={tab.id}
-              type="button"
-              onClick={() => !isActive && onTabChange(tab.id)}
-              aria-selected={isActive}
-              role="tab"
-              className={`
-                whitespace-nowrap py-3 px-1 border-b-2 font-medium text-sm transition-colors
-                ${isActive
-                  ? 'border-blue-500 text-blue-600'
-                  : 'border-transparent text-gray-500 hover:text-gray-700 hover:border-gray-300'
-                }
-              `}
-            >
-              {tab.label}
-            </button>
-          );
-        })}
-      </nav>
+    <div className="flex items-center gap-1 p-1 bg-gray-900 border border-gray-800 rounded-xl mb-6 flex-wrap">
+      {tabs.map((tab) => {
+        const isActive = tab.id === activeTabId;
+        return (
+          <button
+            key={tab.id}
+            type="button"
+            onClick={() => !isActive && onTabChange(tab.id)}
+            aria-selected={isActive}
+            role="tab"
+            className={[
+              'whitespace-nowrap py-1.5 px-4 rounded-lg text-sm font-medium transition-all duration-150',
+              isActive
+                ? 'bg-cyan-500/10 text-cyan-400 border border-cyan-500/30 shadow-sm'
+                : 'text-gray-400 hover:text-gray-200 hover:bg-gray-800 border border-transparent',
+            ].join(' ')}
+          >
+            {tab.label}
+          </button>
+        );
+      })}
     </div>
   );
 }

@@ -33,9 +33,12 @@ from admin_console_api_models import (
     ApprovalRequest,
     ConnectionTestResponse,
     ConversationPolicyResponse,
+    FieldMappingConfigRequest,
+    FieldMappingConfigResponse,
     FullConfigResponse,
     JiraConfigRequest,
     JiraConfigResponse,
+    JiraFieldMappingEntryModel,
     NotificationChannelRequest,
     NotificationChannelResponse,
     RouteRequest,
@@ -45,9 +48,12 @@ from admin_console_api_models import (
     RunnerConfigRequest,
     RunnerConfigResponse,
     RuntimeStatusResponse,
+    ExecutionLogEntryResponse,
     ServiceNowConfigRequest,
     ServiceNowConfigResponse,
     ServiceNowFieldOptionResponse,
+    SnowReadFieldEntryModel,
+    SnowWriteBackFieldEntryModel,
     StatusResponse,
     StopEventResponse,
     LiveScenarioCreateResponse,
@@ -63,6 +69,10 @@ from admin_console_api_models import (
 from admin_console_models import (
     AdminConsoleConfig,
     ALLOWED_WORKFLOW_STEP_IDS,
+    FieldMappingConfig,
+    JiraFieldMappingEntry,
+    SnowReadFieldEntry,
+    SnowWriteBackFieldEntry,
     JiraConnectionConfig,
     NotificationChannelConfig,
     RuntimeExperienceConfig,
@@ -77,6 +87,7 @@ from admin_console_models import (
     WORKFLOW_STEP_VALIDATION,
     WorkflowBlueprintConfig,
     WorkflowDefinition,
+    WorkflowExecutionLogEntry,
     WorkflowNotificationRouteDefinition,
     WorkflowResponseAction,
     WorkflowStopEvent,
@@ -1128,10 +1139,12 @@ def _build_live_scenario_ticket_payload(servicenow_config: ServiceNowConfig, sce
         )
         requester_role_value = "Product Owner"
     else:
-        incident_title = "PO-UAT HITL Scenario: clarification required before execution"
+        incident_title = "Enable Slack approval flow for manager expense sign-off"
         incident_description = (
-            "Need help soon.\n"
-            "Details intentionally incomplete to trigger clarification question in Product Owner channel."
+            "Managers are currently required to log into the finance portal to approve employee expense reports. "
+            "We want to route pending approvals to a Slack DM so managers can approve or reject without leaving Slack. "
+            "The integration needs to pull expense data from Workday and post a summary card to the manager's Slack. "
+            "Target rollout is the North America team in Q3."
         )
         requester_role_value = "Business Stakeholder"
 
@@ -1336,6 +1349,40 @@ async def delete_route(route_id: str, store: StoreDep) -> None:
     was_deleted = store.delete_notification_route(route_id)
     if not was_deleted:
         raise HTTPException(status_code=404, detail=f"Route '{route_id}' not found.")
+
+
+# ── Execution log endpoints ────────────────────────────────────────────────────
+
+
+@app.get("/api/execution-log", response_model=list[ExecutionLogEntryResponse])
+async def list_execution_log(
+    store: StoreDep,
+    ticket_id: str | None = Query(None, description="Filter by ServiceNow ticket ID."),
+    checkpoint_id: str | None = Query(None, description="Filter by HITL checkpoint ID."),
+    limit: int = Query(500, ge=1, le=2000, description="Maximum entries to return."),
+) -> list[ExecutionLogEntryResponse]:
+    """Return workflow execution log entries, newest-first.
+
+    Captures every significant event during a workflow run: DoR validation results,
+    HITL checkpoints, Discord replies received, LLM classifications, checkpoint
+    resolutions, and workflow completions.  Use ticket_id to scope to one ticket.
+    """
+    logger.info("GET /api/execution-log — ticket_id=%s checkpoint_id=%s limit=%d", ticket_id, checkpoint_id, limit)
+    entries = store.list_execution_log_entries(ticket_id=ticket_id, checkpoint_id=checkpoint_id, limit=limit)
+    return [
+        ExecutionLogEntryResponse(
+            log_id=entry.log_id,
+            ticket_id=entry.ticket_id,
+            checkpoint_id=entry.checkpoint_id,
+            level=entry.level,
+            event_type=entry.event_type,
+            message=entry.message,
+            actor=entry.actor,
+            detail=entry.detail,
+            created_at=entry.created_at,
+        )
+        for entry in entries
+    ]
 
 
 # ── Stop event endpoints ───────────────────────────────────────────────────────
@@ -2041,3 +2088,111 @@ async def clear_test_stop_events(store: StoreDep) -> None:
     logger.info("DELETE /api/test/stop-events/all — Clearing test data")
     deleted_count = store.delete_all_stop_events()
     logger.info("Cleared %d stop event(s).", deleted_count)
+
+
+# ── Field mapping configuration endpoints ─────────────────────────────────────
+
+
+@app.get("/api/config/field-mappings", response_model=FieldMappingConfigResponse)
+async def get_field_mapping_config(store: StoreDep) -> FieldMappingConfigResponse:
+    """Return the current field mapping configuration, using defaults when none is stored."""
+    logger.info("GET /api/config/field-mappings")
+    mapping_config = store.get_field_mapping_config()
+    return FieldMappingConfigResponse(
+        jira_fields=[
+            JiraFieldMappingEntryModel(
+                jira_field_key=entry.jira_field_key,
+                source=entry.source,
+                label=entry.label,
+                enabled=entry.enabled,
+            )
+            for entry in mapping_config.jira_fields
+        ],
+        snow_read_fields=[
+            SnowReadFieldEntryModel(
+                snow_field_name=entry.snow_field_name,
+                maps_to=entry.maps_to,
+                label=entry.label,
+                enabled=entry.enabled,
+            )
+            for entry in mapping_config.snow_read_fields
+        ],
+        snow_write_fields=[
+            SnowWriteBackFieldEntryModel(
+                snow_field_name=entry.snow_field_name,
+                value_source=entry.value_source,
+                label=entry.label,
+                enabled=entry.enabled,
+            )
+            for entry in mapping_config.snow_write_fields
+        ],
+    )
+
+
+@app.put("/api/config/field-mappings", response_model=FieldMappingConfigResponse)
+async def put_field_mapping_config(
+    request_body: FieldMappingConfigRequest,
+    store: StoreDep,
+) -> FieldMappingConfigResponse:
+    """Save the field mapping configuration and return the stored result."""
+    logger.info("PUT /api/config/field-mappings")
+    new_config = FieldMappingConfig(
+        jira_fields=tuple(
+            JiraFieldMappingEntry(
+                jira_field_key=entry.jira_field_key,
+                source=entry.source,
+                label=entry.label,
+                enabled=entry.enabled,
+            )
+            for entry in request_body.jira_fields
+        ),
+        snow_read_fields=tuple(
+            SnowReadFieldEntry(
+                snow_field_name=entry.snow_field_name,
+                maps_to=entry.maps_to,
+                label=entry.label,
+                enabled=entry.enabled,
+            )
+            for entry in request_body.snow_read_fields
+        ),
+        snow_write_fields=tuple(
+            SnowWriteBackFieldEntry(
+                snow_field_name=entry.snow_field_name,
+                value_source=entry.value_source,
+                label=entry.label,
+                enabled=entry.enabled,
+            )
+            for entry in request_body.snow_write_fields
+        ),
+    )
+    store.upsert_field_mapping_config(new_config)
+    logger.info("Field mapping configuration updated.")
+    return FieldMappingConfigResponse(
+        jira_fields=[
+            JiraFieldMappingEntryModel(
+                jira_field_key=entry.jira_field_key,
+                source=entry.source,
+                label=entry.label,
+                enabled=entry.enabled,
+            )
+            for entry in new_config.jira_fields
+        ],
+        snow_read_fields=[
+            SnowReadFieldEntryModel(
+                snow_field_name=entry.snow_field_name,
+                maps_to=entry.maps_to,
+                label=entry.label,
+                enabled=entry.enabled,
+            )
+            for entry in new_config.snow_read_fields
+        ],
+        snow_write_fields=[
+            SnowWriteBackFieldEntryModel(
+                snow_field_name=entry.snow_field_name,
+                value_source=entry.value_source,
+                label=entry.label,
+                enabled=entry.enabled,
+            )
+            for entry in new_config.snow_write_fields
+        ],
+    )

@@ -36,6 +36,9 @@ MAX_JIRA_SUMMARY_LENGTH = 255
 DEFAULT_JIRA_PRIORITY_NAME = "Medium"
 DEFAULT_JIRA_ACCEPTANCE_CRITERIA_FIELD_KEY = "customfield_10137"
 JIRA_ACCEPTANCE_CRITERIA_FIELD_KEY_ENV_NAME = "JIRA_ACCEPTANCE_CRITERIA_FIELD_KEY"
+# Optional Jira custom field for storing the originating ServiceNow ticket number.
+# Set JIRA_SNOW_TICKET_FIELD_KEY to a custom field name (e.g. "customfield_10200") to enable.
+JIRA_SNOW_TICKET_FIELD_KEY_ENV_NAME = "JIRA_SNOW_TICKET_FIELD_KEY"
 SUPPORTED_JIRA_PRIORITY_NAMES = {
     "highest": "Highest",
     "high": "High",
@@ -160,16 +163,32 @@ class JiraFieldMapper:
         )
         acceptance_criteria_text = self._build_acceptance_criteria_field_text(jira_content)
 
+        # Build labels — append a snow-ref label when the ticket originates from ServiceNow.
+        additional_metadata = normalized_ticket.get("additional_metadata") or {}
+        snow_ticket_number = (
+            str(additional_metadata.get("source_ticket_number") or "").strip()
+            or str(additional_metadata.get("source_ticket_id") or "").strip()
+        )
+        issue_labels = ["dbai-poc", normalized_category]
+        if snow_ticket_number:
+            issue_labels.append(f"snow-ref:{snow_ticket_number}")
+
         mapped_fields = {
             "project": {"key": project_key},
             "issuetype": {"name": issue_type_name},
             "summary": story_summary[:MAX_JIRA_SUMMARY_LENGTH],
             "description": story_description_markdown,
-            "labels": ["dbai-poc", normalized_category],
+            "labels": issue_labels,
             "priority": {"name": normalized_priority},
         }
         if acceptance_criteria_field_key and acceptance_criteria_text:
             mapped_fields[acceptance_criteria_field_key] = acceptance_criteria_text
+
+        # Write the SNow ticket number into a dedicated Jira custom field when configured.
+        snow_ticket_field_key = os.getenv(JIRA_SNOW_TICKET_FIELD_KEY_ENV_NAME, "").strip()
+        if snow_ticket_field_key and snow_ticket_number:
+            mapped_fields[snow_ticket_field_key] = snow_ticket_number
+
         return mapped_fields
 
     def _build_acceptance_criteria_field_text(self, jira_content: dict[str, Any]) -> str:

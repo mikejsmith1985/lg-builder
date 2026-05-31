@@ -1,6 +1,5 @@
 // WatcherManager — System Configuration page for ServiceNow, Jira, and Runner settings.
-// Replaces the old key-value config form with real structured forms that match
-// the workflow engine parameters defined in the FastAPI backend.
+// Provides tabbed forms for integrations, runner settings, and PO-UAT runtime tests.
 
 import React, { useCallback, useEffect, useState } from 'react';
 import {
@@ -25,6 +24,7 @@ import type {
 import TabBar from '../components/TabBar';
 import PasswordInput from '../components/PasswordInput';
 import TagListEditor from '../components/TagListEditor';
+import { InfoTip } from '../components/Tooltip';
 
 // ── Constants ───────────────────────────────────────────────────────────────
 
@@ -79,7 +79,6 @@ const ENVIRONMENT_LABELS = ['development', 'staging', 'production'] as const;
 const LIVE_SCENARIO_READY_PATH: LiveScenarioResult['scenarioName'] = 'ready_path';
 const LIVE_SCENARIO_HITL_PATH: LiveScenarioResult['scenarioName'] = 'hitl_path';
 const TEST_EXECUTION_LOG_LIMIT = 50;
-// localStorage key for persisting the execution log across page navigations.
 const EXECUTION_LOG_STORAGE_KEY = 'dbai_test_execution_log';
 const WORKFLOW_TRACE_POLL_INTERVAL_MS = 5000;
 const WORKFLOW_TRACE_POLL_ATTEMPTS = 18;
@@ -92,6 +91,46 @@ interface TestExecutionLogEntry {
   message: string;
 }
 
+// ── Shared dark-styled form components ──────────────────────────────────────
+
+interface DarkInputProps extends React.InputHTMLAttributes<HTMLInputElement> {}
+function DarkInput({ className, ...props }: DarkInputProps) {
+  return (
+    <input
+      {...props}
+      className={`w-full px-3 py-2 bg-gray-800 border border-gray-700 rounded-lg text-sm text-gray-100
+        placeholder-gray-500 focus:outline-none focus:ring-2 focus:ring-cyan-500 focus:border-cyan-500
+        disabled:opacity-50 ${className ?? ''}`}
+    />
+  );
+}
+
+interface DarkSelectProps extends React.SelectHTMLAttributes<HTMLSelectElement> {}
+function DarkSelect({ className, children, ...props }: DarkSelectProps) {
+  return (
+    <select
+      {...props}
+      className={`w-full px-3 py-2 bg-gray-800 border border-gray-700 rounded-lg text-sm text-gray-100
+        focus:outline-none focus:ring-2 focus:ring-cyan-500 focus:border-cyan-500
+        disabled:opacity-50 ${className ?? ''}`}
+    >
+      {children}
+    </select>
+  );
+}
+
+function SectionCard({ title, tip, children }: { title: string; tip?: string; children: React.ReactNode }) {
+  return (
+    <section className="bg-gray-800/30 border border-gray-800 rounded-xl p-5 space-y-4">
+      <h3 className="text-xs font-medium text-gray-400 uppercase tracking-wider flex items-center">
+        {title}
+        {tip && <InfoTip tip={tip} />}
+      </h3>
+      {children}
+    </section>
+  );
+}
+
 // ── ServiceNow tab ──────────────────────────────────────────────────────────
 
 interface ServiceNowTabProps {
@@ -100,10 +139,6 @@ interface ServiceNowTabProps {
   onSave: (config: ServiceNowConfig) => Promise<void>;
 }
 
-/**
- * ServiceNowTab — form for all ServiceNow connection, polling, field mapping,
- * and writeback settings. Includes an inline connection test button.
- */
 function ServiceNowTab({ initialConfig, isSaving, onSave }: ServiceNowTabProps) {
   const [formValues, setFormValues] = useState<ServiceNowConfig>(
     initialConfig ?? DEFAULT_SERVICENOW_CONFIG
@@ -115,11 +150,8 @@ function ServiceNowTab({ initialConfig, isSaving, onSave }: ServiceNowTabProps) 
   const [testResult, setTestResult] = useState<{ success: boolean; message: string } | null>(null);
   const [saveSuccessMessage, setSaveSuccessMessage] = useState<string | null>(null);
 
-  // Sync form if parent fetches new data
   useEffect(() => {
-    if (initialConfig) {
-      setFormValues(initialConfig);
-    }
+    if (initialConfig) setFormValues(initialConfig);
   }, [initialConfig]);
 
   const loadServiceNowFieldOptions = useCallback(async () => {
@@ -129,9 +161,7 @@ function ServiceNowTab({ initialConfig, isSaving, onSave }: ServiceNowTabProps) 
       const fetchedFieldOptions = await getServiceNowFieldOptions();
       setServiceNowFieldOptions(fetchedFieldOptions);
     } catch {
-      setFieldOptionsErrorMessage(
-        'Could not load ServiceNow field labels. Save valid credentials and use manual values if needed.'
-      );
+      setFieldOptionsErrorMessage('Could not load ServiceNow field labels. Save valid credentials and use manual values if needed.');
       setServiceNowFieldOptions([]);
     } finally {
       setIsLoadingFieldOptions(false);
@@ -143,7 +173,7 @@ function ServiceNowTab({ initialConfig, isSaving, onSave }: ServiceNowTabProps) 
   }, [loadServiceNowFieldOptions]);
 
   const handleFieldChange = (field: keyof ServiceNowConfig, value: string | number) => {
-    setFormValues((previous) => ({ ...previous, [field]: value }));
+    setFormValues((prev) => ({ ...prev, [field]: value }));
     setSaveSuccessMessage(null);
   };
 
@@ -167,28 +197,24 @@ function ServiceNowTab({ initialConfig, isSaving, onSave }: ServiceNowTabProps) 
   };
 
   const buildMappingFieldOptions = (currentFieldName: string): ServiceNowFieldOption[] => {
-    const hasCurrentFieldOption = serviceNowFieldOptions.some(
-      (fieldOption) => fieldOption.fieldName === currentFieldName
-    );
-    if (!currentFieldName || hasCurrentFieldOption) {
-      return serviceNowFieldOptions;
-    }
-    return [
-      { fieldName: currentFieldName, fieldLabel: `Current value (${currentFieldName})` },
-      ...serviceNowFieldOptions,
-    ];
+    const hasCurrentFieldOption = serviceNowFieldOptions.some((o) => o.fieldName === currentFieldName);
+    if (!currentFieldName || hasCurrentFieldOption) return serviceNowFieldOptions;
+    return [{ fieldName: currentFieldName, fieldLabel: `Current value (${currentFieldName})` }, ...serviceNowFieldOptions];
   };
 
   return (
-    <form onSubmit={handleSubmit} className="space-y-8 max-w-3xl">
-      <section>
-        <h3 className="text-sm font-semibold text-gray-700 uppercase tracking-wide mb-4">Connection</h3>
+    <form onSubmit={handleSubmit} className="space-y-5 max-w-3xl">
+      <SectionCard
+        title="Connection"
+        tip="These are the login details for your ServiceNow system so the AI can read and update tickets."
+      >
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           <div className="md:col-span-2">
-            <label htmlFor="sn-instance-url" className="block text-sm font-medium text-gray-700 mb-1">
-              Instance URL <span className="text-red-500">*</span>
+            <label htmlFor="sn-instance-url" className="block text-xs font-medium text-gray-400 mb-1.5 flex items-center">
+              Instance URL <span className="text-rose-400 ml-0.5">*</span>
+              <InfoTip tip="The web address of your ServiceNow. It usually looks like: https://yourcompany.service-now.com" />
             </label>
-            <input
+            <DarkInput
               id="sn-instance-url"
               type="url"
               value={formValues.instanceUrl}
@@ -196,15 +222,13 @@ function ServiceNowTab({ initialConfig, isSaving, onSave }: ServiceNowTabProps) 
               required
               disabled={isSaving}
               placeholder="https://yourcompany.service-now.com"
-              className="w-full px-3 py-2 border border-gray-300 rounded-md text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
             />
-            <p className="mt-1 text-xs text-gray-500">The base URL of your ServiceNow instance</p>
           </div>
           <div>
-            <label htmlFor="sn-username" className="block text-sm font-medium text-gray-700 mb-1">
-              Username <span className="text-red-500">*</span>
+            <label htmlFor="sn-username" className="block text-xs font-medium text-gray-400 mb-1.5">
+              Username <span className="text-rose-400">*</span>
             </label>
-            <input
+            <DarkInput
               id="sn-username"
               type="text"
               value={formValues.username}
@@ -212,12 +236,11 @@ function ServiceNowTab({ initialConfig, isSaving, onSave }: ServiceNowTabProps) 
               required
               disabled={isSaving}
               placeholder="admin"
-              className="w-full px-3 py-2 border border-gray-300 rounded-md text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
             />
           </div>
           <div>
-            <label htmlFor="sn-password" className="block text-sm font-medium text-gray-700 mb-1">
-              Password <span className="text-red-500">*</span>
+            <label htmlFor="sn-password" className="block text-xs font-medium text-gray-400 mb-1.5">
+              Password <span className="text-rose-400">*</span>
             </label>
             <PasswordInput
               id="sn-password"
@@ -229,46 +252,47 @@ function ServiceNowTab({ initialConfig, isSaving, onSave }: ServiceNowTabProps) 
             />
           </div>
         </div>
-      </section>
+      </SectionCard>
 
-      <section>
-        <h3 className="text-sm font-semibold text-gray-700 uppercase tracking-wide mb-4">Polling</h3>
+      <SectionCard
+        title="Polling"
+        tip="These settings control how the AI finds new tickets in ServiceNow — what table to look in, which tickets to grab, and how many at a time."
+      >
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
           <div>
-            <label htmlFor="sn-table-name" className="block text-sm font-medium text-gray-700 mb-1">
+            <label htmlFor="sn-table-name" className="block text-xs font-medium text-gray-400 mb-1.5 flex items-center">
               Table Name
+              <InfoTip tip="The ServiceNow table (database) where tickets are stored. Most companies use 'incident'." />
             </label>
-            <input
+            <DarkInput
               id="sn-table-name"
               type="text"
               value={formValues.tableName}
               onChange={(e) => handleFieldChange('tableName', e.target.value)}
               disabled={isSaving}
               placeholder="incident"
-              className="w-full px-3 py-2 border border-gray-300 rounded-md text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
             />
-            <p className="mt-1 text-xs text-gray-500">The ServiceNow table to poll for new tickets</p>
           </div>
           <div className="md:col-span-2">
-            <label htmlFor="sn-query-filter" className="block text-sm font-medium text-gray-700 mb-1">
+            <label htmlFor="sn-query-filter" className="block text-xs font-medium text-gray-400 mb-1.5 flex items-center">
               Query Filter
+              <InfoTip tip="A rule that limits which tickets the AI looks at. Like a search filter — only tickets that match this rule will be processed." />
             </label>
-            <input
+            <DarkInput
               id="sn-query-filter"
               type="text"
               value={formValues.pollQueryFilter}
               onChange={(e) => handleFieldChange('pollQueryFilter', e.target.value)}
               disabled={isSaving}
               placeholder="active=true"
-              className="w-full px-3 py-2 border border-gray-300 rounded-md text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
             />
-            <p className="mt-1 text-xs text-gray-500">ServiceNow query filter to restrict which tickets are ingested</p>
           </div>
           <div>
-            <label htmlFor="sn-ticket-limit" className="block text-sm font-medium text-gray-700 mb-1">
+            <label htmlFor="sn-ticket-limit" className="block text-xs font-medium text-gray-400 mb-1.5 flex items-center">
               Ticket Limit Per Poll
+              <InfoTip tip="How many tickets the AI picks up each time it checks ServiceNow. Lower = gentler on the system. Higher = faster processing." />
             </label>
-            <input
+            <DarkInput
               id="sn-ticket-limit"
               type="number"
               min={1}
@@ -276,14 +300,14 @@ function ServiceNowTab({ initialConfig, isSaving, onSave }: ServiceNowTabProps) 
               value={formValues.pollTicketLimit}
               onChange={(e) => handleFieldChange('pollTicketLimit', Number(e.target.value))}
               disabled={isSaving}
-              className="w-full px-3 py-2 border border-gray-300 rounded-md text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
             />
           </div>
           <div>
-            <label htmlFor="sn-timeout" className="block text-sm font-medium text-gray-700 mb-1">
+            <label htmlFor="sn-timeout" className="block text-xs font-medium text-gray-400 mb-1.5 flex items-center">
               Request Timeout (seconds)
+              <InfoTip tip="How long to wait for ServiceNow to respond before giving up. 20 seconds is usually fine." />
             </label>
-            <input
+            <DarkInput
               id="sn-timeout"
               type="number"
               min={5}
@@ -291,131 +315,104 @@ function ServiceNowTab({ initialConfig, isSaving, onSave }: ServiceNowTabProps) 
               value={formValues.requestTimeoutSeconds}
               onChange={(e) => handleFieldChange('requestTimeoutSeconds', Number(e.target.value))}
               disabled={isSaving}
-              className="w-full px-3 py-2 border border-gray-300 rounded-md text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
             />
           </div>
         </div>
-      </section>
+      </SectionCard>
 
-      <section>
-        <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
-          <h3 className="text-sm font-semibold text-gray-700 uppercase tracking-wide">Field Mappings</h3>
+      <SectionCard
+        title="Field Mappings"
+        tip="Tells the AI which ServiceNow fields contain the ticket title, description, and who requested it. Different companies use different field names."
+      >
+        <div className="flex flex-wrap items-center justify-between gap-3">
           <button
             type="button"
             onClick={loadServiceNowFieldOptions}
             disabled={isSaving || isLoadingFieldOptions}
-            className="bg-gray-100 text-gray-700 px-3 py-2 rounded-md text-xs font-medium hover:bg-gray-200 disabled:opacity-50"
+            className="bg-gray-800 hover:bg-gray-700 border border-gray-700 text-gray-300 px-3 py-1.5 rounded-lg text-xs font-medium transition-colors disabled:opacity-50"
           >
             {isLoadingFieldOptions ? 'Loading labels...' : 'Reload field labels'}
           </button>
         </div>
         {fieldOptionsErrorMessage && (
-          <div className="mb-4 rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900">
+          <div className="rounded-lg border border-amber-400/30 bg-amber-400/5 px-3 py-2 text-xs text-amber-300">
             {fieldOptionsErrorMessage}
           </div>
         )}
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-          <div>
-            <label htmlFor="sn-field-title" className="block text-sm font-medium text-gray-700 mb-1">
-              Title Field
-            </label>
-            <select
-              id="sn-field-title"
-              value={formValues.fieldTitle}
-              onChange={(e) => handleFieldChange('fieldTitle', e.target.value)}
-              disabled={isSaving}
-              className="w-full px-3 py-2 border border-gray-300 rounded-md text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
-            >
-              {buildMappingFieldOptions(formValues.fieldTitle).map((fieldOption) => (
-                <option key={`title-${fieldOption.fieldName}`} value={fieldOption.fieldName}>
-                  {fieldOption.fieldLabel} ({fieldOption.fieldName})
-                </option>
-              ))}
-            </select>
-            <p className="mt-1 text-xs text-gray-500">Select the field label business users recognize for ticket title text</p>
-          </div>
-          <div>
-            <label htmlFor="sn-field-description" className="block text-sm font-medium text-gray-700 mb-1">
-              Description Field
-            </label>
-            <select
-              id="sn-field-description"
-              value={formValues.fieldDescription}
-              onChange={(e) => handleFieldChange('fieldDescription', e.target.value)}
-              disabled={isSaving}
-              className="w-full px-3 py-2 border border-gray-300 rounded-md text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
-            >
-              {buildMappingFieldOptions(formValues.fieldDescription).map((fieldOption) => (
-                <option key={`description-${fieldOption.fieldName}`} value={fieldOption.fieldName}>
-                  {fieldOption.fieldLabel} ({fieldOption.fieldName})
-                </option>
-              ))}
-            </select>
-            <p className="mt-1 text-xs text-gray-500">If your instance has no Description field, select any long-text field label instead</p>
-          </div>
-          <div>
-            <label htmlFor="sn-field-role" className="block text-sm font-medium text-gray-700 mb-1">
-              Requester Role Field
-            </label>
-            <select
-              id="sn-field-role"
-              value={formValues.fieldRequesterRole}
-              onChange={(e) => handleFieldChange('fieldRequesterRole', e.target.value)}
-              disabled={isSaving}
-              className="w-full px-3 py-2 border border-gray-300 rounded-md text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
-            >
-              {buildMappingFieldOptions(formValues.fieldRequesterRole).map((fieldOption) => (
-                <option key={`role-${fieldOption.fieldName}`} value={fieldOption.fieldName}>
-                  {fieldOption.fieldLabel} ({fieldOption.fieldName})
-                </option>
-              ))}
-            </select>
-            <p className="mt-1 text-xs text-gray-500">Custom field identifying the business role of the ticket requester</p>
-          </div>
+          {(
+            [
+              { id: 'sn-field-title', field: 'fieldTitle', label: 'Title Field', tip: 'The ServiceNow field that holds the short title of the ticket (what the issue is in one line).' },
+              { id: 'sn-field-description', field: 'fieldDescription', label: 'Description Field', tip: 'The ServiceNow field that holds the full description of the ticket (the long explanation).' },
+              { id: 'sn-field-role', field: 'fieldRequesterRole', label: 'Requester Role Field', tip: 'A custom field that says what type of person submitted the ticket (e.g. manager, developer).' },
+            ] as const
+          ).map(({ id, field, label, tip }) => (
+            <div key={id}>
+              <label htmlFor={id} className="block text-xs font-medium text-gray-400 mb-1.5 flex items-center">
+                {label}
+                <InfoTip tip={tip} />
+              </label>
+              <DarkSelect
+                id={id}
+                value={formValues[field]}
+                onChange={(e) => handleFieldChange(field, e.target.value)}
+                disabled={isSaving}
+              >
+                {buildMappingFieldOptions(formValues[field]).map((opt) => (
+                  <option key={`${field}-${opt.fieldName}`} value={opt.fieldName}>
+                    {opt.fieldLabel} ({opt.fieldName})
+                  </option>
+                ))}
+              </DarkSelect>
+            </div>
+          ))}
         </div>
-      </section>
+      </SectionCard>
 
-      <section>
-        <h3 className="text-sm font-semibold text-gray-700 uppercase tracking-wide mb-4">Writeback</h3>
+      <SectionCard
+        title="Writeback"
+        tip="After the AI finishes reviewing a ticket, it can update ServiceNow to say 'this ticket is ready'. These settings control what it writes."
+      >
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           <div>
-            <label htmlFor="sn-ready-state" className="block text-sm font-medium text-gray-700 mb-1">
+            <label htmlFor="sn-ready-state" className="block text-xs font-medium text-gray-400 mb-1.5 flex items-center">
               Ready State Value
+              <InfoTip tip="A code number that tells ServiceNow the ticket is done and ready. Usually '2' means 'In Progress' — check your ServiceNow admin to confirm." />
             </label>
-            <input
+            <DarkInput
               id="sn-ready-state"
               type="text"
               value={formValues.writebackReadyState}
               onChange={(e) => handleFieldChange('writebackReadyState', e.target.value)}
               disabled={isSaving}
               placeholder="2"
-              className="w-full px-3 py-2 border border-gray-300 rounded-md text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
             />
-            <p className="mt-1 text-xs text-gray-500">ServiceNow state code written back when a ticket passes the Definition of Ready</p>
           </div>
           <div>
-            <label htmlFor="sn-ready-comment" className="block text-sm font-medium text-gray-700 mb-1">
+            <label htmlFor="sn-ready-comment" className="block text-xs font-medium text-gray-400 mb-1.5 flex items-center">
               Ready Comment
+              <InfoTip tip="A note the AI adds to the ticket in ServiceNow when it has finished checking and the ticket is ready to go." />
             </label>
-            <input
+            <DarkInput
               id="sn-ready-comment"
               type="text"
               value={formValues.writebackReadyComment}
               onChange={(e) => handleFieldChange('writebackReadyComment', e.target.value)}
               disabled={isSaving}
               placeholder="DOR Met, proceed to dev"
-              className="w-full px-3 py-2 border border-gray-300 rounded-md text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
             />
-            <p className="mt-1 text-xs text-gray-500">Comment posted on the ServiceNow ticket when the DOR is satisfied</p>
           </div>
         </div>
-      </section>
+      </SectionCard>
 
-      <section>
-        <h3 className="text-sm font-semibold text-gray-700 uppercase tracking-wide mb-4">Optional</h3>
+      <SectionCard
+        title="Optional"
+        tip="Extra settings you only need if you are using ServiceNow webhooks to push tickets to the AI instead of polling."
+      >
         <div className="max-w-sm">
-          <label htmlFor="sn-webhook-secret" className="block text-sm font-medium text-gray-700 mb-1">
+          <label htmlFor="sn-webhook-secret" className="block text-xs font-medium text-gray-400 mb-1.5 flex items-center">
             Webhook Secret
+            <InfoTip tip="A secret code that proves messages coming in are really from ServiceNow and not from an imposter. Leave blank if you are not using webhooks." />
           </label>
           <PasswordInput
             id="sn-webhook-secret"
@@ -424,15 +421,14 @@ function ServiceNowTab({ initialConfig, isSaving, onSave }: ServiceNowTabProps) 
             isDisabled={isSaving}
             placeholder="Leave blank if not using webhook push"
           />
-          <p className="mt-1 text-xs text-gray-500">HMAC secret for verifying incoming ServiceNow webhook payloads</p>
         </div>
-      </section>
+      </SectionCard>
 
-      <div className="flex items-center gap-4 pt-2">
+      <div className="flex items-center gap-3 pt-1">
         <button
           type="submit"
           disabled={isSaving}
-          className="bg-blue-600 text-white px-5 py-2 rounded-md text-sm font-medium hover:bg-blue-700 disabled:opacity-50"
+          className="bg-cyan-500 hover:bg-cyan-400 text-gray-950 font-semibold px-5 py-2 rounded-lg text-sm transition-all duration-150 disabled:opacity-50"
         >
           {isSaving ? 'Saving...' : 'Save Settings'}
         </button>
@@ -440,17 +436,17 @@ function ServiceNowTab({ initialConfig, isSaving, onSave }: ServiceNowTabProps) 
           type="button"
           onClick={handleTestConnection}
           disabled={isTesting || isSaving}
-          className="bg-gray-100 text-gray-700 px-5 py-2 rounded-md text-sm font-medium hover:bg-gray-200 disabled:opacity-50"
+          className="bg-gray-800 hover:bg-gray-700 border border-gray-700 text-gray-200 px-5 py-2 rounded-lg text-sm font-medium transition-colors disabled:opacity-50"
         >
           {isTesting ? 'Testing...' : 'Test Connection'}
         </button>
         {testResult && (
-          <span className={`text-sm font-medium ${testResult.success ? 'text-green-700' : 'text-red-700'}`}>
+          <span className={`text-sm font-medium ${testResult.success ? 'text-emerald-400' : 'text-rose-400'}`}>
             {testResult.success ? '✓' : '✗'} {testResult.message}
           </span>
         )}
         {saveSuccessMessage && (
-          <span className="text-sm font-medium text-green-700">✓ {saveSuccessMessage}</span>
+          <span className="text-sm font-medium text-emerald-400">✓ {saveSuccessMessage}</span>
         )}
       </div>
     </form>
@@ -465,26 +461,18 @@ interface JiraTabProps {
   onSave: (config: JiraConfig) => Promise<void>;
 }
 
-/**
- * JiraTab — form for all Jira connection, project, and label settings.
- * Includes an inline connection test button and a tag editor for auto-labels.
- */
 function JiraTab({ initialConfig, isSaving, onSave }: JiraTabProps) {
-  const [formValues, setFormValues] = useState<JiraConfig>(
-    initialConfig ?? DEFAULT_JIRA_CONFIG
-  );
+  const [formValues, setFormValues] = useState<JiraConfig>(initialConfig ?? DEFAULT_JIRA_CONFIG);
   const [isTesting, setIsTesting] = useState(false);
   const [testResult, setTestResult] = useState<{ success: boolean; message: string } | null>(null);
   const [saveSuccessMessage, setSaveSuccessMessage] = useState<string | null>(null);
 
   useEffect(() => {
-    if (initialConfig) {
-      setFormValues(initialConfig);
-    }
+    if (initialConfig) setFormValues(initialConfig);
   }, [initialConfig]);
 
   const handleFieldChange = (field: keyof JiraConfig, value: string | string[]) => {
-    setFormValues((previous) => ({ ...previous, [field]: value }));
+    setFormValues((prev) => ({ ...prev, [field]: value }));
     setSaveSuccessMessage(null);
   };
 
@@ -508,15 +496,18 @@ function JiraTab({ initialConfig, isSaving, onSave }: JiraTabProps) {
   };
 
   return (
-    <form onSubmit={handleSubmit} className="space-y-8 max-w-3xl">
-      <section>
-        <h3 className="text-sm font-semibold text-gray-700 uppercase tracking-wide mb-4">Connection</h3>
+    <form onSubmit={handleSubmit} className="space-y-5 max-w-3xl">
+      <SectionCard
+        title="Connection"
+        tip="Login details for Jira so the AI can create new issues when a ticket is ready."
+      >
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           <div className="md:col-span-2">
-            <label htmlFor="jira-base-url" className="block text-sm font-medium text-gray-700 mb-1">
-              Base URL <span className="text-red-500">*</span>
+            <label htmlFor="jira-base-url" className="block text-xs font-medium text-gray-400 mb-1.5 flex items-center">
+              Base URL <span className="text-rose-400 ml-0.5">*</span>
+              <InfoTip tip="The web address of your Jira. Usually looks like: https://yourcompany.atlassian.net" />
             </label>
-            <input
+            <DarkInput
               id="jira-base-url"
               type="url"
               value={formValues.baseUrl}
@@ -524,14 +515,13 @@ function JiraTab({ initialConfig, isSaving, onSave }: JiraTabProps) {
               required
               disabled={isSaving}
               placeholder="https://yourcompany.atlassian.net"
-              className="w-full px-3 py-2 border border-gray-300 rounded-md text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
             />
           </div>
           <div>
-            <label htmlFor="jira-username" className="block text-sm font-medium text-gray-700 mb-1">
-              Username <span className="text-red-500">*</span>
+            <label htmlFor="jira-username" className="block text-xs font-medium text-gray-400 mb-1.5">
+              Username <span className="text-rose-400">*</span>
             </label>
-            <input
+            <DarkInput
               id="jira-username"
               type="text"
               value={formValues.username}
@@ -539,12 +529,12 @@ function JiraTab({ initialConfig, isSaving, onSave }: JiraTabProps) {
               required
               disabled={isSaving}
               placeholder="admin@company.com"
-              className="w-full px-3 py-2 border border-gray-300 rounded-md text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
             />
           </div>
           <div>
-            <label htmlFor="jira-api-token" className="block text-sm font-medium text-gray-700 mb-1">
-              API Token <span className="text-red-500">*</span>
+            <label htmlFor="jira-api-token" className="block text-xs font-medium text-gray-400 mb-1.5 flex items-center">
+              API Token <span className="text-rose-400 ml-0.5">*</span>
+              <InfoTip tip="A secret key from Jira that lets us in. Create it at: Atlassian Account Settings → Security → API tokens." />
             </label>
             <PasswordInput
               id="jira-api-token"
@@ -554,83 +544,85 @@ function JiraTab({ initialConfig, isSaving, onSave }: JiraTabProps) {
               isDisabled={isSaving}
               placeholder={formValues.apiToken === '***' ? 'Saved — enter new value to change' : ''}
             />
-            <p className="mt-1 text-xs text-gray-500">Create at: Atlassian Account Settings → Security → API tokens</p>
           </div>
         </div>
-      </section>
+      </SectionCard>
 
-      <section>
-        <h3 className="text-sm font-semibold text-gray-700 uppercase tracking-wide mb-4">Project Settings</h3>
+      <SectionCard
+        title="Project Settings"
+        tip="Controls which Jira project new issues are created in and what type they are by default."
+      >
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           <div>
-            <label htmlFor="jira-project-key" className="block text-sm font-medium text-gray-700 mb-1">
+            <label htmlFor="jira-project-key" className="block text-xs font-medium text-gray-400 mb-1.5 flex items-center">
               Project Key
+              <InfoTip tip="The short code for your Jira project. For example, if your project is called 'Software Development', the key might be 'SDLC'." />
             </label>
-            <input
+            <DarkInput
               id="jira-project-key"
               type="text"
               value={formValues.projectKey}
               onChange={(e) => handleFieldChange('projectKey', e.target.value.toUpperCase())}
               disabled={isSaving}
               placeholder="SDLC"
-              className="w-full px-3 py-2 border border-gray-300 rounded-md text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
             />
-            <p className="mt-1 text-xs text-gray-500">The Jira project where new issues will be created</p>
           </div>
           <div>
-            <label htmlFor="jira-api-version" className="block text-sm font-medium text-gray-700 mb-1">
+            <label htmlFor="jira-api-version" className="block text-xs font-medium text-gray-400 mb-1.5 flex items-center">
               API Version
+              <InfoTip tip="Which version of the Jira API to use. v2 works with most Jira setups. Only change this if instructed by your Jira admin." />
             </label>
-            <select
+            <DarkSelect
               id="jira-api-version"
               value={formValues.apiVersion}
               onChange={(e) => handleFieldChange('apiVersion', e.target.value)}
               disabled={isSaving}
-              className="w-full px-3 py-2 border border-gray-300 rounded-md text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
             >
-              {JIRA_API_VERSIONS.map((version) => (
-                <option key={version} value={version}>v{version}</option>
+              {JIRA_API_VERSIONS.map((v) => (
+                <option key={v} value={v}>v{v}</option>
               ))}
-            </select>
+            </DarkSelect>
           </div>
           <div>
-            <label htmlFor="jira-issue-type" className="block text-sm font-medium text-gray-700 mb-1">
+            <label htmlFor="jira-issue-type" className="block text-xs font-medium text-gray-400 mb-1.5 flex items-center">
               Default Issue Type
+              <InfoTip tip="What kind of Jira issue the AI creates by default. 'Story' is the most common for feature requests." />
             </label>
-            <select
+            <DarkSelect
               id="jira-issue-type"
               value={formValues.defaultIssueType}
               onChange={(e) => handleFieldChange('defaultIssueType', e.target.value)}
               disabled={isSaving}
-              className="w-full px-3 py-2 border border-gray-300 rounded-md text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
             >
-              {JIRA_ISSUE_TYPES.map((issueType) => (
-                <option key={issueType} value={issueType}>{issueType}</option>
+              {JIRA_ISSUE_TYPES.map((t) => (
+                <option key={t} value={t}>{t}</option>
               ))}
-            </select>
+            </DarkSelect>
           </div>
           <div>
-            <label htmlFor="jira-priority" className="block text-sm font-medium text-gray-700 mb-1">
+            <label htmlFor="jira-priority" className="block text-xs font-medium text-gray-400 mb-1.5 flex items-center">
               Default Priority
+              <InfoTip tip="How urgent new issues will be marked by default. You can always change this in Jira afterward." />
             </label>
-            <select
+            <DarkSelect
               id="jira-priority"
               value={formValues.defaultPriority}
               onChange={(e) => handleFieldChange('defaultPriority', e.target.value)}
               disabled={isSaving}
-              className="w-full px-3 py-2 border border-gray-300 rounded-md text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
             >
-              {JIRA_PRIORITIES.map((priority) => (
-                <option key={priority} value={priority}>{priority}</option>
+              {JIRA_PRIORITIES.map((p) => (
+                <option key={p} value={p}>{p}</option>
               ))}
-            </select>
+            </DarkSelect>
           </div>
         </div>
-      </section>
+      </SectionCard>
 
-      <section>
-        <h3 className="text-sm font-semibold text-gray-700 uppercase tracking-wide mb-4">Auto Labels</h3>
-        <p className="text-sm text-gray-500 mb-3">
+      <SectionCard
+        title="Auto Labels"
+        tip="Tags the AI automatically puts on every Jira issue it creates. Useful for filtering and reporting — e.g., 'created-by-ai'."
+      >
+        <p className="text-xs text-gray-500">
           These labels are automatically applied to every Jira issue created by the DBAI system.
         </p>
         <TagListEditor
@@ -640,13 +632,13 @@ function JiraTab({ initialConfig, isSaving, onSave }: JiraTabProps) {
           inputLabel="New Jira label"
           isDisabled={isSaving}
         />
-      </section>
+      </SectionCard>
 
-      <div className="flex items-center gap-4 pt-2">
+      <div className="flex items-center gap-3 pt-1">
         <button
           type="submit"
           disabled={isSaving}
-          className="bg-blue-600 text-white px-5 py-2 rounded-md text-sm font-medium hover:bg-blue-700 disabled:opacity-50"
+          className="bg-cyan-500 hover:bg-cyan-400 text-gray-950 font-semibold px-5 py-2 rounded-lg text-sm transition-all duration-150 disabled:opacity-50"
         >
           {isSaving ? 'Saving...' : 'Save Settings'}
         </button>
@@ -654,17 +646,17 @@ function JiraTab({ initialConfig, isSaving, onSave }: JiraTabProps) {
           type="button"
           onClick={handleTestConnection}
           disabled={isTesting || isSaving}
-          className="bg-gray-100 text-gray-700 px-5 py-2 rounded-md text-sm font-medium hover:bg-gray-200 disabled:opacity-50"
+          className="bg-gray-800 hover:bg-gray-700 border border-gray-700 text-gray-200 px-5 py-2 rounded-lg text-sm font-medium transition-colors disabled:opacity-50"
         >
           {isTesting ? 'Testing...' : 'Test Connection'}
         </button>
         {testResult && (
-          <span className={`text-sm font-medium ${testResult.success ? 'text-green-700' : 'text-red-700'}`}>
+          <span className={`text-sm font-medium ${testResult.success ? 'text-emerald-400' : 'text-rose-400'}`}>
             {testResult.success ? '✓' : '✗'} {testResult.message}
           </span>
         )}
         {saveSuccessMessage && (
-          <span className="text-sm font-medium text-green-700">✓ {saveSuccessMessage}</span>
+          <span className="text-sm font-medium text-emerald-400">✓ {saveSuccessMessage}</span>
         )}
       </div>
     </form>
@@ -679,10 +671,6 @@ interface RunnerTabProps {
   onSave: (config: RunnerConfig) => Promise<void>;
 }
 
-/**
- * RunnerTab — form for workflow runner polling intervals, timeout settings,
- * retry limits, checkpoint directory, and environment label.
- */
 function RunnerTab({ initialConfig, isSaving, onSave }: RunnerTabProps) {
   const [formValues, setFormValues] = useState<RunnerConfig>(initialConfig);
   const [saveSuccessMessage, setSaveSuccessMessage] = useState<string | null>(null);
@@ -692,7 +680,7 @@ function RunnerTab({ initialConfig, isSaving, onSave }: RunnerTabProps) {
   }, [initialConfig]);
 
   const handleFieldChange = (field: keyof RunnerConfig, value: string | number) => {
-    setFormValues((previous) => ({ ...previous, [field]: value }));
+    setFormValues((prev) => ({ ...prev, [field]: value }));
     setSaveSuccessMessage(null);
   };
 
@@ -703,104 +691,105 @@ function RunnerTab({ initialConfig, isSaving, onSave }: RunnerTabProps) {
   };
 
   return (
-    <form onSubmit={handleSubmit} className="space-y-6 max-w-2xl">
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-        <div>
-          <label htmlFor="runner-poll-interval" className="block text-sm font-medium text-gray-700 mb-1">
-            Poll Interval (seconds)
-          </label>
-          <input
-            id="runner-poll-interval"
-            type="number"
-            min={5}
-            max={3600}
-            value={formValues.pollIntervalSeconds}
-            onChange={(e) => handleFieldChange('pollIntervalSeconds', Number(e.target.value))}
-            disabled={isSaving}
-            className="w-full px-3 py-2 border border-gray-300 rounded-md text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
-          />
-          <p className="mt-1 text-xs text-gray-500">How often the runner checks ServiceNow for new tickets (minimum 5s)</p>
-        </div>
-        <div>
-          <label htmlFor="runner-human-timeout" className="block text-sm font-medium text-gray-700 mb-1">
-            Human Wait Timeout (seconds, 0 = forever)
-          </label>
-          <input
-            id="runner-human-timeout"
-            type="number"
-            min={0}
-            value={formValues.humanWaitTimeoutSeconds}
-            onChange={(e) => handleFieldChange('humanWaitTimeoutSeconds', Number(e.target.value))}
-            disabled={isSaving}
-            className="w-full px-3 py-2 border border-gray-300 rounded-md text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
-          />
-          <p className="mt-1 text-xs text-gray-500">
-            Set this to 0 when the runner should wait forever and only move forward when a human reply arrives.
-          </p>
-        </div>
-        <div>
-          <label htmlFor="runner-max-resume" className="block text-sm font-medium text-gray-700 mb-1">
-            Max Auto-Resume Attempts
-          </label>
-          <input
-            id="runner-max-resume"
-            type="number"
-            min={0}
-            max={10}
-            value={formValues.maxAutoResumeAttempts}
-            onChange={(e) => handleFieldChange('maxAutoResumeAttempts', Number(e.target.value))}
-            disabled={isSaving}
-            className="w-full px-3 py-2 border border-gray-300 rounded-md text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
-          />
-          <p className="mt-1 text-xs text-gray-500">
-            Used only for exception paths where the runner is allowed to auto-resume before handing control back to a person.
-          </p>
-        </div>
-        <div>
-          <label htmlFor="runner-environment" className="block text-sm font-medium text-gray-700 mb-1">
-            Environment Label
-          </label>
-          <select
-            id="runner-environment"
-            value={formValues.environmentLabel}
-            onChange={(e) => handleFieldChange('environmentLabel', e.target.value)}
-            disabled={isSaving}
-            className="w-full px-3 py-2 border border-gray-300 rounded-md text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
-          >
-            {ENVIRONMENT_LABELS.map((envLabel) => (
-              <option key={envLabel} value={envLabel}>
-                {envLabel.charAt(0).toUpperCase() + envLabel.slice(1)}
-              </option>
-            ))}
-          </select>
-          <p className="mt-1 text-xs text-gray-500">Identifies which environment this runner instance belongs to</p>
-        </div>
-        <div className="md:col-span-2">
-          <label htmlFor="runner-checkpoint-dir" className="block text-sm font-medium text-gray-700 mb-1">
-            Checkpoint Directory
-          </label>
-          <input
-            id="runner-checkpoint-dir"
-            type="text"
-            value={formValues.checkpointDirectory}
-            onChange={(e) => handleFieldChange('checkpointDirectory', e.target.value)}
-            disabled={isSaving}
-            placeholder=".hitl_checkpoints"
-            className="w-full px-3 py-2 border border-gray-300 rounded-md text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
-          />
-          <p className="mt-1 text-xs text-gray-500">Directory where the runner stores workflow state checkpoints for resume-on-restart</p>
+    <form onSubmit={handleSubmit} className="space-y-5 max-w-2xl">
+      <div className="bg-gray-800/30 border border-gray-800 rounded-xl p-5">
+        <h3 className="text-xs font-medium text-gray-400 uppercase tracking-wider flex items-center mb-4">
+          Runner Configuration
+          <InfoTip tip="Watchers are rules that watch for specific conditions in your tickets and alert you when they happen. These settings control how often and how long they watch." />
+        </h3>
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+          <div>
+            <label htmlFor="runner-poll-interval" className="block text-xs font-medium text-gray-400 mb-1.5 flex items-center">
+              Poll Interval (seconds)
+              <InfoTip tip="How often the system checks ServiceNow for new tickets. Lower = faster but uses more computer power. 15 seconds is a good starting point." />
+            </label>
+            <DarkInput
+              id="runner-poll-interval"
+              type="number"
+              min={5}
+              max={3600}
+              value={formValues.pollIntervalSeconds}
+              onChange={(e) => handleFieldChange('pollIntervalSeconds', Number(e.target.value))}
+              disabled={isSaving}
+            />
+            <p className="mt-1 text-xs text-gray-500">How often the runner checks ServiceNow for new tickets (minimum 5s)</p>
+          </div>
+          <div>
+            <label htmlFor="runner-human-timeout" className="block text-xs font-medium text-gray-400 mb-1.5 flex items-center">
+              Human Wait Timeout (seconds, 0 = forever)
+              <InfoTip tip="How long the AI waits for a human reply before it stops waiting. Setting this to 0 means it will wait as long as needed — forever if necessary." />
+            </label>
+            <DarkInput
+              id="runner-human-timeout"
+              type="number"
+              min={0}
+              value={formValues.humanWaitTimeoutSeconds}
+              onChange={(e) => handleFieldChange('humanWaitTimeoutSeconds', Number(e.target.value))}
+              disabled={isSaving}
+            />
+            <p className="mt-1 text-xs text-gray-500">Set to 0 when the runner should wait forever until a human replies.</p>
+          </div>
+          <div>
+            <label htmlFor="runner-max-resume" className="block text-xs font-medium text-gray-400 mb-1.5 flex items-center">
+              Max Auto-Resume Attempts
+              <InfoTip tip="How many times the AI is allowed to try restarting by itself before a human has to step in. 0 means it never auto-restarts." />
+            </label>
+            <DarkInput
+              id="runner-max-resume"
+              type="number"
+              min={0}
+              max={10}
+              value={formValues.maxAutoResumeAttempts}
+              onChange={(e) => handleFieldChange('maxAutoResumeAttempts', Number(e.target.value))}
+              disabled={isSaving}
+            />
+            <p className="mt-1 text-xs text-gray-500">Used only for exception paths where auto-resume is allowed before handing back to a person.</p>
+          </div>
+          <div>
+            <label htmlFor="runner-environment" className="block text-xs font-medium text-gray-400 mb-1.5 flex items-center">
+              Environment Label
+              <InfoTip tip="Which environment this is running in. Development = testing. Staging = almost ready. Production = live and real." />
+            </label>
+            <DarkSelect
+              id="runner-environment"
+              value={formValues.environmentLabel}
+              onChange={(e) => handleFieldChange('environmentLabel', e.target.value)}
+              disabled={isSaving}
+            >
+              {ENVIRONMENT_LABELS.map((env) => (
+                <option key={env} value={env}>
+                  {env.charAt(0).toUpperCase() + env.slice(1)}
+                </option>
+              ))}
+            </DarkSelect>
+          </div>
+          <div className="md:col-span-2">
+            <label htmlFor="runner-checkpoint-dir" className="block text-xs font-medium text-gray-400 mb-1.5 flex items-center">
+              Checkpoint Directory
+              <InfoTip tip="A folder where the AI saves its progress so it can pick up where it left off if it gets interrupted. Like a save point in a video game." />
+            </label>
+            <DarkInput
+              id="runner-checkpoint-dir"
+              type="text"
+              value={formValues.checkpointDirectory}
+              onChange={(e) => handleFieldChange('checkpointDirectory', e.target.value)}
+              disabled={isSaving}
+              placeholder=".hitl_checkpoints"
+            />
+          </div>
         </div>
       </div>
-      <div className="flex items-center gap-4 pt-2">
+
+      <div className="flex items-center gap-3">
         <button
           type="submit"
           disabled={isSaving}
-          className="bg-blue-600 text-white px-5 py-2 rounded-md text-sm font-medium hover:bg-blue-700 disabled:opacity-50"
+          className="bg-cyan-500 hover:bg-cyan-400 text-gray-950 font-semibold px-5 py-2 rounded-lg text-sm transition-all duration-150 disabled:opacity-50"
         >
           {isSaving ? 'Saving...' : 'Save Settings'}
         </button>
         {saveSuccessMessage && (
-          <span className="text-sm font-medium text-green-700">✓ {saveSuccessMessage}</span>
+          <span className="text-sm font-medium text-emerald-400">✓ {saveSuccessMessage}</span>
         )}
       </div>
     </form>
@@ -815,34 +804,26 @@ function TestTab() {
   const [scenarioResult, setScenarioResult] = useState<LiveScenarioResult | null>(null);
   const [scenarioErrorMessage, setScenarioErrorMessage] = useState<string | null>(null);
   const [executionLogEntries, setExecutionLogEntries] = useState<TestExecutionLogEntry[]>(() => {
-    // Restore logs from localStorage so they persist across page navigations.
     try {
       const stored = window.localStorage.getItem(EXECUTION_LOG_STORAGE_KEY);
-      if (stored) {
-        return JSON.parse(stored) as TestExecutionLogEntry[];
-      }
+      if (stored) return JSON.parse(stored) as TestExecutionLogEntry[];
     } catch {
-      // Ignore parse errors — start with an empty log if storage is corrupted.
+      // ignore
     }
     return [];
   });
   const [isTrackingWorkflowProgress, setIsTrackingWorkflowProgress] = useState(false);
 
   const appendExecutionLogEntry = (level: TestExecutionLogLevel, message: string) => {
-    setExecutionLogEntries((previousEntries) => {
-      const nextEntry: TestExecutionLogEntry = {
-        timestamp: new Date().toISOString(),
-        level,
-        message,
-      };
-      const updatedEntries = [nextEntry, ...previousEntries].slice(0, TEST_EXECUTION_LOG_LIMIT);
-      // Persist to localStorage so logs survive navigation away and back.
+    setExecutionLogEntries((prev) => {
+      const next: TestExecutionLogEntry = { timestamp: new Date().toISOString(), level, message };
+      const updated = [next, ...prev].slice(0, TEST_EXECUTION_LOG_LIMIT);
       try {
-        window.localStorage.setItem(EXECUTION_LOG_STORAGE_KEY, JSON.stringify(updatedEntries));
+        window.localStorage.setItem(EXECUTION_LOG_STORAGE_KEY, JSON.stringify(updated));
       } catch {
-        // localStorage write failure (e.g. storage quota) should not break the UI.
+        // ignore
       }
-      return updatedEntries;
+      return updated;
     });
   };
 
@@ -852,57 +833,40 @@ function TestTab() {
 
   const trackWorkflowProgressForIncident = async (incidentNumber: string) => {
     setIsTrackingWorkflowProgress(true);
-    appendExecutionLogEntry(
-      'info',
-      `Tracking workflow progression for ${incidentNumber} (polling stop events every ${Math.round(WORKFLOW_TRACE_POLL_INTERVAL_MS / 1000)}s).`,
-    );
+    appendExecutionLogEntry('info', `Tracking workflow progression for ${incidentNumber} (polling every ${Math.round(WORKFLOW_TRACE_POLL_INTERVAL_MS / 1000)}s).`);
 
-    let hasObservedStopEventForIncident = false;
-    const seenStopEventKeys = new Set<string>();
-    for (let attemptIndex = 0; attemptIndex < WORKFLOW_TRACE_POLL_ATTEMPTS; attemptIndex += 1) {
+    let hasObservedStopEvent = false;
+    const seenKeys = new Set<string>();
+    for (let i = 0; i < WORKFLOW_TRACE_POLL_ATTEMPTS; i++) {
       try {
         const stopEvents = await getStopEvents();
-        const matchingStopEvents = stopEvents.filter((stopEvent) => {
-          const workflowNameMatchesIncident = stopEvent.workflowName.trim().toLowerCase() === incidentNumber.toLowerCase();
-          const payloadTicketMatchesIncident = stopEvent.payload.ticketId?.trim().toLowerCase() === incidentNumber.toLowerCase();
-          return workflowNameMatchesIncident || payloadTicketMatchesIncident;
+        const matching = stopEvents.filter((e) => {
+          const wfMatch = e.workflowName.trim().toLowerCase() === incidentNumber.toLowerCase();
+          const payloadMatch = e.payload.ticketId?.trim().toLowerCase() === incidentNumber.toLowerCase();
+          return wfMatch || payloadMatch;
         });
 
-        if (matchingStopEvents.length > 0) {
-          hasObservedStopEventForIncident = true;
-        }
+        if (matching.length > 0) hasObservedStopEvent = true;
 
-        for (const stopEvent of matchingStopEvents) {
-          const stopEventStageKey = `${stopEvent.id}:${stopEvent.status}:${stopEvent.resolvedAt ?? ''}`;
-          if (seenStopEventKeys.has(stopEventStageKey)) {
-            continue;
-          }
-          seenStopEventKeys.add(stopEventStageKey);
+        for (const stopEvent of matching) {
+          const key = `${stopEvent.id}:${stopEvent.status}:${stopEvent.resolvedAt ?? ''}`;
+          if (seenKeys.has(key)) continue;
+          seenKeys.add(key);
           if (stopEvent.status === 'pending') {
-            appendExecutionLogEntry(
-              'info',
-              `Workflow paused for PO input at checkpoint ${stopEvent.checkpointId ?? stopEvent.id}. Reason: ${stopEvent.summary || stopEvent.reason}.`,
-            );
+            appendExecutionLogEntry('info', `Workflow paused for PO input at checkpoint ${stopEvent.checkpointId ?? stopEvent.id}. Reason: ${stopEvent.summary || stopEvent.reason}.`);
           } else {
-            appendExecutionLogEntry(
-              'success',
-              `PO response recorded (${stopEvent.status}). Workflow can resume from checkpoint ${stopEvent.checkpointId ?? stopEvent.id}.`,
-            );
+            appendExecutionLogEntry('success', `PO response recorded (${stopEvent.status}). Workflow can resume from checkpoint ${stopEvent.checkpointId ?? stopEvent.id}.`);
           }
         }
       } catch {
         appendExecutionLogEntry('error', 'Unable to fetch workflow stop-event status while tracking this incident.');
         break;
       }
-
       await sleep(WORKFLOW_TRACE_POLL_INTERVAL_MS);
     }
 
-    if (!hasObservedStopEventForIncident) {
-      appendExecutionLogEntry(
-        'info',
-        `No stop event found for ${incidentNumber}. This usually means the ticket either has not been polled yet or continued on the ready path without human checkpoint.`,
-      );
+    if (!hasObservedStopEvent) {
+      appendExecutionLogEntry('info', `No stop event found for ${incidentNumber}. This usually means the ticket has not been polled yet or continued on the ready path without a checkpoint.`);
     }
     setIsTrackingWorkflowProgress(false);
   };
@@ -918,43 +882,47 @@ function TestTab() {
       setIsStartingHitlScenario(true);
     }
     try {
-      const createdScenarioResult = await createLiveScenarioIncident(scenarioName);
-      setScenarioResult(createdScenarioResult);
-      appendExecutionLogEntry(
-        'success',
-        `Created incident ${createdScenarioResult.incidentNumber} (${createdScenarioResult.incidentSysId}).`
-      );
-      appendExecutionLogEntry('success', createdScenarioResult.expectedBehavior);
-      void trackWorkflowProgressForIncident(createdScenarioResult.incidentNumber);
+      const created = await createLiveScenarioIncident(scenarioName);
+      setScenarioResult(created);
+      appendExecutionLogEntry('success', `Created incident ${created.incidentNumber} (${created.incidentSysId}).`);
+      appendExecutionLogEntry('success', created.expectedBehavior);
+      void trackWorkflowProgressForIncident(created.incidentNumber);
     } catch (scenarioError) {
-      const fallbackErrorMessage = 'Unable to create the ServiceNow test incident. Verify ServiceNow settings and retry.';
-      const errorMessage = scenarioError instanceof Error && scenarioError.message
-        ? scenarioError.message
-        : fallbackErrorMessage;
-      setScenarioErrorMessage(errorMessage);
-      appendExecutionLogEntry('error', errorMessage);
+      const fallback = 'Unable to create the ServiceNow test incident. Verify ServiceNow settings and retry.';
+      const message = scenarioError instanceof Error && scenarioError.message ? scenarioError.message : fallback;
+      setScenarioErrorMessage(message);
+      appendExecutionLogEntry('error', message);
     } finally {
       setIsStartingReadyScenario(false);
       setIsStartingHitlScenario(false);
     }
   };
 
+  const logLevelClass: Record<TestExecutionLogLevel, string> = {
+    info: 'text-cyan-400',
+    success: 'text-emerald-400',
+    error: 'text-rose-400',
+  };
+
   return (
-    <div className="space-y-6 max-w-3xl">
-      <div className="rounded-lg border border-gray-200 bg-white p-5">
-        <h3 className="text-sm font-semibold text-gray-700 uppercase tracking-wide mb-3">PO-UAT Live Scenarios</h3>
-        <p className="text-sm text-gray-600 mb-4">
-          Use these one-click tests to create real ServiceNow incidents that validate the end-to-end workflow behavior.
+    <div className="space-y-5 max-w-3xl">
+      <div className="bg-gray-800/30 border border-gray-800 rounded-xl p-5">
+        <h3 className="text-xs font-medium text-gray-400 uppercase tracking-wider flex items-center mb-2">
+          PO-UAT Live Scenarios
+          <InfoTip tip="One-click tests that create real ServiceNow tickets so you can watch the AI process them end-to-end. Great for checking everything works before going live." />
+        </h3>
+        <p className="text-sm text-gray-400 mb-2">
+          Use these one-click tests to create real ServiceNow incidents that validate end-to-end workflow behavior.
         </p>
-        <p className="text-sm text-gray-600 mb-4">
-          Workflow path: Intake ➜ Validation ➜ (Ready path to Jira) or (HITL pause waiting for Product Owner input). The execution log below will track which path your incident takes.
+        <p className="text-sm text-gray-500 mb-4">
+          Workflow path: Intake → Validation → (Ready path to Jira) or (HITL pause waiting for Product Owner input).
         </p>
         <div className="flex flex-wrap gap-3">
           <button
             type="button"
             onClick={() => startScenario(LIVE_SCENARIO_READY_PATH)}
             disabled={isStartingReadyScenario || isStartingHitlScenario}
-            className="bg-blue-600 text-white px-4 py-2 rounded-md text-sm font-medium hover:bg-blue-700 disabled:opacity-50"
+            className="bg-cyan-500 hover:bg-cyan-400 text-gray-950 font-semibold px-4 py-2 rounded-lg text-sm transition-all duration-150 disabled:opacity-50"
           >
             {isStartingReadyScenario ? 'Creating Ready incident...' : 'Run Ready Path Test'}
           </button>
@@ -962,7 +930,7 @@ function TestTab() {
             type="button"
             onClick={() => startScenario(LIVE_SCENARIO_HITL_PATH)}
             disabled={isStartingReadyScenario || isStartingHitlScenario}
-            className="bg-indigo-600 text-white px-4 py-2 rounded-md text-sm font-medium hover:bg-indigo-700 disabled:opacity-50"
+            className="bg-indigo-500 hover:bg-indigo-400 text-white font-semibold px-4 py-2 rounded-lg text-sm transition-all duration-150 disabled:opacity-50"
           >
             {isStartingHitlScenario ? 'Creating HITL incident...' : 'Run HITL Path Test'}
           </button>
@@ -970,55 +938,49 @@ function TestTab() {
       </div>
 
       {scenarioErrorMessage && (
-        <div className="rounded-md border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800">
+        <div className="rounded-xl border border-rose-400/30 bg-rose-400/5 px-4 py-3 text-sm text-rose-400">
           {scenarioErrorMessage}
         </div>
       )}
 
       {scenarioResult && (
-        <div className="rounded-md border border-green-200 bg-green-50 px-4 py-3 text-sm text-green-900">
+        <div className="rounded-xl border border-emerald-400/30 bg-emerald-400/5 px-4 py-3 text-sm text-emerald-300">
           <p className="font-semibold">Incident {scenarioResult.incidentNumber} created.</p>
-          <p className="mt-1">{scenarioResult.expectedBehavior}</p>
+          <p className="mt-1 text-emerald-400/80">{scenarioResult.expectedBehavior}</p>
         </div>
       )}
 
-      <div className="rounded-lg border border-gray-200 bg-white p-5">
+      <div className="bg-gray-800/30 border border-gray-800 rounded-xl p-5">
         <div className="mb-3 flex items-center justify-between">
-          <h4 className="text-sm font-semibold text-gray-700 uppercase tracking-wide">Execution Log</h4>
-          {isTrackingWorkflowProgress && (
-            <span className="mr-2 text-xs font-medium text-blue-700">Tracking workflow progress…</span>
-          )}
+          <div className="flex items-center gap-2">
+            <h4 className="text-xs font-medium text-gray-400 uppercase tracking-wider">Execution Log</h4>
+            {isTrackingWorkflowProgress && (
+              <span className="text-xs font-medium text-cyan-400 animate-pulse">Tracking...</span>
+            )}
+          </div>
           <button
             type="button"
             onClick={() => {
               setExecutionLogEntries([]);
               try { window.localStorage.removeItem(EXECUTION_LOG_STORAGE_KEY); } catch { /* ignore */ }
             }}
-            className="rounded-md border border-gray-300 bg-white px-2.5 py-1 text-xs font-medium text-gray-700 hover:bg-gray-50"
+            className="bg-gray-800 hover:bg-gray-700 border border-gray-700 text-gray-400 px-2.5 py-1 rounded-lg text-xs font-medium transition-colors"
             disabled={executionLogEntries.length === 0}
           >
             Clear
           </button>
         </div>
         {executionLogEntries.length === 0 ? (
-          <p className="text-sm text-gray-500">No test runs yet. Start a scenario to capture step-by-step timing.</p>
+          <p className="text-sm text-gray-500 py-4 text-center">No test runs yet. Start a scenario to capture step-by-step timing.</p>
         ) : (
-          <div className="max-h-72 space-y-2 overflow-auto rounded-md border border-gray-100 bg-gray-50 p-3">
-            {executionLogEntries.map((executionLogEntry, executionLogIndex) => (
-              <div key={`${executionLogEntry.timestamp}-${executionLogIndex}`} className="text-xs">
-                <span className="mr-2 font-mono text-gray-500">
-                  {new Date(executionLogEntry.timestamp).toLocaleString()}
+          <div className="max-h-72 space-y-1.5 overflow-auto rounded-lg border border-gray-900 bg-gray-950 p-3 font-mono">
+            {executionLogEntries.map((entry, idx) => (
+              <div key={`${entry.timestamp}-${idx}`} className="flex gap-3 text-xs">
+                <span className="text-gray-600 shrink-0">
+                  {new Date(entry.timestamp).toLocaleString()}
                 </span>
-                <span
-                  className={
-                    executionLogEntry.level === 'error'
-                      ? 'font-medium text-red-700'
-                      : executionLogEntry.level === 'success'
-                        ? 'font-medium text-green-700'
-                        : 'text-blue-700'
-                  }
-                >
-                  {executionLogEntry.message}
+                <span className={logLevelClass[entry.level]}>
+                  {entry.message}
                 </span>
               </div>
             ))}
@@ -1031,11 +993,6 @@ function TestTab() {
 
 // ── Main page component ─────────────────────────────────────────────────────
 
-/**
- * WatcherManager — System Configuration page.
- * Provides tabbed forms for ServiceNow connection, Jira integration, and
- * Runner settings. All data is loaded from and saved to the real config API.
- */
 export default function WatcherManager() {
   const [activeTabId, setActiveTabId] = useState<ConfigTabId>('servicenow');
   const [adminConfig, setAdminConfig] = useState<AdminConsoleConfig | null>(null);
@@ -1066,7 +1023,7 @@ export default function WatcherManager() {
     setSaveErrorMessage(null);
     try {
       const savedConfig = await saveServiceNowConfig(config);
-      setAdminConfig((previous) => previous ? { ...previous, servicenow: savedConfig } : previous);
+      setAdminConfig((prev) => prev ? { ...prev, servicenow: savedConfig } : prev);
     } catch {
       setSaveErrorMessage('Failed to save ServiceNow settings. Please try again.');
       throw new Error('Save failed');
@@ -1080,7 +1037,7 @@ export default function WatcherManager() {
     setSaveErrorMessage(null);
     try {
       const savedConfig = await saveJiraConfig(config);
-      setAdminConfig((previous) => previous ? { ...previous, jira: savedConfig } : previous);
+      setAdminConfig((prev) => prev ? { ...prev, jira: savedConfig } : prev);
     } catch {
       setSaveErrorMessage('Failed to save Jira settings. Please try again.');
       throw new Error('Save failed');
@@ -1094,7 +1051,7 @@ export default function WatcherManager() {
     setSaveErrorMessage(null);
     try {
       const savedConfig = await saveRunnerConfig(config);
-      setAdminConfig((previous) => previous ? { ...previous, runner: savedConfig } : previous);
+      setAdminConfig((prev) => prev ? { ...prev, runner: savedConfig } : prev);
     } catch {
       setSaveErrorMessage('Failed to save Runner settings. Please try again.');
       throw new Error('Save failed');
@@ -1104,18 +1061,25 @@ export default function WatcherManager() {
   };
 
   if (isLoading) {
-    return <div className="p-6 text-center py-16 text-gray-600">Loading configuration...</div>;
+    return (
+      <div className="space-y-4">
+        <p className="sr-only">Loading configuration...</p>
+        {[1, 2, 3].map((i) => (
+          <div key={i} className="h-20 bg-gray-900 border border-gray-800 rounded-xl animate-pulse" />
+        ))}
+      </div>
+    );
   }
 
   if (loadErrorMessage) {
     return (
-      <div className="p-6">
-        <div className="bg-red-50 border border-red-200 text-red-800 px-4 py-3 rounded-md text-sm mb-4">
+      <div className="space-y-4">
+        <div className="bg-rose-400/10 border border-rose-400/30 text-rose-400 px-4 py-3 rounded-xl text-sm">
           {loadErrorMessage}
         </div>
         <button
           onClick={fetchConfiguration}
-          className="bg-blue-600 text-white px-4 py-2 rounded-md text-sm font-medium hover:bg-blue-700"
+          className="bg-cyan-500 hover:bg-cyan-400 text-gray-950 font-semibold px-4 py-2 rounded-lg text-sm transition-colors"
         >
           Retry
         </button>
@@ -1124,16 +1088,16 @@ export default function WatcherManager() {
   }
 
   return (
-    <div className="p-6 max-w-5xl">
-      <div className="mb-6">
-        <h1 className="text-2xl font-bold text-gray-900">System Configuration</h1>
-        <p className="text-sm text-gray-600 mt-1">
+    <div className="space-y-6 max-w-5xl">
+      <div>
+        <h1 className="text-2xl font-semibold text-gray-50">System Configuration</h1>
+        <p className="text-sm text-gray-400 mt-1">
           Configure integrations, runner settings, and one-click PO-UAT runtime tests
         </p>
       </div>
 
       {saveErrorMessage && (
-        <div className="mb-4 bg-red-50 border border-red-200 text-red-800 px-4 py-3 rounded-md text-sm">
+        <div className="bg-rose-400/10 border border-rose-400/30 text-rose-400 px-4 py-3 rounded-xl text-sm">
           {saveErrorMessage}
         </div>
       )}
@@ -1145,25 +1109,13 @@ export default function WatcherManager() {
       />
 
       {activeTabId === 'servicenow' && (
-        <ServiceNowTab
-          initialConfig={adminConfig?.servicenow}
-          isSaving={isSaving}
-          onSave={handleSaveServiceNow}
-        />
+        <ServiceNowTab initialConfig={adminConfig?.servicenow} isSaving={isSaving} onSave={handleSaveServiceNow} />
       )}
       {activeTabId === 'jira' && (
-        <JiraTab
-          initialConfig={adminConfig?.jira}
-          isSaving={isSaving}
-          onSave={handleSaveJira}
-        />
+        <JiraTab initialConfig={adminConfig?.jira} isSaving={isSaving} onSave={handleSaveJira} />
       )}
       {activeTabId === 'runner' && (
-        <RunnerTab
-          initialConfig={adminConfig?.runner ?? DEFAULT_RUNNER_CONFIG}
-          isSaving={isSaving}
-          onSave={handleSaveRunner}
-        />
+        <RunnerTab initialConfig={adminConfig?.runner ?? DEFAULT_RUNNER_CONFIG} isSaving={isSaving} onSave={handleSaveRunner} />
       )}
       {activeTabId === 'test' && <TestTab />}
     </div>

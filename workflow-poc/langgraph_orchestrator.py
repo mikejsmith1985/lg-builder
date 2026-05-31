@@ -10,17 +10,31 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import json
+import logging
 import os
 import sqlite3
 from contextlib import closing
 from typing import Any, Optional, Protocol, TypedDict
 from uuid import uuid4
 
+logger = logging.getLogger(__name__)
+
 from intake_logic import ServiceNowApiError
 from langgraph.graph import END, StateGraph
 from hitl_coordinator import HITLCoordinator
 from observability import WorkflowObservabilityTracer
 from admin_console_models import (
+    LOG_EVENT_DOR_VALIDATION,
+    LOG_EVENT_GAP_ANALYSIS,
+    LOG_EVENT_HITL_CHECKPOINT,
+    LOG_EVENT_WORKFLOW_COMPLETED,
+    LOG_EVENT_WORKFLOW_FAILED,
+    LOG_EVENT_WORKFLOW_RESUMED,
+    LOG_EVENT_WORKFLOW_STARTED,
+    LOG_LEVEL_ERROR,
+    LOG_LEVEL_INFO,
+    LOG_LEVEL_SUCCESS,
+    LOG_LEVEL_WARNING,
     WORKFLOW_STEP_GAP_ANALYSIS,
     WORKFLOW_STEP_HITL_PAUSE,
     WORKFLOW_STEP_INTAKE,
@@ -28,6 +42,7 @@ from admin_console_models import (
     WORKFLOW_STEP_SERVICENOW_WRITEBACK,
     WORKFLOW_STEP_VALIDATION,
     WorkflowBlueprintConfig,
+    WorkflowExecutionLogEntry,
 )
 from schemas import (
     GapAnalysisResult,
@@ -143,6 +158,23 @@ class SQLiteStateCheckpointer:
         return json.loads(selected_row[0])
 
 
+_PO_APPROVAL_PREFIXES = ("approve", "approved", "lgtm", "looks good", "go ahead", "proceed")
+
+
+def _is_explicit_po_approval(po_response_text: str) -> bool:
+    """Return True when a PO reply is an unambiguous explicit approval.
+
+    Detects common approval phrases so the orchestrator can bypass keyword-based
+    re-validation on resume — "Approve, looks good" contains no DoR keywords and
+    would otherwise cause an infinite HITL loop.
+    """
+    normalized_response_text = po_response_text.strip().lower()
+    return any(
+        normalized_response_text.startswith(approval_prefix)
+        for approval_prefix in _PO_APPROVAL_PREFIXES
+    )
+
+
 class LangGraphWorkflowOrchestrator:
     """State-driven orchestrator with ready/not-ready routing and HITL resume support."""
 
@@ -157,6 +189,7 @@ class LangGraphWorkflowOrchestrator:
         servicenow_outbound: Optional[Any] = None,
         observability_tracer: Optional[WorkflowObservabilityTracer] = None,
         workflow_blueprint: Optional[WorkflowBlueprintConfig] = None,
+        admin_console_store: Optional[Any] = None,
     ):
         self.intake_service = intake_service
         self.validator_service = validator_service
@@ -167,7 +200,38 @@ class LangGraphWorkflowOrchestrator:
         self.servicenow_outbound = servicenow_outbound
         self.observability_tracer = observability_tracer or WorkflowObservabilityTracer.from_environment()
         self.workflow_blueprint = workflow_blueprint or WorkflowBlueprintConfig.default()
+        # Optional admin console store: stamps stop events resolved on auto-reject AND
+        # records execution-log entries for the live observability timeline.
+        self.admin_console_store = admin_console_store
         self.compiled_workflow_graph = self._create_compiled_workflow_graph()
+
+    def _record_log(
+        self,
+        ticket_id: str,
+        level: str,
+        event_type: str,
+        message: str,
+        checkpoint_id: str | None = None,
+        actor: str | None = None,
+        detail: dict | None = None,
+    ) -> None:
+        """Write one execution log entry — always non-fatal."""
+        if self.admin_console_store is None:
+            return
+        try:
+            self.admin_console_store.record_execution_log_entry(
+                WorkflowExecutionLogEntry(
+                    ticket_id=ticket_id,
+                    level=level,
+                    event_type=event_type,
+                    message=message,
+                    checkpoint_id=checkpoint_id,
+                    actor="system",
+                    detail=detail or {},
+                )
+            )
+        except Exception as log_error:
+            logger.debug("Execution log write failed: %s", log_error)
 
     async def run_workflow(
         self,
@@ -178,6 +242,8 @@ class LangGraphWorkflowOrchestrator:
         run_id = self._create_run_id()
         ticket_state = self._create_initial_state(ticket_identifier=ticket_identifier)
         self._emit_trace_event(run_id, "WORKFLOW_STARTED", "ORCHESTRATION", {"ticket_id": ticket_identifier})
+        self._record_log(ticket_identifier, LOG_LEVEL_INFO, LOG_EVENT_WORKFLOW_STARTED,
+                         f"Workflow started for {ticket_identifier}")
         try:
             initial_graph_state: OrchestrationGraphState = {
                 "run_id": run_id,
@@ -198,6 +264,12 @@ class LangGraphWorkflowOrchestrator:
             if finalized_route_name == "ready_path":
                 await self._persist_state(run_id, finalized_ticket_state)
                 self._emit_trace_event(run_id, "WORKFLOW_COMPLETED", "ORCHESTRATION", {"route": "ready_path"})
+                self._record_log(
+                    finalized_ticket_state.ticket_id, LOG_LEVEL_SUCCESS, LOG_EVENT_WORKFLOW_COMPLETED,
+                    f"Workflow completed — Jira {finalized_ticket_state.jira_issue_id or 'ticket'} created",
+                    detail={"jira_id": finalized_ticket_state.jira_issue_id,
+                            "jira_url": finalized_ticket_state.jira_issue_url},
+                )
             elif was_interrupted:
                 self._emit_trace_event(
                     run_id,
@@ -208,6 +280,11 @@ class LangGraphWorkflowOrchestrator:
             else:
                 await self._persist_state(run_id, finalized_ticket_state)
                 self._emit_trace_event(run_id, "WORKFLOW_FAILED", "ORCHESTRATION", {"route": finalized_route_name})
+                self._record_log(
+                    finalized_ticket_state.ticket_id, LOG_LEVEL_ERROR, LOG_EVENT_WORKFLOW_FAILED,
+                    f"Workflow failed on {finalized_route_name}",
+                    detail={"error": finalized_ticket_state.error_message},
+                )
 
             return WorkflowExecutionResult(
                 run_id=run_id,
@@ -225,6 +302,11 @@ class LangGraphWorkflowOrchestrator:
                 "ORCHESTRATION",
                 {"error_message": str(workflow_error)},
             )
+            self._record_log(
+                ticket_state.ticket_id, LOG_LEVEL_ERROR, LOG_EVENT_WORKFLOW_FAILED,
+                f"Workflow error: {str(workflow_error)[:200]}",
+                detail={"error": str(workflow_error)},
+            )
             return WorkflowExecutionResult(run_id, "error_path", False, None, ticket_state)
 
     async def resume_workflow(
@@ -240,8 +322,36 @@ class LangGraphWorkflowOrchestrator:
         if ticket_state.workflow_status != WorkflowStatus.WAITING_PO_INPUT:
             raise ValueError("Workflow is not in WAITING_PO_INPUT state and cannot be resumed.")
 
-        ticket_state.po_responses = product_owner_response_text
+        if ticket_state.po_responses:
+            ticket_state.po_responses = (
+                ticket_state.po_responses + "\n---\n" + product_owner_response_text
+            )
+        else:
+            ticket_state.po_responses = product_owner_response_text
+        logger.info(
+            "HITL resume received for run_id=%s; po_responses length=%d",
+            run_id,
+            len(ticket_state.po_responses),
+        )
+        cycle_number = ticket_state.po_responses.count("---") + 1 if ticket_state.po_responses else 1
+        self._append_audit_entry(
+            ticket_state,
+            "PO_RESPONSE_RECEIVED",
+            f"HITL cycle {cycle_number}: {product_owner_response_text[:200]}",
+        )
+        self._emit_trace_event(
+            run_id,
+            "PO_RESPONSE_RECEIVED",
+            "HITL",
+            {"cycle": cycle_number, "response_length": len(product_owner_response_text)},
+        )
         self._emit_trace_event(run_id, "WORKFLOW_RESUMED", "HITL", {"has_po_response": bool(product_owner_response_text)})
+        self._record_log(
+            ticket_state.ticket_id, LOG_LEVEL_INFO, LOG_EVENT_WORKFLOW_RESUMED,
+            f"Workflow resumed — HITL cycle {cycle_number} PO response received "
+            f"({len(product_owner_response_text)} chars)",
+            detail={"cycle": cycle_number, "response_preview": product_owner_response_text[:300]},
+        )
         try:
             resume_graph_state: OrchestrationGraphState = {
                 "run_id": run_id,
@@ -435,6 +545,26 @@ class LangGraphWorkflowOrchestrator:
         return "error_path"
 
     async def _run_validation_phase(self, ticket_state: TicketState) -> None:
+        # When a PO has already explicitly approved the ticket, trust the human override
+        # and skip keyword re-validation. Re-running checks against "Approve, looks good"
+        # would produce missing DoR criteria again, creating an infinite HITL loop.
+        if ticket_state.po_responses and _is_explicit_po_approval(ticket_state.po_responses):
+            ticket_state.is_ready = True
+            ticket_state.missing_requirements = []
+            ticket_state.workflow_status = WorkflowStatus.READY
+            self._append_audit_entry(
+                ticket_state,
+                "VALIDATION_APPROVED_BY_PO",
+                "Product Owner explicitly approved; bypassing re-validation to prevent HITL loop.",
+            )
+            self._emit_trace_event(
+                ticket_state.ticket_id,
+                "VALIDATION_BYPASSED",
+                "VALIDATION",
+                {"reason": "explicit_po_approval"},
+            )
+            return
+
         ticket_state.workflow_status = WorkflowStatus.VALIDATING
         validator_request_payload = {
             "raw_title": ticket_state.raw_title,
@@ -463,12 +593,22 @@ class LangGraphWorkflowOrchestrator:
                 "missing_requirements": list(validation_result.missing_criteria),
             },
         )
+        missing = list(validation_result.missing_criteria)
+        self._record_log(
+            ticket_state.ticket_id,
+            LOG_LEVEL_SUCCESS if validation_result.is_ready else LOG_LEVEL_WARNING,
+            LOG_EVENT_DOR_VALIDATION,
+            "DoR passed — ticket meets all criteria" if validation_result.is_ready
+            else f"DoR failed — {len(missing)} missing: {', '.join(missing)}",
+            detail={"is_ready": validation_result.is_ready, "missing": missing,
+                    "justification": validation_result.justification},
+        )
 
     async def _run_gap_analysis_phase(self, ticket_state: TicketState) -> None:
         gap_response = await self.gap_service.process_request(
             {
                 "ticket_title": ticket_state.raw_title,
-                "ticket_description": ticket_state.raw_description,
+                "ticket_description": self._build_validation_description(ticket_state),
                 "missing_criteria": ticket_state.missing_requirements,
             }
         )
@@ -480,6 +620,12 @@ class LangGraphWorkflowOrchestrator:
         ticket_state.gap_analysis = gap_analysis
         ticket_state.po_questions = [question.question_text for question in gap_analysis.questions]
         ticket_state.workflow_status = WorkflowStatus.NOT_READY
+        self._record_log(
+            ticket_state.ticket_id, LOG_LEVEL_INFO, LOG_EVENT_GAP_ANALYSIS,
+            f"Gap analysis complete — {len(ticket_state.po_questions)} questions generated for PO",
+            detail={"question_count": len(ticket_state.po_questions),
+                    "questions": ticket_state.po_questions},
+        )
 
     async def _run_hitl_pause_phase(self, run_id: str, ticket_state: TicketState) -> str:
         """Pause a not-ready workflow and persist the interruption checkpoint."""
@@ -491,6 +637,14 @@ class LangGraphWorkflowOrchestrator:
             "GAP_QUESTIONS_GENERATED",
             "GAP_ANALYSIS",
             {"question_count": len(ticket_state.po_questions), "checkpoint_id": checkpoint_id},
+        )
+        self._record_log(
+            ticket_state.ticket_id, LOG_LEVEL_INFO, LOG_EVENT_HITL_CHECKPOINT,
+            f"HITL checkpoint created — {len(ticket_state.po_questions)} questions sent to PO via Discord",
+            checkpoint_id=checkpoint_id,
+            detail={"checkpoint_id": checkpoint_id,
+                    "question_count": len(ticket_state.po_questions),
+                    "questions": ticket_state.po_questions},
         )
         await self._persist_state(run_id, ticket_state)
         return checkpoint_id
@@ -558,7 +712,18 @@ class LangGraphWorkflowOrchestrator:
     async def _run_servicenow_writeback_phase(self, ticket_state: TicketState) -> None:
         """Update the ServiceNow source ticket without rolling back a successful Jira creation."""
         source_ticket_identifier = self._extract_servicenow_source_ticket_id(ticket_state)
-        if source_ticket_identifier is None or self.servicenow_outbound is None or ticket_state.jira_issue_id is None:
+        if self.servicenow_outbound is None:
+            logger.warning(
+                "ServiceNow writeback skipped — outbound client not configured for ticket %s.",
+                ticket_state.ticket_id,
+            )
+            self._append_audit_entry(
+                ticket_state,
+                "SERVICENOW_WRITEBACK_SKIPPED",
+                "Outbound client not configured.",
+            )
+            return
+        if source_ticket_identifier is None or ticket_state.jira_issue_id is None:
             return
 
         try:
@@ -609,6 +774,18 @@ class LangGraphWorkflowOrchestrator:
                 "SERVICENOW_AUTO_REJECT_WRITEBACK",
                 f"ServiceNow ticket moved to rejected state: {rejection_reason}",
             )
+            # Stamp the admin-console stop event as resolved/rejected so the UI shows the
+            # terminal state rather than leaving the event perpetually in "pending" state.
+            checkpoint_id = ticket_state.checkpoint_id if hasattr(ticket_state, "checkpoint_id") else None
+            if self.admin_console_store is not None and checkpoint_id:
+                try:
+                    self.admin_console_store.resolve_stop_event(checkpoint_id)
+                except Exception as store_error:
+                    logger.warning(
+                        "Failed to resolve stop event %s in admin console store: %s",
+                        checkpoint_id,
+                        store_error,
+                    )
             return True
         except ServiceNowApiError as service_now_error:
             ticket_state.servicenow_writeback_error = str(service_now_error)

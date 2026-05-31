@@ -18,6 +18,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 import json
 import logging
+import os
 import time
 from typing import TYPE_CHECKING, Protocol
 
@@ -51,6 +52,11 @@ ADMIN_CONSOLE_BASE_URL = "http://localhost:3000"
 # Default HTTP timeout for all outbound webhook POST calls.
 WEBHOOK_REQUEST_TIMEOUT_SECONDS = 10.0
 DEFAULT_DUPLICATE_CHECKPOINT_COOLDOWN_SECONDS = 120.0
+
+# Optional escalation webhook — when set, SLA tier-1 and auto-reject events are posted here
+# in addition to the primary channel. This allows operators to configure a dedicated alert
+# channel that cuts through noise (e.g. a #sla-alerts Discord channel).
+DISCORD_ESCALATION_WEBHOOK_URL_ENV_NAME = "DISCORD_ESCALATION_WEBHOOK_URL"
 
 from admin_console_models import (
     WorkflowNotificationRouteDefinition,
@@ -132,25 +138,99 @@ class DiscordWebhookNotifier:
         )
         response.raise_for_status()
 
+    def notify_checkpoint_escalated(
+        self,
+        checkpoint_id: str,
+        ticket_id: str,
+        task_name: str,
+        elapsed_minutes: int,
+        escalation_sla_minutes: int,
+    ) -> None:
+        """Post a tier-1 escalation alert — the PO has not responded within the response SLA window."""
+        message_text = (
+            f"🚨 @here **SLA ESCALATION — PRODUCT OWNER RESPONSE OVERDUE**\n"
+            f"Checkpoint `{checkpoint_id}` has been waiting for **{elapsed_minutes} minutes** with no response.\n"
+            f"Ticket: {ticket_id} | Workflow: {task_name}\n"
+            f"Auto-reject fires in **{escalation_sla_minutes} more minutes** if no decision is received.\n"
+            f"Review at: {ADMIN_CONSOLE_BASE_URL}"
+        )
+        response = requests.post(
+            self.webhook_url,
+            json={"content": message_text},
+            timeout=self.timeout_seconds,
+        )
+        response.raise_for_status()
+
+    def notify_checkpoint_auto_rejected(
+        self,
+        checkpoint_id: str,
+        ticket_id: str,
+        total_minutes: int,
+    ) -> None:
+        """Post a final auto-rejection notice — the full SLA window has elapsed with no decision."""
+        message_text = (
+            f"⛔ **AUTO-REJECTED** — SLA expired after {total_minutes} minutes\n"
+            f"Checkpoint `{checkpoint_id}` (ticket: {ticket_id}) was automatically rejected "
+            f"because no Product Owner decision was received within the configured SLA.\n"
+            f"The ServiceNow ticket has been moved to the rejected state.\n"
+            f"Review at: {ADMIN_CONSOLE_BASE_URL}"
+        )
+        response = requests.post(
+            self.webhook_url,
+            json={"content": message_text},
+            timeout=self.timeout_seconds,
+        )
+        response.raise_for_status()
+
 
 def _build_discord_checkpoint_message(checkpoint: WorkflowCheckpoint) -> str:
     """Build a plain-text Discord message from a workflow checkpoint.
 
     Discord does not support card formats, so we format the most important fields
     as a compact multi-line string that renders well in both desktop and mobile clients.
+    Ticket title and description are included so the reviewer has full context before
+    answering — without it, questions about an unknown ticket are hard to answer.
     """
     checkpoint_state = _extract_checkpoint_state(checkpoint)
     question_lines = _format_checkpoint_questions(checkpoint_state.get("po_questions", []))
+    ticket_context_block = _format_ticket_context_block(checkpoint_state)
     return (
         "👋 Hi team — I need Product Owner input before I can continue this workflow.\n"
+        f"{ticket_context_block}"
         f"⏸ **Workflow paused:** {checkpoint.task_name}\n"
         f"Checkpoint: `{checkpoint.checkpoint_id}`\n"
         f"Agent: {checkpoint.agent_role} | Status: {checkpoint.approval_status}\n"
         f"Review at: {ADMIN_CONSOLE_BASE_URL}\n"
-        "↩️ **Reply to this message** with `approve`, `modify`, or `reject` + your notes.\n"
-        "   Example: `approve Looks good, proceed with the implementation`\n"
+        "↩️ **Reply naturally** — answer the questions above, share your thoughts, ask for clarification, or give your decision.\n"
+        "   The system understands plain language and will follow up if it needs more.\n"
         f"Questions:\n{question_lines}"
     )
+
+
+def _format_ticket_context_block(checkpoint_state: dict) -> str:
+    """Build a compact ticket context header so reviewers know what they are approving."""
+    ticket_id = str(checkpoint_state.get("ticket_id") or "").strip()
+    raw_title = str(checkpoint_state.get("raw_title") or "").strip()
+    raw_description = str(checkpoint_state.get("raw_description") or "").strip()
+
+    if not ticket_id and not raw_title:
+        return ""
+
+    header_parts = [part for part in (ticket_id, raw_title) if part]
+    header_line = f"📋 **Ticket:** {' — '.join(header_parts)}\n"
+
+    if raw_description:
+        # Truncate long descriptions to keep the message scannable on mobile.
+        max_description_length = 220
+        if len(raw_description) > max_description_length:
+            truncated = raw_description[:max_description_length].rsplit(" ", 1)[0] + "…"
+        else:
+            truncated = raw_description
+        description_line = f"> {truncated}\n"
+    else:
+        description_line = ""
+
+    return f"{header_line}{description_line}\n"
 
 
 def _extract_checkpoint_state(checkpoint: WorkflowCheckpoint) -> dict[str, object]:
@@ -165,24 +245,17 @@ def _extract_checkpoint_state(checkpoint: WorkflowCheckpoint) -> dict[str, objec
 
 
 def _format_checkpoint_questions(gap_questions: list[str] | object) -> str:
-    """Render conversational first-question focus with optional full list for power users."""
+    """Render all clarification questions as a numbered list.
+
+    All questions are shown upfront — the PO sees the full picture and can answer
+    whichever ones they have context for rather than discovering more questions later.
+    """
     if not isinstance(gap_questions, list) or not gap_questions:
         return "1. No additional clarification questions were generated."
 
-    total_question_count = len(gap_questions)
-    first_question_text = str(gap_questions[0]).strip()
-    if total_question_count == 1:
-        return f"Question 1 of 1:\n1. {first_question_text}"
-
-    remaining_question_lines = "\n".join(
+    return "\n".join(
         f"{question_index}. {str(question_text).strip()}"
-        for question_index, question_text in enumerate(gap_questions[1:], start=2)
-    )
-    return (
-        f"Question 1 of {total_question_count}:\n"
-        f"1. {first_question_text}\n"
-        "Remaining questions (optional to answer now):\n"
-        f"{remaining_question_lines}"
+        for question_index, question_text in enumerate(gap_questions, start=1)
     )
 
 
@@ -207,6 +280,32 @@ class ConsoleNotifier:
         print(
             f"[HITL checkpoint] id={checkpoint.checkpoint_id} "
             f"task={checkpoint.task_name} status={checkpoint.approval_status}"
+        )
+
+    def notify_checkpoint_escalated(
+        self,
+        checkpoint_id: str,
+        ticket_id: str,
+        task_name: str,
+        elapsed_minutes: int,
+        escalation_sla_minutes: int,
+    ) -> None:
+        """Print a tier-1 escalation notice to stdout for local development and CI."""
+        print(
+            f"[SLA ESCALATION] checkpoint={checkpoint_id} ticket={ticket_id} "
+            f"elapsed={elapsed_minutes}min escalation_window={escalation_sla_minutes}min"
+        )
+
+    def notify_checkpoint_auto_rejected(
+        self,
+        checkpoint_id: str,
+        ticket_id: str,
+        total_minutes: int,
+    ) -> None:
+        """Print an auto-rejection notice to stdout for local development and CI."""
+        print(
+            f"[AUTO-REJECTED] checkpoint={checkpoint_id} ticket={ticket_id} "
+            f"after={total_minutes}min"
         )
 
 
@@ -453,6 +552,22 @@ class MultiChannelNotifier:
         if last_dispatch_timestamp is None:
             return False
         return (now_monotonic_seconds - last_dispatch_timestamp) < self._duplicate_checkpoint_cooldown_seconds
+
+
+# ── Escalation notifier factory ────────────────────────────────────────────────
+
+
+def build_escalation_notifier_from_environment() -> DiscordWebhookNotifier | None:
+    """Build an escalation-channel notifier from the environment, or None when not configured.
+
+    The escalation webhook is a separate Discord webhook URL (typically pointing to a
+    ``#sla-alerts`` channel) that receives tier-1 escalation and auto-reject events.
+    When the env var is absent the caller should fall back to a ConsoleNotifier.
+    """
+    escalation_url = (os.getenv(DISCORD_ESCALATION_WEBHOOK_URL_ENV_NAME) or "").strip()
+    if not escalation_url:
+        return None
+    return DiscordWebhookNotifier(webhook_url=escalation_url)
 
 
 # ── Factory ────────────────────────────────────────────────────────────────────

@@ -18,6 +18,7 @@ import type {
   NotificationPlatform,
   AiConnectionTestResult,
 } from '../types';
+import { InfoTip } from '../components/Tooltip';
 
 const SUPPORTED_PLATFORM_OPTIONS: NotificationPlatform[] = ['discord', 'teams', 'slack', 'webex'];
 const AI_PROVIDER_LABEL_BY_KEY: Record<string, string> = {
@@ -25,7 +26,6 @@ const AI_PROVIDER_LABEL_BY_KEY: Record<string, string> = {
   openai: 'OpenAI',
   gemini: 'Google Gemini',
 };
-// Model options are now fetched dynamically from the backend API based on provider and credential.
 
 const DEFAULT_RUNTIME_CONFIG: RuntimeExperienceConfig = {
   isEnabled: true,
@@ -50,40 +50,123 @@ const DEFAULT_RUNTIME_CONFIG: RuntimeExperienceConfig = {
   },
 };
 
+// ── Shared form field components ─────────────────────────────────────────────
+
+interface DarkInputProps extends React.InputHTMLAttributes<HTMLInputElement> {
+  id: string;
+}
+
+function DarkInput({ className, ...props }: DarkInputProps) {
+  return (
+    <input
+      {...props}
+      className={`w-full px-3 py-2 bg-gray-800 border border-gray-700 rounded-lg text-sm text-gray-100
+        placeholder-gray-500 focus:outline-none focus:ring-2 focus:ring-cyan-500 focus:border-cyan-500
+        disabled:opacity-50 ${className ?? ''}`}
+    />
+  );
+}
+
+interface DarkSelectProps extends React.SelectHTMLAttributes<HTMLSelectElement> {}
+
+function DarkSelect({ className, children, ...props }: DarkSelectProps) {
+  return (
+    <select
+      {...props}
+      className={`w-full px-3 py-2 bg-gray-800 border border-gray-700 rounded-lg text-sm text-gray-100
+        focus:outline-none focus:ring-2 focus:ring-cyan-500 focus:border-cyan-500
+        disabled:opacity-50 ${className ?? ''}`}
+    >
+      {children}
+    </select>
+  );
+}
+
+interface DarkTextareaProps extends React.TextareaHTMLAttributes<HTMLTextAreaElement> {}
+
+function DarkTextarea({ className, ...props }: DarkTextareaProps) {
+  return (
+    <textarea
+      {...props}
+      className={`w-full px-3 py-2 bg-gray-800 border border-gray-700 rounded-lg text-sm text-gray-100
+        placeholder-gray-500 focus:outline-none focus:ring-2 focus:ring-cyan-500 focus:border-cyan-500
+        disabled:opacity-50 ${className ?? ''}`}
+    />
+  );
+}
+
+/** CSS-only Tailwind toggle switch */
+interface ToggleSwitchProps {
+  id: string;
+  checked: boolean;
+  onChange: (checked: boolean) => void;
+  disabled?: boolean;
+  label: string;
+  tip?: string;
+}
+
+function ToggleSwitch({ id, checked, onChange, disabled, label, tip }: ToggleSwitchProps) {
+  return (
+    <label htmlFor={id} className="flex items-center gap-3 cursor-pointer group">
+      <div className="relative">
+        <input
+          id={id}
+          type="checkbox"
+          className="sr-only"
+          checked={checked}
+          onChange={(e) => onChange(e.target.checked)}
+          disabled={disabled}
+        />
+        <div
+          className={`w-10 h-5 rounded-full transition-colors duration-200 ${
+            checked ? 'bg-cyan-500' : 'bg-gray-700'
+          } ${disabled ? 'opacity-50' : ''}`}
+        />
+        <div
+          className={`absolute top-0.5 left-0.5 w-4 h-4 bg-white rounded-full shadow transition-transform duration-200 ${
+            checked ? 'translate-x-5' : 'translate-x-0'
+          }`}
+        />
+      </div>
+      <span className="text-sm text-gray-300 group-hover:text-gray-100 transition-colors">
+        {label}
+        {tip && <InfoTip tip={tip} />}
+      </span>
+    </label>
+  );
+}
+
+// ── Timeline card ────────────────────────────────────────────────────────────
+
 interface TimelineCardProps {
   stopEvent: StopEvent;
 }
 
-/** TimelineCard renders a human-readable lifecycle list for one workflow pause/resume event. */
 function TimelineCard({ stopEvent }: TimelineCardProps) {
   const lifecycleTimelineEntries = stopEvent.payload.lifecycleTimeline ?? [];
   if (lifecycleTimelineEntries.length === 0) {
     return (
-      <div className="rounded-lg border border-gray-200 bg-white p-4">
-        <h3 className="text-sm font-semibold text-gray-900">{stopEvent.workflowName}</h3>
-        <p className="mt-2 text-sm text-gray-600">No timeline steps have been captured yet.</p>
+      <div className="rounded-xl border border-gray-800 bg-gray-900 p-4">
+        <h3 className="text-sm font-semibold text-gray-200">{stopEvent.workflowName}</h3>
+        <p className="mt-2 text-sm text-gray-500">No timeline steps have been captured yet.</p>
       </div>
     );
   }
 
   return (
-    <div className="rounded-lg border border-gray-200 bg-white p-4">
-      <h3 className="text-sm font-semibold text-gray-900">{stopEvent.workflowName}</h3>
+    <div className="rounded-xl border border-gray-800 bg-gray-900 p-4">
+      <h3 className="text-sm font-semibold text-gray-200">{stopEvent.workflowName}</h3>
       <p className="mt-1 text-xs text-gray-500">{stopEvent.reason}</p>
       <ol className="mt-3 space-y-2">
-        {lifecycleTimelineEntries.map((lifecycleTimelineEntry: LifecycleTimelineEntry, timelineIndex: number) => (
+        {lifecycleTimelineEntries.map((entry: LifecycleTimelineEntry, idx: number) => (
           <li
-            key={`${lifecycleTimelineEntry.stage}-${lifecycleTimelineEntry.timestamp}-${timelineIndex}`}
-            className="rounded-md border border-gray-100 bg-gray-50 px-3 py-2"
+            key={`${entry.stage}-${entry.timestamp}-${idx}`}
+            className="rounded-lg border border-gray-800 bg-gray-800/50 px-3 py-2"
           >
-            <p className="text-sm font-medium text-gray-900">{lifecycleTimelineEntry.stage}</p>
-            <p className="text-xs text-gray-500">{new Date(lifecycleTimelineEntry.timestamp).toLocaleString()}</p>
-            {lifecycleTimelineEntry.actorName ? (
-              <p className="text-xs text-gray-600">Actor: {lifecycleTimelineEntry.actorName}</p>
-            ) : null}
-            {lifecycleTimelineEntry.notes ? (
-              <p className="text-xs text-gray-600">{lifecycleTimelineEntry.notes}</p>
-            ) : null}
+            <p className="text-sm font-medium text-gray-200">{entry.stage}</p>
+            <p className="text-xs text-gray-500">{new Date(entry.timestamp).toLocaleString()}</p>
+            {entry.actorName && <p className="text-xs text-gray-400">Actor: {entry.actorName}</p>}
+            {entry.notes && <p className="text-xs text-gray-400">{entry.notes}</p>}
           </li>
         ))}
       </ol>
@@ -91,7 +174,8 @@ function TimelineCard({ stopEvent }: TimelineCardProps) {
   );
 }
 
-/** Runtime page keeps runtime policy and health checks understandable for Product Owner UAT. */
+// ── Main Page ────────────────────────────────────────────────────────────────
+
 export default function Runtime() {
   const [runtimeConfig, setRuntimeConfig] = useState<RuntimeExperienceConfig>(DEFAULT_RUNTIME_CONFIG);
   const [runtimeStatus, setRuntimeStatus] = useState<RuntimeStatus | null>(null);
@@ -102,18 +186,19 @@ export default function Runtime() {
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
   const [isTestingAiConnection, setIsTestingAiConnection] = useState<boolean>(false);
   const [aiConnectionTestResult, setAiConnectionTestResult] = useState<AiConnectionTestResult | null>(null);
-  // True when the backend has a stored (obfuscated) key — the input field shows empty
-  // so the user can type a replacement, but saving with an empty field preserves the key.
   const [hasStoredApiKey, setHasStoredApiKey] = useState<boolean>(false);
+
   const configuredProviderKey = runtimeConfig.aiRuntime.aiProvider.trim().toLowerCase();
   const availableProviderKeys = Object.keys(AI_PROVIDER_LABEL_BY_KEY);
   const hasCustomProvider = Boolean(configuredProviderKey) && !availableProviderKeys.includes(configuredProviderKey);
   const providerOptionKeys = !configuredProviderKey || availableProviderKeys.includes(configuredProviderKey)
     ? availableProviderKeys
     : [configuredProviderKey, ...availableProviderKeys];
+
   const [availableModels, setAvailableModels] = useState<string[]>([]);
   const [isLoadingModels, setIsLoadingModels] = useState<boolean>(false);
   const [modelsErrorMessage, setModelsErrorMessage] = useState<string | null>(null);
+
   const configuredModelName = runtimeConfig.aiRuntime.modelName.trim();
   const modelOptionNames = configuredModelName && !availableModels.includes(configuredModelName)
     ? [configuredModelName, ...availableModels]
@@ -129,8 +214,6 @@ export default function Runtime() {
         getStopEvents(),
       ]);
       const loadedRuntime = adminConfig.runtime ?? DEFAULT_RUNTIME_CONFIG;
-      // When the backend returns the sentinel, the raw key is stored — show empty field
-      // with a "key stored" badge so the user knows they don't need to re-enter it.
       const isKeyAlreadyStored = loadedRuntime.aiRuntime.credentialReference === '__KEY_STORED__';
       setHasStoredApiKey(isKeyAlreadyStored);
       setRuntimeConfig({
@@ -154,17 +237,11 @@ export default function Runtime() {
     loadRuntimePageData();
   }, []);
 
-  // Fetch available models whenever the provider or credential changes — including
-  // right after a page load, when the key is stored server-side and the input is blank.
   useEffect(() => {
-    // When a key is stored and the field is blank, send the sentinel so the backend
-    // resolves the stored key. Without this, the dropdown stays empty after a refresh.
     const credentialForModelFetch = (hasStoredApiKey && !runtimeConfig.aiRuntime.credentialReference)
       ? '__KEY_STORED__'
       : runtimeConfig.aiRuntime.credentialReference;
 
-    // Listing models requires a provider plus some credential to authenticate the call —
-    // either a freshly typed key or a previously stored one referenced via the sentinel.
     const canFetchModels = Boolean(runtimeConfig.aiRuntime.aiProvider) && Boolean(credentialForModelFetch);
     if (!canFetchModels) {
       setAvailableModels([]);
@@ -172,51 +249,37 @@ export default function Runtime() {
       return;
     }
 
-    // Guard against a slow earlier request overwriting a newer one after the inputs change.
     let isCurrentRequest = true;
     setIsLoadingModels(true);
     setModelsErrorMessage(null);
     getAvailableModels(runtimeConfig.aiRuntime.aiProvider, credentialForModelFetch)
       .then((result) => {
-        if (!isCurrentRequest) {
-          return;
-        }
+        if (!isCurrentRequest) return;
         setAvailableModels(result.models);
         setModelsErrorMessage(result.errorMessage);
       })
       .finally(() => {
-        if (isCurrentRequest) {
-          setIsLoadingModels(false);
-        }
+        if (isCurrentRequest) setIsLoadingModels(false);
       });
-    return () => {
-      isCurrentRequest = false;
-    };
+    return () => { isCurrentRequest = false; };
   }, [runtimeConfig.aiRuntime.aiProvider, runtimeConfig.aiRuntime.credentialReference, hasStoredApiKey]);
 
   const handleRuntimeFieldChange = (
     fieldName: keyof RuntimeExperienceConfig['aiRuntime'],
     fieldValue: string | number,
   ): void => {
-    setRuntimeConfig((previousConfig) => ({
-      ...previousConfig,
-      aiRuntime: {
-        ...previousConfig.aiRuntime,
-        [fieldName]: fieldValue,
-      },
+    setRuntimeConfig((prev) => ({
+      ...prev,
+      aiRuntime: { ...prev.aiRuntime, [fieldName]: fieldValue },
     }));
     setSuccessMessage(null);
   };
 
   const handleRuntimeProviderChange = (selectedProviderKey: string): void => {
     const normalizedProviderKey = selectedProviderKey.trim().toLowerCase();
-    setRuntimeConfig((previousConfig) => ({
-      ...previousConfig,
-      aiRuntime: {
-        ...previousConfig.aiRuntime,
-        aiProvider: normalizedProviderKey,
-        modelName: '', // Clear model selection when provider changes
-      },
+    setRuntimeConfig((prev) => ({
+      ...prev,
+      aiRuntime: { ...prev.aiRuntime, aiProvider: normalizedProviderKey, modelName: '' },
     }));
     setAvailableModels([]);
     setModelsErrorMessage(null);
@@ -227,22 +290,16 @@ export default function Runtime() {
     fieldName: keyof RuntimeExperienceConfig['conversationPolicy'],
     fieldValue: string | number | boolean,
   ): void => {
-    setRuntimeConfig((previousConfig) => ({
-      ...previousConfig,
-      conversationPolicy: {
-        ...previousConfig.conversationPolicy,
-        [fieldName]: fieldValue,
-      },
+    setRuntimeConfig((prev) => ({
+      ...prev,
+      conversationPolicy: { ...prev.conversationPolicy, [fieldName]: fieldValue },
     }));
     setSuccessMessage(null);
   };
 
-  /** Tests the AI connection using the current (possibly unsaved) form values. */
   const handleTestAiConnection = async (): Promise<void> => {
     setIsTestingAiConnection(true);
     setAiConnectionTestResult(null);
-    // When a key is stored and the field is blank, send the sentinel so the backend
-    // loads the stored key rather than failing with "no API key found".
     const credentialForTest = (hasStoredApiKey && !runtimeConfig.aiRuntime.credentialReference)
       ? '__KEY_STORED__'
       : runtimeConfig.aiRuntime.credentialReference;
@@ -272,8 +329,6 @@ export default function Runtime() {
     setErrorMessage(null);
     setSuccessMessage(null);
     try {
-      // When a key is stored and the user hasn't typed a replacement, send the sentinel
-      // so the backend preserves the stored key instead of clearing it.
       const credentialToSave = (hasStoredApiKey && !runtimeConfig.aiRuntime.credentialReference)
         ? '__KEY_STORED__'
         : runtimeConfig.aiRuntime.credentialReference;
@@ -282,7 +337,6 @@ export default function Runtime() {
         aiRuntime: { ...runtimeConfig.aiRuntime, credentialReference: credentialToSave },
       };
       const savedRuntimeConfig = await saveRuntimeConfig(configToSave);
-      // After save, re-apply the sentinel detection in case the backend stored a new raw key.
       const isKeyNowStored = savedRuntimeConfig.aiRuntime?.credentialReference === '__KEY_STORED__';
       setHasStoredApiKey(isKeyNowStored);
       setRuntimeConfig({
@@ -304,196 +358,221 @@ export default function Runtime() {
   };
 
   if (isLoading) {
-    return <p className="text-sm text-gray-600">Loading runtime settings...</p>;
+    return (
+      <div className="space-y-4">
+        {[1, 2, 3].map((i) => (
+          <div key={i} className="h-16 bg-gray-900 border border-gray-800 rounded-xl animate-pulse" />
+        ))}
+      </div>
+    );
   }
 
   return (
     <div className="space-y-6">
       <div>
-        <h1 className="text-2xl font-bold text-gray-900">Runtime</h1>
-        <p className="text-sm text-gray-600">
+        <h1 className="text-2xl font-semibold text-gray-50">Runtime</h1>
+        <p className="text-sm text-gray-400 mt-1">
           Configure how the workflow asks clarifying questions and verifies runtime readiness.
         </p>
       </div>
 
-      {runtimeStatus ? (
-        <div className="rounded-lg border border-blue-200 bg-blue-50 p-4">
-          <p className="text-sm font-semibold text-blue-900">Runtime Readiness</p>
-          <p className="mt-1 text-sm text-blue-800">{runtimeStatus.statusMessage}</p>
-          <p className="mt-2 text-xs text-blue-700">
-            Integration mode: {runtimeStatus.integrationMode.toUpperCase()} · Primary channel:{' '}
-            {runtimeStatus.primaryChannelPlatform}
+      {/* Runtime Readiness Banner */}
+      {runtimeStatus && (
+        <div className={`rounded-xl border p-4 ${
+          runtimeStatus.isRuntimeConfigured
+            ? 'border-emerald-400/30 bg-emerald-400/5'
+            : 'border-amber-400/30 bg-amber-400/5'
+        }`}>
+          <div className="flex items-center gap-2 mb-1">
+            <span className={`text-sm font-semibold ${runtimeStatus.isRuntimeConfigured ? 'text-emerald-300' : 'text-amber-300'}`}>
+              {runtimeStatus.isRuntimeConfigured ? 'Runtime Ready' : 'Runtime Not Configured'}
+            </span>
+          </div>
+          <p className={`text-sm ${runtimeStatus.isRuntimeConfigured ? 'text-emerald-200/80' : 'text-amber-200/80'}`}>
+            {runtimeStatus.statusMessage}
+          </p>
+          <p className="text-xs text-gray-500 mt-1">
+            Integration mode: {runtimeStatus.integrationMode.toUpperCase()} · Primary channel: {runtimeStatus.primaryChannelPlatform}
           </p>
         </div>
-      ) : null}
+      )}
 
-      {errorMessage ? (
-        <div className="rounded-md border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800">{errorMessage}</div>
-      ) : null}
-      {successMessage ? (
-        <div className="rounded-md border border-green-200 bg-green-50 px-4 py-3 text-sm text-green-800">
+      {errorMessage && (
+        <div className="rounded-xl border border-rose-400/30 bg-rose-400/5 px-4 py-3 text-sm text-rose-400">
+          {errorMessage}
+        </div>
+      )}
+      {successMessage && (
+        <div className="rounded-xl border border-emerald-400/30 bg-emerald-400/5 px-4 py-3 text-sm text-emerald-400">
           {successMessage}
         </div>
-      ) : null}
+      )}
 
-      <form onSubmit={handleSaveRuntimeConfig} className="space-y-6 rounded-lg border border-gray-200 bg-white p-5">
-        <section className="space-y-4">
-          <h2 className="text-base font-semibold text-gray-900">Conversation Policy</h2>
-          <p className="text-sm text-gray-600">
-            These settings control how long the workflow waits for a Product Owner response and when escalation occurs.
-          </p>
+      <form onSubmit={handleSaveRuntimeConfig} className="space-y-6">
+        {/* Conversation Policy Section */}
+        <div className="bg-gray-900 rounded-xl border border-gray-800 p-5 shadow-lg shadow-black/20">
+          <div className="mb-4">
+            <h2 className="text-xs font-medium text-gray-400 uppercase tracking-wider flex items-center">
+              Conversation Policy
+              <InfoTip tip="These settings control how long the AI waits for someone to reply before it escalates or gives up." />
+            </h2>
+            <p className="text-xs text-gray-500 mt-1">
+              Controls how long the workflow waits for Product Owner responses and when escalation occurs.
+            </p>
+          </div>
           <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
             <div>
-              <label className="mb-1 block text-sm font-medium text-gray-700" htmlFor="primary-channel-platform">
+              <label className="block text-xs font-medium text-gray-400 mb-1.5 flex items-center" htmlFor="primary-channel-platform">
                 Primary channel
+                <InfoTip tip="The main messaging app (like Discord or Teams) where the AI will send questions to Product Owners." />
               </label>
-              <select
+              <DarkSelect
                 id="primary-channel-platform"
                 value={runtimeConfig.conversationPolicy.primaryChannelPlatform}
-                onChange={(event) =>
-                  handleConversationFieldChange('primaryChannelPlatform', event.target.value as NotificationPlatform)
-                }
-                className="w-full rounded-md border border-gray-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+                onChange={(e) => handleConversationFieldChange('primaryChannelPlatform', e.target.value as NotificationPlatform)}
                 disabled={isSaving}
               >
-                {SUPPORTED_PLATFORM_OPTIONS.map((platformOption) => (
-                  <option key={platformOption} value={platformOption}>
-                    {platformOption}
-                  </option>
+                {SUPPORTED_PLATFORM_OPTIONS.map((p) => (
+                  <option key={p} value={p}>{p}</option>
                 ))}
-              </select>
+              </DarkSelect>
             </div>
             <div>
-              <label className="mb-1 block text-sm font-medium text-gray-700" htmlFor="response-sla-minutes">
+              <label className="block text-xs font-medium text-gray-400 mb-1.5 flex items-center" htmlFor="response-sla-minutes">
                 Wait for response (minutes)
+                <InfoTip tip="How many minutes the AI waits for a Product Owner to reply before it escalates to someone else." />
               </label>
-              <input
+              <DarkInput
                 id="response-sla-minutes"
                 type="number"
                 min={1}
                 max={10080}
                 value={runtimeConfig.conversationPolicy.responseSlaMinutes}
-                onChange={(event) => handleConversationFieldChange('responseSlaMinutes', Number(event.target.value))}
-                className="w-full rounded-md border border-gray-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+                onChange={(e) => handleConversationFieldChange('responseSlaMinutes', Number(e.target.value))}
                 disabled={isSaving}
               />
             </div>
             <div>
-              <label className="mb-1 block text-sm font-medium text-gray-700" htmlFor="escalation-sla-minutes">
+              <label className="block text-xs font-medium text-gray-400 mb-1.5 flex items-center" htmlFor="escalation-sla-minutes">
                 Wait after escalation (minutes)
+                <InfoTip tip="How many minutes the AI waits after it has escalated before it auto-rejects the ticket (if auto-reject is enabled)." />
               </label>
-              <input
+              <DarkInput
                 id="escalation-sla-minutes"
                 type="number"
                 min={1}
                 max={10080}
                 value={runtimeConfig.conversationPolicy.escalationSlaMinutes}
-                onChange={(event) => handleConversationFieldChange('escalationSlaMinutes', Number(event.target.value))}
-                className="w-full rounded-md border border-gray-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+                onChange={(e) => handleConversationFieldChange('escalationSlaMinutes', Number(e.target.value))}
                 disabled={isSaving}
               />
             </div>
-            <div className="space-y-2 pt-6">
-              <label className="flex items-center gap-2 text-sm text-gray-700">
-                <input
-                  type="checkbox"
-                  checked={runtimeConfig.conversationPolicy.isAutoRejectEnabled}
-                  onChange={(event) => handleConversationFieldChange('isAutoRejectEnabled', event.target.checked)}
-                  disabled={isSaving}
-                />
-                Auto-reject if still unresolved after escalation
-              </label>
-              <label className="flex items-center gap-2 text-sm text-gray-700">
-                <input
-                  type="checkbox"
-                  checked={runtimeConfig.conversationPolicy.isReopenAllowed}
-                  onChange={(event) => handleConversationFieldChange('isReopenAllowed', event.target.checked)}
-                  disabled={isSaving}
-                />
-                Allow ticket reopen after rejection
-              </label>
+            <div className="space-y-3 pt-4">
+              <ToggleSwitch
+                id="auto-reject-enabled"
+                checked={runtimeConfig.conversationPolicy.isAutoRejectEnabled}
+                onChange={(checked) => handleConversationFieldChange('isAutoRejectEnabled', checked)}
+                disabled={isSaving}
+                label="Auto-reject if still unresolved after escalation"
+                tip="If turned on, the AI will automatically say 'no' to a ticket if nobody replies even after escalation. This keeps things moving."
+              />
+              <ToggleSwitch
+                id="reopen-allowed"
+                checked={runtimeConfig.conversationPolicy.isReopenAllowed}
+                onChange={(checked) => handleConversationFieldChange('isReopenAllowed', checked)}
+                disabled={isSaving}
+                label="Allow ticket reopen after rejection"
+                tip="If turned on, a rejected ticket can be sent back for another review. Useful if someone missed the notification."
+              />
             </div>
             <div>
-              <label className="mb-1 block text-sm font-medium text-gray-700" htmlFor="multi-response-policy">
+              <label className="block text-xs font-medium text-gray-400 mb-1.5 flex items-center" htmlFor="multi-response-policy">
                 Multi-channel response policy
+                <InfoTip tip="What to do if the Product Owner replies on more than one messaging app at the same time." />
               </label>
-              <select
+              <DarkSelect
                 id="multi-response-policy"
                 value={runtimeConfig.conversationPolicy.multiResponsePolicy}
-                onChange={(event) => handleConversationFieldChange('multiResponsePolicy', event.target.value)}
-                className="w-full rounded-md border border-gray-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+                onChange={(e) => handleConversationFieldChange('multiResponsePolicy', e.target.value)}
                 disabled={isSaving}
               >
                 <option value="first_response_wins">First response wins</option>
                 <option value="latest_response_wins">Latest response wins</option>
                 <option value="primary_channel_only">Primary channel only</option>
-              </select>
+              </DarkSelect>
             </div>
             <div className="md:col-span-2">
-              <label className="mb-1 block text-sm font-medium text-gray-700" htmlFor="plain-language-guidance">
+              <label className="block text-xs font-medium text-gray-400 mb-1.5 flex items-center" htmlFor="plain-language-guidance">
                 Plain-language guidance
+                <InfoTip tip="Instructions for how the AI should talk to the Product Owner. Think of it like coaching the AI to be friendly and clear." />
               </label>
-              <textarea
+              <DarkTextarea
                 id="plain-language-guidance"
                 rows={3}
                 value={runtimeConfig.conversationPolicy.plainLanguageGuidance}
-                onChange={(event) => handleConversationFieldChange('plainLanguageGuidance', event.target.value)}
-                className="w-full rounded-md border border-gray-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+                onChange={(e) => handleConversationFieldChange('plainLanguageGuidance', e.target.value)}
                 disabled={isSaving}
               />
             </div>
           </div>
-        </section>
+        </div>
 
-        <section className="space-y-4">
-          <h2 className="text-base font-semibold text-gray-900">AI Runtime</h2>
-          <p className="text-sm text-gray-600">
-            These settings control which runtime mode and model are used when AI processes workflow clarifications.
-          </p>
+        {/* AI Runtime Section */}
+        <div className="bg-gray-900 rounded-xl border border-gray-800 p-5 shadow-lg shadow-black/20">
+          <div className="mb-4">
+            <h2 className="text-xs font-medium text-gray-400 uppercase tracking-wider flex items-center">
+              AI Runtime
+              <InfoTip tip="This section controls which AI brain the system uses and how to talk to it. Think of it like choosing a calculator and its settings." />
+            </h2>
+            <p className="text-xs text-gray-500 mt-1">
+              Controls which runtime mode and model are used when AI processes workflow clarifications.
+            </p>
+          </div>
           <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
             <div>
-              <label className="mb-1 block text-sm font-medium text-gray-700" htmlFor="runtime-integration-mode">
+              <label className="block text-xs font-medium text-gray-400 mb-1.5 flex items-center" htmlFor="runtime-integration-mode">
                 Integration mode
+                <InfoTip tip="MCP is the newer, recommended way to connect. REST is the older but still reliable method. Unless you have a reason, use MCP." />
               </label>
-              <select
+              <DarkSelect
                 id="runtime-integration-mode"
                 value={runtimeConfig.aiRuntime.integrationMode}
-                onChange={(event) => handleRuntimeFieldChange('integrationMode', event.target.value as 'mcp' | 'rest')}
-                className="w-full rounded-md border border-gray-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+                onChange={(e) => handleRuntimeFieldChange('integrationMode', e.target.value as 'mcp' | 'rest')}
                 disabled={isSaving}
               >
                 <option value="mcp">MCP (recommended)</option>
                 <option value="rest">REST</option>
-              </select>
+              </DarkSelect>
             </div>
             <div>
-              <label className="mb-1 block text-sm font-medium text-gray-700" htmlFor="runtime-ai-provider">
+              <label className="block text-xs font-medium text-gray-400 mb-1.5 flex items-center" htmlFor="runtime-ai-provider">
                 AI provider
+                <InfoTip tip="Which company makes the AI brain. Anthropic makes Claude, OpenAI makes ChatGPT, Google makes Gemini." />
               </label>
-              <select
+              <DarkSelect
                 id="runtime-ai-provider"
+                aria-label="AI provider"
                 value={runtimeConfig.aiRuntime.aiProvider}
-                onChange={(event) => handleRuntimeProviderChange(event.target.value)}
-                className="w-full rounded-md border border-gray-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+                onChange={(e) => handleRuntimeProviderChange(e.target.value)}
                 disabled={isSaving}
               >
-                {providerOptionKeys.map((providerOptionKey) => (
-                  <option key={providerOptionKey} value={providerOptionKey}>
-                    {AI_PROVIDER_LABEL_BY_KEY[providerOptionKey] ??
-                      (hasCustomProvider ? `Current value (${providerOptionKey})` : providerOptionKey)}
+                {providerOptionKeys.map((key) => (
+                  <option key={key} value={key}>
+                    {AI_PROVIDER_LABEL_BY_KEY[key] ??
+                      (hasCustomProvider ? `Current value (${key})` : key)}
                   </option>
                 ))}
-              </select>
+              </DarkSelect>
             </div>
             <div>
-              <label className="mb-1 block text-sm font-medium text-gray-700" htmlFor="runtime-model-name">
+              <label className="block text-xs font-medium text-gray-400 mb-1.5 flex items-center" htmlFor="runtime-model-name">
                 Model name
+                <InfoTip tip="Which specific AI version to use. More powerful models cost more but give better answers. When in doubt, use the default." />
               </label>
-              <select
+              <DarkSelect
                 id="runtime-model-name"
                 value={runtimeConfig.aiRuntime.modelName}
-                onChange={(event) => handleRuntimeFieldChange('modelName', event.target.value)}
-                className="w-full rounded-md border border-gray-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+                onChange={(e) => handleRuntimeFieldChange('modelName', e.target.value)}
                 disabled={isSaving || isLoadingModels}
               >
                 {isLoadingModels ? (
@@ -501,89 +580,88 @@ export default function Runtime() {
                 ) : modelOptionNames.length === 0 ? (
                   <option>No models available</option>
                 ) : (
-                  modelOptionNames.map((modelOptionName) => (
-                    <option key={modelOptionName} value={modelOptionName}>
-                      {modelOptionName}
-                    </option>
+                  modelOptionNames.map((name) => (
+                    <option key={name} value={name}>{name}</option>
                   ))
                 )}
-              </select>
+              </DarkSelect>
               {modelsErrorMessage && (
-                <p className="mt-1 text-xs text-red-600" role="alert">
+                <p className="mt-1 text-xs text-rose-400" role="alert">
                   Could not load models: {modelsErrorMessage}
                 </p>
               )}
             </div>
             <div>
-              <label className="mb-1 block text-sm font-medium text-gray-700" htmlFor="runtime-credential-reference">
+              <label className="block text-xs font-medium text-gray-400 mb-1.5 flex items-center" htmlFor="runtime-credential-reference">
                 API Token
+                <InfoTip tip="A secret password that lets our system talk to the AI provider. Keep it safe — never share it publicly." />
               </label>
               {hasStoredApiKey && (
                 <div className="mb-2 flex items-center gap-2">
-                  <span className="inline-flex items-center gap-1 rounded-full bg-green-100 px-2.5 py-0.5 text-xs font-medium text-green-800">
-                    🔑 Key stored
+                  <span className="inline-flex items-center gap-1 rounded-full bg-emerald-400/10 border border-emerald-400/30 px-2.5 py-0.5 text-xs font-medium text-emerald-400">
+                    Key stored
                   </span>
                   <button
                     type="button"
                     onClick={() => { setHasStoredApiKey(false); handleRuntimeFieldChange('credentialReference', ''); }}
-                    className="text-xs text-red-600 hover:underline"
+                    className="text-xs text-rose-400 hover:underline"
                     disabled={isSaving}
                   >
                     Remove stored key
                   </button>
                 </div>
               )}
-              <input
+              <DarkInput
                 id="runtime-credential-reference"
+                aria-label="API Token"
                 type="password"
                 value={runtimeConfig.aiRuntime.credentialReference}
-                onChange={(event) => { handleRuntimeFieldChange('credentialReference', event.target.value); }}
-                className="w-full rounded-md border border-gray-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+                onChange={(e) => { handleRuntimeFieldChange('credentialReference', e.target.value); }}
                 disabled={isSaving}
                 placeholder={hasStoredApiKey ? 'Type a new key to replace the stored one' : 'Paste your API key here'}
                 autoComplete="off"
               />
             </div>
             <div>
-              <label className="mb-1 block text-sm font-medium text-gray-700" htmlFor="runtime-temperature">
+              <label className="block text-xs font-medium text-gray-400 mb-1.5 flex items-center" htmlFor="runtime-temperature">
                 Temperature
+                <InfoTip tip="How creative the AI is allowed to be. 0 = very precise and predictable. 1 = more creative but less consistent. Use 0.2 for business tasks." />
               </label>
-              <input
+              <DarkInput
                 id="runtime-temperature"
                 type="number"
                 min={0}
                 max={1}
                 step={0.1}
                 value={runtimeConfig.aiRuntime.temperature}
-                onChange={(event) => handleRuntimeFieldChange('temperature', Number(event.target.value))}
-                className="w-full rounded-md border border-gray-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+                onChange={(e) => handleRuntimeFieldChange('temperature', Number(e.target.value))}
                 disabled={isSaving}
               />
             </div>
             <div className="md:col-span-2">
-              <label className="mb-1 block text-sm font-medium text-gray-700" htmlFor="runtime-system-prompt">
+              <label className="block text-xs font-medium text-gray-400 mb-1.5 flex items-center" htmlFor="runtime-system-prompt">
                 System prompt
+                <InfoTip tip="Hidden instructions you give to the AI before every conversation. This shapes its personality and how it talks to users." />
               </label>
-              <textarea
+              <DarkTextarea
                 id="runtime-system-prompt"
                 rows={3}
                 value={runtimeConfig.aiRuntime.systemPrompt}
-                onChange={(event) => handleRuntimeFieldChange('systemPrompt', event.target.value)}
-                className="w-full rounded-md border border-gray-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+                onChange={(e) => handleRuntimeFieldChange('systemPrompt', e.target.value)}
                 disabled={isSaving}
               />
             </div>
 
-            {/* AI Connection Test — tests the current form values without requiring a save first */}
+            {/* AI Connection Test */}
             <div className="md:col-span-2">
               <div className="flex flex-wrap items-center gap-3">
                 <button
                   type="button"
                   onClick={handleTestAiConnection}
                   disabled={isTestingAiConnection || isSaving || (!hasStoredApiKey && !runtimeConfig.aiRuntime.credentialReference)}
-                  className="rounded-md border border-blue-300 bg-blue-50 px-4 py-2 text-sm font-medium text-blue-700 hover:bg-blue-100 disabled:cursor-not-allowed disabled:opacity-50"
+                  className="bg-gray-800 hover:bg-gray-700 border border-gray-700 text-gray-200 px-4 py-2 rounded-lg text-sm font-medium transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
                 >
-                  {isTestingAiConnection ? 'Testing connection…' : 'Test AI Connection'}
+                  {isTestingAiConnection ? 'Testing connection...' : 'Test AI Connection'}
                 </button>
                 {!hasStoredApiKey && !runtimeConfig.aiRuntime.credentialReference && (
                   <span className="text-xs text-gray-500">Enter or save an API Token above to enable this test.</span>
@@ -591,34 +669,31 @@ export default function Runtime() {
               </div>
               {aiConnectionTestResult && (
                 <div
-                  className={`mt-3 rounded-md border px-4 py-3 text-sm ${
+                  className={`mt-3 rounded-xl border px-4 py-3 text-sm ${
                     aiConnectionTestResult.isReachable && aiConnectionTestResult.isModelMatch
-                      ? 'border-green-200 bg-green-50 text-green-800'
+                      ? 'border-emerald-400/30 bg-emerald-400/5 text-emerald-300'
                       : aiConnectionTestResult.isReachable && !aiConnectionTestResult.isModelMatch
-                        ? 'border-yellow-200 bg-yellow-50 text-yellow-800'
-                        : 'border-red-200 bg-red-50 text-red-800'
+                        ? 'border-amber-400/30 bg-amber-400/5 text-amber-300'
+                        : 'border-rose-400/30 bg-rose-400/5 text-rose-300'
                   }`}
                 >
                   {aiConnectionTestResult.isReachable && aiConnectionTestResult.isModelMatch ? (
                     <p>
-                      <span className="font-semibold">✅ Connected</span> — model confirmed:{' '}
-                      <span className="font-mono">{aiConnectionTestResult.actualModelUsed}</span>
+                      <span className="font-semibold">Connected</span> — model confirmed:{' '}
+                      <span className="font-mono text-xs">{aiConnectionTestResult.actualModelUsed}</span>
                     </p>
                   ) : aiConnectionTestResult.isReachable && !aiConnectionTestResult.isModelMatch ? (
                     <>
-                      <p className="font-semibold">⚠️ Connected but wrong model</p>
-                      <p className="mt-1">
+                      <p className="font-semibold">Connected but wrong model</p>
+                      <p className="mt-1 text-xs">
                         Requested: <span className="font-mono">{aiConnectionTestResult.configuredModel}</span>
                         {' · '}
-                        Provider used:{' '}
-                        <span className="font-mono">
-                          {aiConnectionTestResult.actualModelUsed ?? 'unknown'}
-                        </span>
+                        Provider used: <span className="font-mono">{aiConnectionTestResult.actualModelUsed ?? 'unknown'}</span>
                       </p>
                     </>
                   ) : (
                     <p>
-                      <span className="font-semibold">❌ Connection failed</span> —{' '}
+                      <span className="font-semibold">Connection failed</span> —{' '}
                       {aiConnectionTestResult.statusMessage}
                     </p>
                   )}
@@ -626,13 +701,13 @@ export default function Runtime() {
               )}
             </div>
           </div>
-        </section>
+        </div>
 
         <div className="flex items-center gap-3">
           <button
             type="submit"
             disabled={isSaving}
-            className="rounded-md bg-blue-600 px-5 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-50"
+            className="bg-cyan-500 hover:bg-cyan-400 text-gray-950 font-semibold px-5 py-2 rounded-lg text-sm transition-all duration-150 disabled:opacity-50"
           >
             {isSaving ? 'Saving...' : 'Save Runtime Settings'}
           </button>
@@ -640,25 +715,33 @@ export default function Runtime() {
             type="button"
             disabled={isSaving}
             onClick={() => loadRuntimePageData()}
-            className="rounded-md border border-gray-300 bg-white px-5 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50 disabled:opacity-50"
+            className="bg-gray-800 hover:bg-gray-700 border border-gray-700 text-gray-200 px-5 py-2 rounded-lg text-sm font-medium transition-colors disabled:opacity-50"
           >
             Refresh
           </button>
         </div>
       </form>
 
+      {/* Recent Lifecycle Timeline */}
       <section className="space-y-3">
-        <h2 className="text-base font-semibold text-gray-900">Recent Lifecycle Timeline</h2>
-        <p className="text-sm text-gray-600">
-          This view helps Product Owners see exactly how clarification conversations progressed.
-        </p>
+        <div>
+          <h2 className="text-xs font-medium text-gray-400 uppercase tracking-wider flex items-center">
+            Recent Lifecycle Timeline
+            <InfoTip tip="Shows a step-by-step history of how recent tickets moved through the workflow. Great for Product Owners to see exactly what happened." />
+          </h2>
+          <p className="text-xs text-gray-500 mt-1">
+            This view helps Product Owners see exactly how clarification conversations progressed.
+          </p>
+        </div>
         <div className="space-y-3">
           {timelineStopEvents.length > 0 ? (
-            timelineStopEvents.map((timelineStopEvent) => (
-              <TimelineCard key={timelineStopEvent.id} stopEvent={timelineStopEvent} />
+            timelineStopEvents.map((event) => (
+              <TimelineCard key={event.id} stopEvent={event} />
             ))
           ) : (
-            <p className="text-sm text-gray-500">No workflow stop events found yet.</p>
+            <div className="bg-gray-900 border border-gray-800 rounded-xl py-12 text-center">
+              <p className="text-sm text-gray-500">No workflow stop events found yet.</p>
+            </div>
           )}
         </div>
       </section>

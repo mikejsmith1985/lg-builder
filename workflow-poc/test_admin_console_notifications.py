@@ -175,12 +175,13 @@ def test_discord_checkpoint_message_includes_gap_questions_and_reply_template():
     message_text = admin_console_notifications._build_discord_checkpoint_message(checkpoint)
 
     assert "Hi team" in message_text
-    assert "Question 1 of 2" in message_text
-    assert "What is the target launch date?" in message_text
-    assert "Which acceptance criteria must the PO confirm?" in message_text
+    # All questions are shown as a flat numbered list — no "Question 1 of N" framing.
+    assert "1. What is the target launch date?" in message_text
+    assert "2. Which acceptance criteria must the PO confirm?" in message_text
+    assert "Question 1 of 2" not in message_text
     assert "checkpoint:" in message_text.lower()
-    # The message guides the Product Owner to reply directly to this message in Discord.
-    assert "Reply to this message" in message_text
+    # The message now invites natural language replies instead of keyword commands.
+    assert "Reply naturally" in message_text
 
 
 def test_build_stop_response_preserves_requested_action():

@@ -20,7 +20,7 @@ from pydantic import ValidationError
 from schemas import DefinitionOfReadyCriteria, ValidationResult
 
 
-MIN_WORD_COUNT_FOR_LLM_VALIDATION = 20
+MIN_WORD_COUNT_FOR_LLM_VALIDATION = 5
 BUSINESS_VALUE_KEYWORDS = (
     "business value",
     "roi",
