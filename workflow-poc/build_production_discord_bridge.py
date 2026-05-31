@@ -351,8 +351,10 @@ def build_discord_bridge_from_environment(store: AdminConsoleStore) -> Optional[
       DISCORD_CHANNEL_ID       — numeric channel ID for poc-chat
 
     Optional env vars (for Boss Nass / escalation path):
-      BOSS_NASS_BOT_TOKEN            — Boss Nass's bot token; falls back to DISCORD_BOT_TOKEN
-      DISCORD_ESCALATION_CHANNEL_ID  — numeric channel ID for poc-escalation-chat
+      BOSS_NASS_BOT_TOKEN            — Boss Nass's bot token (explicit name)
+      BOSSNASS                       — Forge Vault auto-inject alias for Boss Nass's token;
+                                       BOSS_NASS_BOT_TOKEN takes precedence if both are set
+      DISCORD_ESCALATION_CHANNEL_ID  — numeric channel ID for poc-escalation-chat (1510437633455558717)
       DISCORD_TEST_ALLOW_BOT_REPLIES — "true" to accept bot replies (needed for DBAI-TestBot/Boss Nass)
     """
     bot_token = os.getenv("DISCORD_BOT_TOKEN", "").strip()
@@ -365,18 +367,33 @@ def build_discord_bridge_from_environment(store: AdminConsoleStore) -> Optional[
 
     allow_bot_replies = os.getenv("DISCORD_TEST_ALLOW_BOT_REPLIES", "").lower() in ("1", "true", "yes")
 
+    # Resolve Boss Nass token: explicit env var takes precedence, then Forge Vault auto-inject alias.
+    boss_nass_token = (
+        os.getenv("BOSS_NASS_BOT_TOKEN", "").strip()
+        or os.getenv("BOSSNASS", "").strip()
+        or bot_token
+    )
+
+    # Escalation channel ID — hardcoded default is poc-escalation-chat; override via env var.
+    escalation_channel_id = (
+        os.getenv("DISCORD_ESCALATION_CHANNEL_ID", "").strip()
+        or "1510437633455558717"
+    )
+
     bridge = BuildProductionDiscordBridge(
         primary_bot_token=bot_token,
         primary_channel_id=channel_id,
         store=store,
-        escalation_bot_token=os.getenv("BOSS_NASS_BOT_TOKEN", "").strip() or bot_token,
-        escalation_channel_id=os.getenv("DISCORD_ESCALATION_CHANNEL_ID", "").strip(),
+        escalation_bot_token=boss_nass_token,
+        escalation_channel_id=escalation_channel_id,
         allow_bot_replies=allow_bot_replies,
     )
+    boss_nass_source = "vault (BOSSNASS)" if os.getenv("BOSSNASS") and not os.getenv("BOSS_NASS_BOT_TOKEN") else "BOSS_NASS_BOT_TOKEN"
     logger.info(
-        "Discord bridge configured: primary_channel=%s escalation_channel=%s allow_bot_replies=%s",
+        "Discord bridge configured: primary_channel=%s escalation_channel=%s boss_nass_token_source=%s allow_bot_replies=%s",
         channel_id,
-        os.getenv("DISCORD_ESCALATION_CHANNEL_ID", "(not set)"),
+        escalation_channel_id,
+        boss_nass_source,
         allow_bot_replies,
     )
     return bridge
