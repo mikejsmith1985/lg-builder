@@ -2,6 +2,8 @@
 import { BrowserRouter, Routes, Route } from 'react-router-dom';
 import Layout from './components/Layout';
 import Dashboard from './pages/Dashboard';
+import BuildPipeline from './pages/BuildPipeline';
+import ProductionPipeline from './pages/ProductionPipeline';
 import WorkflowEditor from './pages/WorkflowEditor';
 import WatcherManager from './pages/WatcherManager';
 import NotificationRoutes from './pages/NotificationRoutes';
@@ -16,6 +18,8 @@ export default function App() {
       <Layout>
         <Routes>
           <Route path="/" element={<Dashboard />} />
+          <Route path="/build-pipeline" element={<BuildPipeline />} />
+          <Route path="/production-pipeline" element={<ProductionPipeline />} />
           <Route path="/rules" element={<WorkflowEditor />} />
           <Route path="/watchers" element={<WatcherManager />} />
           <Route path="/routes" element={<NotificationRoutes />} />
