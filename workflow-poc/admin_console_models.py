@@ -842,6 +842,100 @@ class WorkflowBlueprintConfig:
         )
 
 
+# ── Build workflow step and log-event constants ───────────────────────────────
+
+WORKFLOW_STEP_BUILD_ASSIGNMENT = "build_assignment"
+WORKFLOW_STEP_AI_PLANNING = "ai_planning"
+WORKFLOW_STEP_IMPLEMENTATION_TRACKING = "implementation_tracking"
+WORKFLOW_STEP_PR_REVIEW = "pr_review"
+WORKFLOW_STEP_MERGE_DEPLOY = "merge_deploy"
+WORKFLOW_STEP_DEPLOYMENT_CONFIRM = "deployment_confirm"
+WORKFLOW_STEP_PRODUCTION_VERIFY = "production_verify"
+WORKFLOW_STEP_MONITORING_SCAN = "monitoring_scan"
+WORKFLOW_STEP_ANALYTICS_SIGNAL = "analytics_signal"
+
+LOG_EVENT_BUILD_ASSIGNED = "build_assigned"
+LOG_EVENT_AI_PLAN_GENERATED = "ai_plan_generated"
+LOG_EVENT_PR_SUBMITTED = "pr_submitted"
+LOG_EVENT_PR_REVIEWED = "pr_reviewed"
+LOG_EVENT_DEPLOYED = "deployed"
+LOG_EVENT_PRODUCTION_VERIFIED = "production_verified"
+LOG_EVENT_DEFECT_DETECTED = "defect_detected"
+LOG_EVENT_ENHANCEMENT_FLAGGED = "enhancement_flagged"
+
+
+@dataclass(frozen=True)
+class BuildWorkflowConfig:
+    """Configuration for the AI-Augmented Build Workflow.
+
+    Controls how tickets are assigned to developers, whether AI planning is enabled,
+    and which notification channels receive build-phase events. Stored in SQLite so
+    operators can change it from the admin console without restarting the runner.
+    """
+
+    assignment_mode: str = "round_robin"  # "round_robin" | "fixed" | "manual"
+    default_developer: str = ""
+    developer_roster: tuple = field(default_factory=tuple)
+    github_repo_url: str = ""
+    ai_planning_enabled: bool = True
+    ai_planning_model_override: str = ""
+    plan_notification_channel: str = ""
+    pr_review_notification_channel: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize the build workflow config to a JSON-friendly dictionary."""
+        raw = asdict(self)
+        # tuples are not JSON-serialisable; convert developer_roster to a list
+        raw["developer_roster"] = list(raw["developer_roster"])
+        return raw
+
+    @classmethod
+    def from_dict(cls, payload: dict[str, Any]) -> BuildWorkflowConfig:
+        """Rehydrate a build workflow config from a JSON-compatible payload."""
+        return cls(
+            assignment_mode=str(payload.get("assignment_mode", "round_robin")),
+            default_developer=str(payload.get("default_developer", "")),
+            developer_roster=tuple(payload.get("developer_roster", ())),
+            github_repo_url=str(payload.get("github_repo_url", "")),
+            ai_planning_enabled=bool(payload.get("ai_planning_enabled", True)),
+            ai_planning_model_override=str(payload.get("ai_planning_model_override", "")),
+            plan_notification_channel=str(payload.get("plan_notification_channel", "")),
+            pr_review_notification_channel=str(payload.get("pr_review_notification_channel", "")),
+        )
+
+
+@dataclass(frozen=True)
+class ProductionWorkflowConfig:
+    """Configuration for the Production Verification & Monitoring Workflow.
+
+    Controls who verifies deployments, how often the monitoring scan runs,
+    and whether defects should auto-spawn new intake runs.
+    """
+
+    default_verifier: str = ""
+    verify_notification_channel: str = ""
+    monitoring_enabled: bool = True
+    monitoring_poll_interval_seconds: float = 60.0
+    analytics_enabled: bool = True
+    defect_intake_auto_spawn: bool = True
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize the production workflow config to a JSON-friendly dictionary."""
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, payload: dict[str, Any]) -> ProductionWorkflowConfig:
+        """Rehydrate a production workflow config from a JSON-compatible payload."""
+        return cls(
+            default_verifier=str(payload.get("default_verifier", "")),
+            verify_notification_channel=str(payload.get("verify_notification_channel", "")),
+            monitoring_enabled=bool(payload.get("monitoring_enabled", True)),
+            monitoring_poll_interval_seconds=float(payload.get("monitoring_poll_interval_seconds", 60.0)),
+            analytics_enabled=bool(payload.get("analytics_enabled", True)),
+            defect_intake_auto_spawn=bool(payload.get("defect_intake_auto_spawn", True)),
+        )
+
+
 # ── Field mapping configuration ────────────────────────────────────────────────
 # These dataclasses describe how ticket fields are read from ServiceNow and written to Jira
 # and back. Operators configure this in the admin console's Field Mapping screen; the runner
