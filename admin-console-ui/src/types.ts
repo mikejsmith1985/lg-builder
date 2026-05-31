@@ -140,6 +140,8 @@ export interface ValidationConfig {
   acceptanceCriteriaKeywords: string[];
   minWordsForLlm: number;
   maxGapQuestions: number;
+  dorLlmPrompt: string;
+  gapQuestionPrompt: string;
 }
 
 /** Fixed step catalog IDs supported by the Workflow Builder MVP */

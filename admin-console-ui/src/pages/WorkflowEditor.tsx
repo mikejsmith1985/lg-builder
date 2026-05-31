@@ -30,6 +30,8 @@ const DEFAULT_VALIDATION_CONFIG: ValidationConfig = {
   acceptanceCriteriaKeywords: ['acceptance criteria', 'shall', 'must', 'given', 'when', 'then'],
   minWordsForLlm: 20,
   maxGapQuestions: 4,
+  dorLlmPrompt: '',
+  gapQuestionPrompt: '',
 };
 
 const WORKFLOW_STEP_CATALOG: ReadonlyArray<{ id: WorkflowStepId; label: string; icon: string; tip: string }> = [
@@ -541,60 +543,128 @@ function WorkflowBuilderTab({
   );
 }
 
-// ── Gap Analysis info panel ─────────────────────────────────────────────────
+// ── Gap Analysis prompt editor ────────────────────────────────────────────────
 
-function GapAnalysisPanel() {
+interface GapAnalysisPanelProps {
+  initialConfig: ValidationConfig | null;
+}
+
+function GapAnalysisPanel({ initialConfig }: GapAnalysisPanelProps) {
+  const [dorPrompt, setDorPrompt] = useState(initialConfig?.dorLlmPrompt ?? '');
+  const [gapPrompt, setGapPrompt] = useState(initialConfig?.gapQuestionPrompt ?? '');
+  const [isSaving, setIsSaving] = useState(false);
+  const [saveStatus, setSaveStatus] = useState<'idle' | 'saved' | 'error'>('idle');
+
+  // Sync if parent config loads after mount
+  useEffect(() => {
+    if (initialConfig) {
+      setDorPrompt(initialConfig.dorLlmPrompt);
+      setGapPrompt(initialConfig.gapQuestionPrompt);
+    }
+  }, [initialConfig]);
+
+  async function handleSave() {
+    if (!initialConfig) return;
+    setIsSaving(true);
+    setSaveStatus('idle');
+    try {
+      await saveValidationConfig({
+        ...initialConfig,
+        dorLlmPrompt: dorPrompt,
+        gapQuestionPrompt: gapPrompt,
+      });
+      setSaveStatus('saved');
+      setTimeout(() => setSaveStatus('idle'), 3000);
+    } catch {
+      setSaveStatus('error');
+    } finally {
+      setIsSaving(false);
+    }
+  }
+
+  const labelCls = 'block text-xs font-medium text-gray-400 dark:text-gray-400 uppercase tracking-wider mb-1.5 flex items-center gap-1';
+  const textareaCls = `w-full px-3 py-2.5 rounded-lg text-sm font-mono leading-relaxed resize-y
+    bg-white border border-gray-300 text-gray-900 placeholder-gray-400
+    dark:bg-gray-900 dark:border-gray-700 dark:text-gray-100 dark:placeholder-gray-500
+    focus:outline-none focus:ring-2 focus:ring-cyan-500 focus:border-cyan-500
+    disabled:opacity-50`;
+
   return (
-    <div className="max-w-3xl space-y-5">
-      <div className="bg-indigo-500/5 border border-indigo-500/20 rounded-xl p-5">
-        <h3 className="text-sm font-semibold text-indigo-300 mb-2">What is Gap Analysis?</h3>
-        <p className="text-sm text-indigo-200/70">
-          When the AI validates a ticket and detects that required information is missing or unclear,
-          it generates targeted "gap questions" and sends them to the configured communication channels
-          (Discord, Teams, Slack, or Webex) while the workflow pauses for a human response.
+    <div className="max-w-3xl space-y-6">
+      {/* Context banner */}
+      <div className="bg-indigo-500/5 border border-indigo-500/20 rounded-xl p-4 text-sm text-indigo-200/70 dark:text-indigo-300/70">
+        These prompts are sent verbatim to the AI during validation and question generation.
+        Edit them to match your team's Definition of Ready — no code changes needed.
+        Changes take effect on the next workflow run.
+      </div>
+
+      {/* DoR evaluation prompt */}
+      <div className="bg-gray-50 dark:bg-gray-800/30 border border-gray-200 dark:border-gray-800 rounded-xl p-5 space-y-3">
+        <h3 className="text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase tracking-wider">
+          DoR Evaluation Prompt
+        </h3>
+        <label className={labelCls}>
+          AI system instruction
+          <InfoTip tip="This is the exact instruction the AI reads before deciding if a ticket is ready. It describes what 'ready' means. The {schema} placeholder is replaced automatically with the required response format — keep it in your prompt." />
+        </label>
+        <textarea
+          rows={9}
+          value={dorPrompt}
+          onChange={(e) => setDorPrompt(e.target.value)}
+          disabled={isSaving || !initialConfig}
+          className={textareaCls}
+          spellCheck={false}
+        />
+        <p className="text-xs text-gray-500 dark:text-gray-500">
+          Required placeholder: <code className="text-cyan-600 dark:text-cyan-400">{'{{schema}}'}</code> — the AI uses this to know what JSON to return.
         </p>
       </div>
 
-      <div className="bg-gray-800/30 border border-gray-800 rounded-xl p-5 space-y-4">
-        <h3 className="text-xs font-medium text-gray-400 uppercase tracking-wider">How It Works</h3>
-        <ol className="space-y-3">
-          {[
-            'A new ticket arrives from ServiceNow and passes the minimum word count check',
-            'The keyword scanner checks for business value, user persona, and acceptance criteria phrases',
-            'If keywords are missing, the AI generates gap questions (up to the configured maximum)',
-            'The questions are posted to the configured communication channel and a stop event is queued in Approvals',
-            'The conversation can continue back-and-forth until the missing details are answered clearly',
-            'After a valid response is captured, the runner resumes the same workflow and updates the ticket with the new context',
-          ].map((text, i) => (
-            <li key={i} className="flex gap-3 text-sm text-gray-300">
-              <span className="flex-shrink-0 w-6 h-6 bg-cyan-500/10 border border-cyan-500/30 text-cyan-400 rounded-full text-xs font-bold flex items-center justify-center">
-                {i + 1}
-              </span>
-              <span>{text}</span>
-            </li>
-          ))}
-        </ol>
-      </div>
-
-      <div className="bg-gray-800/30 border border-gray-800 rounded-xl p-5 space-y-3">
-        <h3 className="text-xs font-medium text-gray-400 uppercase tracking-wider">Tuning the Keywords</h3>
-        <p className="text-sm text-gray-400">
-          The keyword lists in the <strong className="text-gray-200">Validation Rules</strong> tab directly affect which gap
-          questions get asked.
-        </p>
-        <div className="space-y-1.5 text-sm">
-          <p className="text-emerald-400">✓ <strong>Good keyword:</strong> "business value" — specific enough to confirm intent</p>
-          <p className="text-amber-400">⚠ <strong>Too broad:</strong> "the" — will match almost every ticket</p>
-          <p className="text-amber-400">⚠ <strong>Too narrow:</strong> "generates 40% ROI" — will miss valid tickets</p>
+      {/* Gap question generation prompt */}
+      <div className="bg-gray-50 dark:bg-gray-800/30 border border-gray-200 dark:border-gray-800 rounded-xl p-5 space-y-3">
+        <h3 className="text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase tracking-wider">
+          Gap Question Prompt
+        </h3>
+        <label className={labelCls}>
+          Question generation instruction
+          <InfoTip tip="When a ticket is missing required information, the AI uses this prompt to write specific questions for the Product Owner. It has access to the ticket content and the missing criteria list." />
+        </label>
+        <textarea
+          rows={12}
+          value={gapPrompt}
+          onChange={(e) => setGapPrompt(e.target.value)}
+          disabled={isSaving || !initialConfig}
+          className={textareaCls}
+          spellCheck={false}
+        />
+        <div className="text-xs text-gray-500 dark:text-gray-500 space-y-0.5">
+          <p>Available placeholders (replaced at runtime):</p>
+          <ul className="ml-3 space-y-0.5 font-mono text-cyan-600 dark:text-cyan-400">
+            <li>{'{{title}}'} — ticket title</li>
+            <li>{'{{description}}'} — ticket description</li>
+            <li>{'{{criteria_list}}'} — list of missing DoR criteria</li>
+            <li>{'{{count}}'} — maximum number of questions to generate</li>
+          </ul>
         </div>
       </div>
 
-      <div>
-        <h3 className="text-xs font-medium text-gray-400 uppercase tracking-wider mb-2">Legacy Workflows</h3>
-        <p className="text-sm text-gray-500">
-          The table below shows workflow definitions managed by the legacy API.
-          Use the <strong className="text-gray-400">Validation Rules</strong> tab to configure the active AI validation settings.
-        </p>
+      {/* Save */}
+      <div className="flex items-center gap-4">
+        <button
+          onClick={handleSave}
+          disabled={isSaving || !initialConfig}
+          className="px-5 py-2 rounded-lg text-sm font-semibold transition-all duration-150
+            bg-cyan-500 hover:bg-cyan-400 text-gray-950
+            disabled:opacity-50 disabled:cursor-not-allowed"
+        >
+          {isSaving ? 'Saving…' : 'Save Prompts'}
+        </button>
+        {saveStatus === 'saved' && (
+          <span className="text-sm text-emerald-400">✓ Saved — takes effect on next workflow run</span>
+        )}
+        {saveStatus === 'error' && (
+          <span className="text-sm text-rose-400">Save failed — check the console</span>
+        )}
       </div>
     </div>
   );
@@ -789,9 +859,12 @@ export default function WorkflowEditor() {
       )}
 
       {activeTabId === 'gap-analysis' && (
-        <div>
-          <GapAnalysisPanel />
-          <LegacyWorkflowTable workflows={legacyWorkflows} isLoading={isLoadingWorkflows} onDelete={handleDeleteLegacyWorkflow} />
+        <div className="space-y-8">
+          <GapAnalysisPanel initialConfig={validationConfig} />
+          <div>
+            <h3 className="text-xs font-medium text-gray-400 uppercase tracking-wider mb-3">Legacy Workflow Definitions</h3>
+            <LegacyWorkflowTable workflows={legacyWorkflows} isLoading={isLoadingWorkflows} onDelete={handleDeleteLegacyWorkflow} />
+          </div>
         </div>
       )}
 

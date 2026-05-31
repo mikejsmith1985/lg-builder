@@ -196,10 +196,12 @@ class LlmGapQuestionGenerator:
         llm_text_client: Any,
         max_questions: int = MAX_CLARIFICATION_QUESTIONS,
         template_fallback: RequirementsGapQuestionGenerator | None = None,
+        question_prompt_template: str | None = None,
     ):
         self.llm_text_client = llm_text_client
         self.max_clarification_questions = max_questions
         self._template_fallback = template_fallback or RequirementsGapQuestionGenerator()
+        self._question_prompt_template = question_prompt_template or _LLM_GAP_QUESTION_PROMPT
 
     def generate_questions(
         self,
@@ -212,7 +214,7 @@ class LlmGapQuestionGenerator:
             return []
 
         criteria_list = "\n".join(f"- {criterion}" for criterion in missing_criteria)
-        prompt = _LLM_GAP_QUESTION_PROMPT.format(
+        prompt = self._question_prompt_template.format(
             title=ticket_title,
             description=ticket_description,
             criteria_list=criteria_list,

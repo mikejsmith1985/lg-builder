@@ -130,6 +130,7 @@ class ValidatorAgentService(BaseAgentService):
         self,
         config: AgentServiceConfig,
         workflow_rule_set: WorkflowRuleSetDefinition | None = None,
+        dor_llm_prompt: str | None = None,
     ):
         """Initialize the validation orchestrator with semantic LLM judgment when configured.
 
@@ -137,10 +138,15 @@ class ValidatorAgentService(BaseAgentService):
         Definition of Ready is judged by meaning using the operator's chosen low-tier model.
         When no model/key is configured the client is None and validation stays purely
         deterministic — no LLM call and no token cost.
+
+        dor_llm_prompt overrides the default DoR evaluation system prompt so operators can
+        customise the AI's criteria without touching code.
         """
         super().__init__(config)
         self.validator_orchestrator = RequirementsValidatorOrchestrator(
-            llm_client=build_validation_llm_client_from_environment(),
+            llm_client=build_validation_llm_client_from_environment(
+                system_prompt_template=dor_llm_prompt or None,
+            ),
             workflow_rule_set=workflow_rule_set,
         )
 
@@ -222,12 +228,16 @@ class GapAgentService(BaseAgentService):
         self,
         config: AgentServiceConfig,
         workflow_rule_set: WorkflowRuleSetDefinition | None = None,
+        gap_question_prompt: str | None = None,
     ):
         """Initialize the gap-question generator.
 
         Uses LLM-based generation when a provider is configured so questions reflect
         the actual ticket content. Falls back to deterministic templates when no model
         is available so the service always produces output.
+
+        gap_question_prompt overrides the default question-generation prompt so operators
+        can tailor the style and focus of questions from the admin console.
         """
         super().__init__(config)
         max_questions = workflow_rule_set.gap_max_questions if workflow_rule_set else MAX_CLARIFICATION_QUESTIONS
@@ -237,6 +247,7 @@ class GapAgentService(BaseAgentService):
                 llm_text_client=llm_text_client,
                 max_questions=max_questions,
                 template_fallback=RequirementsGapQuestionGenerator(workflow_rule_set=workflow_rule_set),
+                question_prompt_template=gap_question_prompt or None,
             )
         else:
             self.gap_question_generator = RequirementsGapQuestionGenerator(

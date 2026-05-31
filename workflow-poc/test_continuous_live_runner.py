@@ -1016,7 +1016,7 @@ def test_refresh_validator_rebuilds_only_when_ai_config_changes(monkeypatch):
 
     build_call_count = {"count": 0}
 
-    def fake_build_service(agent_type, service_name):
+    def fake_build_service(agent_type, service_name, **kwargs):
         build_call_count["count"] += 1
         return f"validator-{build_call_count['count']}"
 

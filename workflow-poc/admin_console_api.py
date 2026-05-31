@@ -341,6 +341,8 @@ def _validation_to_response(config: ValidationKeywordConfig) -> ValidationConfig
         acceptance_criteria_keywords=list(config.acceptance_criteria_keywords),
         min_words_for_llm=config.min_words_for_llm,
         max_gap_questions=config.max_gap_questions,
+        dor_llm_prompt=config.dor_llm_prompt,
+        gap_question_prompt=config.gap_question_prompt,
     )
 
 
@@ -1726,12 +1728,15 @@ async def update_validation_config(
     """Save DOR validation keyword lists and thresholds to the active configuration."""
     logger.info("PUT /api/config/validation")
     active_config = _get_or_create_default_full_config(store)
+    from admin_console_models import _DEFAULT_DOR_LLM_PROMPT, _DEFAULT_GAP_QUESTION_PROMPT
     new_validation = ValidationKeywordConfig(
         business_value_keywords=list(validation_request.business_value_keywords),
         user_persona_keywords=list(validation_request.user_persona_keywords),
         acceptance_criteria_keywords=list(validation_request.acceptance_criteria_keywords),
         min_words_for_llm=validation_request.min_words_for_llm,
         max_gap_questions=validation_request.max_gap_questions,
+        dor_llm_prompt=validation_request.dor_llm_prompt or _DEFAULT_DOR_LLM_PROMPT,
+        gap_question_prompt=validation_request.gap_question_prompt or _DEFAULT_GAP_QUESTION_PROMPT,
     )
     updated_config = dataclasses.replace(active_config, validation=new_validation)
     store.upsert_full_config(updated_config)

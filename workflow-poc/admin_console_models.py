@@ -593,9 +593,41 @@ class RunnerConfig:
         )
 
 
+_DEFAULT_DOR_LLM_PROMPT: str = (
+    "You are a strict Definition of Ready (DoR) validator for software work intake. "
+    "Judge whether the ticket genuinely satisfies each DoR criterion based on MEANING, "
+    "not on the presence of specific keywords — a clearly stated business outcome counts "
+    "as Business Value even if the word 'ROI' is absent. Respond with ONLY a JSON object "
+    "that conforms to this schema, with no prose and no markdown code fences:\n{schema}"
+)
+
+_DEFAULT_GAP_QUESTION_PROMPT: str = (
+    "You are a senior business analyst reviewing a software development intake ticket.\n\n"
+    "Ticket Title: {title}\n"
+    "Ticket Description: {description}\n\n"
+    "The Definition of Ready check found these criteria are NOT yet satisfied:\n"
+    "{criteria_list}\n\n"
+    "Write up to {count} specific clarification questions for the Product Owner.\n"
+    "Each question must:\n"
+    "- Directly reference details from this specific ticket (not be generic)\n"
+    "- Target one of the unsatisfied criteria listed above\n"
+    "- Be answerable in 1-3 sentences by the person who requested the work\n"
+    "- Give the development team enough information to begin implementation once answered\n\n"
+    "Return a numbered list only — no preamble, no explanation, nothing else:\n"
+    "1. [question]\n"
+    "2. [question]\n"
+)
+
+
 @dataclass(frozen=True)
 class ValidationKeywordConfig:
-    """Keyword lists and thresholds used by the DOR (Definition of Ready) validator."""
+    """Keyword lists, thresholds, and LLM prompts used by the DoR validator.
+
+    The two prompt fields are the actual system instructions given to the AI during
+    validation and gap-question generation. Operators can customise them in the admin
+    console (Workflow Editor → Gap Analysis Templates) to reflect their own DoR
+    standards without touching code.
+    """
 
     business_value_keywords: list = field(
         default_factory=lambda: ["business value", "roi", "impact", "revenue", "cost", "savings"]
@@ -608,6 +640,11 @@ class ValidationKeywordConfig:
     )
     min_words_for_llm: int = 20
     max_gap_questions: int = 4
+    # LLM system prompts — editable in the admin console.
+    # {schema} is substituted at runtime with the JSON response schema.
+    dor_llm_prompt: str = _DEFAULT_DOR_LLM_PROMPT
+    # {title}, {description}, {criteria_list}, {count} are substituted at runtime.
+    gap_question_prompt: str = _DEFAULT_GAP_QUESTION_PROMPT
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize validation keyword settings to JSON-friendly data."""
@@ -631,6 +668,8 @@ class ValidationKeywordConfig:
             ),
             min_words_for_llm=int(payload.get("min_words_for_llm", 20)),
             max_gap_questions=int(payload.get("max_gap_questions", 4)),
+            dor_llm_prompt=str(payload.get("dor_llm_prompt", _DEFAULT_DOR_LLM_PROMPT)),
+            gap_question_prompt=str(payload.get("gap_question_prompt", _DEFAULT_GAP_QUESTION_PROMPT)),
         )
 
 

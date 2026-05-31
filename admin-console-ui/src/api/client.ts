@@ -386,6 +386,8 @@ function mapValidationFromApi(raw: Record<string, unknown>): ValidationConfig {
       : [],
     minWordsForLlm: Number(raw['min_words_for_llm'] ?? 20),
     maxGapQuestions: Number(raw['max_gap_questions'] ?? 4),
+    dorLlmPrompt: String(raw['dor_llm_prompt'] ?? ''),
+    gapQuestionPrompt: String(raw['gap_question_prompt'] ?? ''),
   };
 }
 
@@ -397,6 +399,8 @@ function mapValidationToApi(config: ValidationConfig): Record<string, unknown> {
     acceptance_criteria_keywords: config.acceptanceCriteriaKeywords,
     min_words_for_llm: config.minWordsForLlm,
     max_gap_questions: config.maxGapQuestions,
+    dor_llm_prompt: config.dorLlmPrompt,
+    gap_question_prompt: config.gapQuestionPrompt,
   };
 }
 

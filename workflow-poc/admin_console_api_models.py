@@ -448,9 +448,9 @@ class RuntimeExperienceResponse(BaseModel):
 
 
 class ValidationConfigRequest(BaseModel):
-    """Inbound payload for saving DOR keyword lists and validation thresholds."""
+    """Inbound payload for saving DOR keyword lists, thresholds, and LLM prompts."""
 
-    model_config = ConfigDict(str_strip_whitespace=True)
+    model_config = ConfigDict(str_strip_whitespace=False)
 
     business_value_keywords: list[str] = Field(
         default_factory=lambda: ["business value", "roi", "impact", "revenue", "cost", "savings"],
@@ -470,16 +470,32 @@ class ValidationConfigRequest(BaseModel):
     max_gap_questions: int = Field(
         4, ge=1, le=10, description="Maximum number of gap-fill questions generated per ticket."
     )
+    dor_llm_prompt: str = Field(
+        default="",
+        description=(
+            "System prompt given to the AI when judging whether a ticket meets the Definition of Ready. "
+            "Use {schema} as a placeholder — it is replaced at runtime with the required JSON response format."
+        ),
+    )
+    gap_question_prompt: str = Field(
+        default="",
+        description=(
+            "Prompt used to generate targeted clarification questions for the Product Owner. "
+            "Placeholders: {title}, {description}, {criteria_list}, {count}."
+        ),
+    )
 
 
 class ValidationConfigResponse(BaseModel):
-    """DOR keyword lists and thresholds returned by the API."""
+    """DOR keyword lists, thresholds, and LLM prompts returned by the API."""
 
     business_value_keywords: list[str]
     user_persona_keywords: list[str]
     acceptance_criteria_keywords: list[str]
     min_words_for_llm: int
     max_gap_questions: int
+    dor_llm_prompt: str
+    gap_question_prompt: str
 
 
 # ── Workflow blueprint request / response models ───────────────────────────────

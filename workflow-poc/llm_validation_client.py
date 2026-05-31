@@ -108,13 +108,14 @@ class AnthropicValidationLlmClient:
     every request, so the model actually billed is always the one the operator selected.
     """
 
-    def __init__(self, model_name: str, api_key: str):
+    def __init__(self, model_name: str, api_key: str, system_prompt_template: Optional[str] = None):
         self.model_name = model_name
         self.api_key = api_key
+        self._system_prompt_template = system_prompt_template or _SYSTEM_PROMPT_TEMPLATE
 
     def generate_validation(self, prompt_text: str, schema_payload: dict[str, Any]) -> dict[str, Any]:
         """Send the DoR prompt to the configured model and return the parsed JSON verdict."""
-        system_prompt = _SYSTEM_PROMPT_TEMPLATE.format(schema=json.dumps(schema_payload))
+        system_prompt = self._system_prompt_template.format(schema=json.dumps(schema_payload))
         request_body = json.dumps(
             {
                 # Enforced: exactly the operator-configured model, never a default substitute.
@@ -157,13 +158,14 @@ class OpenAIValidationLlmClient:
     and sent verbatim, so the model actually billed is always the one the operator selected.
     """
 
-    def __init__(self, model_name: str, api_key: str):
+    def __init__(self, model_name: str, api_key: str, system_prompt_template: Optional[str] = None):
         self.model_name = model_name
         self.api_key = api_key
+        self._system_prompt_template = system_prompt_template or _SYSTEM_PROMPT_TEMPLATE
 
     def generate_validation(self, prompt_text: str, schema_payload: dict[str, Any]) -> dict[str, Any]:
         """Send the DoR prompt to the configured model and return the parsed JSON verdict."""
-        system_prompt = _SYSTEM_PROMPT_TEMPLATE.format(schema=json.dumps(schema_payload))
+        system_prompt = self._system_prompt_template.format(schema=json.dumps(schema_payload))
         request_body = json.dumps(
             {
                 # Enforced: exactly the operator-configured model, never a default substitute.
@@ -210,14 +212,15 @@ class GeminiValidationLlmClient:
     request URL, so the model actually billed is always the one the operator selected.
     """
 
-    def __init__(self, model_name: str, api_key: str):
+    def __init__(self, model_name: str, api_key: str, system_prompt_template: Optional[str] = None):
         self.model_name = model_name
         self.api_key = api_key
+        self._system_prompt_template = system_prompt_template or _SYSTEM_PROMPT_TEMPLATE
 
     def generate_validation(self, prompt_text: str, schema_payload: dict[str, Any]) -> dict[str, Any]:
         """Send the DoR prompt to the configured model and return the parsed JSON verdict."""
         # Gemini has no separate system role; prepend the JSON-only instruction to the user prompt.
-        system_prompt = _SYSTEM_PROMPT_TEMPLATE.format(schema=json.dumps(schema_payload))
+        system_prompt = self._system_prompt_template.format(schema=json.dumps(schema_payload))
         combined_prompt = f"{system_prompt}\n\n{prompt_text}"
         request_body = json.dumps(
             {
@@ -256,7 +259,9 @@ class GeminiValidationLlmClient:
 ValidationLlmClient = Any
 
 
-def build_validation_llm_client_from_environment() -> Optional[ValidationLlmClient]:
+def build_validation_llm_client_from_environment(
+    system_prompt_template: Optional[str] = None,
+) -> Optional[ValidationLlmClient]:
     """Build a DoR validation LLM client from runtime config, or None to use rules only.
 
     Honors model selection strictly: uses the configured MODEL_NAME and whichever single
@@ -280,7 +285,8 @@ def build_validation_llm_client_from_environment() -> Optional[ValidationLlmClie
             configured_model_name,
         )
         return AnthropicValidationLlmClient(
-            model_name=configured_model_name, api_key=anthropic_api_key
+            model_name=configured_model_name, api_key=anthropic_api_key,
+            system_prompt_template=system_prompt_template,
         )
 
     openai_api_key = (os.getenv(OPENAI_API_KEY_ENV_VAR) or "").strip()
@@ -290,7 +296,8 @@ def build_validation_llm_client_from_environment() -> Optional[ValidationLlmClie
             configured_model_name,
         )
         return OpenAIValidationLlmClient(
-            model_name=configured_model_name, api_key=openai_api_key
+            model_name=configured_model_name, api_key=openai_api_key,
+            system_prompt_template=system_prompt_template,
         )
 
     gemini_api_key = (os.getenv(GEMINI_API_KEY_ENV_VAR) or "").strip()
@@ -300,7 +307,8 @@ def build_validation_llm_client_from_environment() -> Optional[ValidationLlmClie
             configured_model_name,
         )
         return GeminiValidationLlmClient(
-            model_name=configured_model_name, api_key=gemini_api_key
+            model_name=configured_model_name, api_key=gemini_api_key,
+            system_prompt_template=system_prompt_template,
         )
 
     # A model is configured but no provider key is present, so fall back to deterministic rules.

@@ -491,7 +491,12 @@ def _build_hitl_notification_adapter(checkpoint_directory: str):
         return ConsoleNotifier()
 
 
-def _create_live_service(agent_type: AgentType, service_name: str):
+def _create_live_service(
+    agent_type: AgentType,
+    service_name: str,
+    dor_llm_prompt: str | None = None,
+    gap_question_prompt: str | None = None,
+):
     """Create a real integration service implementation for the selected agent type."""
     service_config = AgentServiceConfig(
         service_name=service_name,
@@ -502,9 +507,9 @@ def _create_live_service(agent_type: AgentType, service_name: str):
     if agent_type == AgentType.INTAKE:
         return IntakeAgentService(service_config)
     if agent_type == AgentType.VALIDATOR:
-        return ValidatorAgentService(service_config)
+        return ValidatorAgentService(service_config, dor_llm_prompt=dor_llm_prompt)
     if agent_type == AgentType.GAP:
-        return GapAgentService(service_config)
+        return GapAgentService(service_config, gap_question_prompt=gap_question_prompt)
     if agent_type == AgentType.JIRA:
         return JiraAgentService(service_config)
     raise ValueError(f"Unsupported agent type: {agent_type}")
@@ -536,7 +541,11 @@ def _refresh_validator_ai_configuration(
     current_ai_signature = f"{configured_model}:{configured_key[:6]}:{len(configured_key)}"
 
     if current_ai_signature != previous_ai_signature:
-        workflow_orchestrator.validator_service = _create_live_service(AgentType.VALIDATOR, "Validator Agent")
+        validation_config = active_config.validation if active_config else None
+        dor_prompt = validation_config.dor_llm_prompt if validation_config else None
+        workflow_orchestrator.validator_service = _create_live_service(
+            AgentType.VALIDATOR, "Validator Agent", dor_llm_prompt=dor_prompt
+        )
         logger.info(
             "Applied runtime AI configuration to validator (model=%s).",
             configured_model or "<none; deterministic rules only>",
