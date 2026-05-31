@@ -131,6 +131,7 @@ class ValidatorAgentService(BaseAgentService):
         config: AgentServiceConfig,
         workflow_rule_set: WorkflowRuleSetDefinition | None = None,
         dor_llm_prompt: str | None = None,
+        langfuse_client=None,
     ):
         """Initialize the validation orchestrator with semantic LLM judgment when configured.
 
@@ -141,11 +142,13 @@ class ValidatorAgentService(BaseAgentService):
 
         dor_llm_prompt overrides the default DoR evaluation system prompt so operators can
         customise the AI's criteria without touching code.
+        langfuse_client enables per-call generation spans in Langfuse when provided.
         """
         super().__init__(config)
         self.validator_orchestrator = RequirementsValidatorOrchestrator(
             llm_client=build_validation_llm_client_from_environment(
                 system_prompt_template=dor_llm_prompt or None,
+                langfuse_client=langfuse_client,
             ),
             workflow_rule_set=workflow_rule_set,
         )
@@ -229,6 +232,7 @@ class GapAgentService(BaseAgentService):
         config: AgentServiceConfig,
         workflow_rule_set: WorkflowRuleSetDefinition | None = None,
         gap_question_prompt: str | None = None,
+        langfuse_client=None,
     ):
         """Initialize the gap-question generator.
 
@@ -238,10 +242,11 @@ class GapAgentService(BaseAgentService):
 
         gap_question_prompt overrides the default question-generation prompt so operators
         can tailor the style and focus of questions from the admin console.
+        langfuse_client enables per-call generation spans in Langfuse when provided.
         """
         super().__init__(config)
         max_questions = workflow_rule_set.gap_max_questions if workflow_rule_set else MAX_CLARIFICATION_QUESTIONS
-        llm_text_client = build_text_llm_client_from_environment()
+        llm_text_client = build_text_llm_client_from_environment(langfuse_client=langfuse_client)
         if llm_text_client is not None:
             self.gap_question_generator = LlmGapQuestionGenerator(
                 llm_text_client=llm_text_client,

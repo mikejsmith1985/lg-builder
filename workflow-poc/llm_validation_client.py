@@ -23,6 +23,8 @@ import urllib.error
 import urllib.request
 from typing import Any, Optional
 
+from observability import start_langfuse_generation
+
 logger = logging.getLogger(__name__)
 
 # Environment variable (set by the runner from admin config) that names the model to use.
@@ -108,14 +110,31 @@ class AnthropicValidationLlmClient:
     every request, so the model actually billed is always the one the operator selected.
     """
 
-    def __init__(self, model_name: str, api_key: str, system_prompt_template: Optional[str] = None):
+    def __init__(
+        self,
+        model_name: str,
+        api_key: str,
+        system_prompt_template: Optional[str] = None,
+        langfuse_client: Optional[Any] = None,
+    ):
         self.model_name = model_name
         self.api_key = api_key
         self._system_prompt_template = system_prompt_template or _SYSTEM_PROMPT_TEMPLATE
+        self._langfuse_client = langfuse_client
 
     def generate_validation(self, prompt_text: str, schema_payload: dict[str, Any]) -> dict[str, Any]:
         """Send the DoR prompt to the configured model and return the parsed JSON verdict."""
         system_prompt = self._system_prompt_template.format(schema=json.dumps(schema_payload))
+        langfuse_span = start_langfuse_generation(
+            self._langfuse_client,
+            generation_name="dor-validation",
+            model_name=self.model_name,
+            model_parameters={"max_tokens": _MAX_VALIDATION_OUTPUT_TOKENS},
+            input_messages=[
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": prompt_text},
+            ],
+        )
         request_body = json.dumps(
             {
                 # Enforced: exactly the operator-configured model, never a default substitute.
@@ -135,20 +154,29 @@ class AnthropicValidationLlmClient:
                 "anthropic-version": _ANTHROPIC_VERSION_HEADER,
             },
         )
-        with urllib.request.urlopen(
-            http_request, timeout=_VALIDATION_REQUEST_TIMEOUT_SECONDS
-        ) as response:
-            response_payload = json.loads(response.read().decode("utf-8"))
+        try:
+            with urllib.request.urlopen(
+                http_request, timeout=_VALIDATION_REQUEST_TIMEOUT_SECONDS
+            ) as response:
+                response_payload = json.loads(response.read().decode("utf-8"))
 
-        # Log the model the provider reports it used so cost/model selection is auditable.
-        model_actually_used = response_payload.get("model", "")
-        logger.info(
-            "DoR LLM validation call: configured_model=%s provider_reported_model=%s",
-            self.model_name,
-            model_actually_used,
-        )
-        answer_text = _extract_anthropic_text(response_payload)
-        return json.loads(_strip_json_code_fences(answer_text))
+            # Log the model the provider reports it used so cost/model selection is auditable.
+            model_actually_used = response_payload.get("model", "")
+            logger.info(
+                "DoR LLM validation call: configured_model=%s provider_reported_model=%s",
+                self.model_name,
+                model_actually_used,
+            )
+            answer_text = _extract_anthropic_text(response_payload)
+            usage = response_payload.get("usage") or {}
+            langfuse_span.end(
+                output=answer_text,
+                usage={"input": usage.get("input_tokens", 0), "output": usage.get("output_tokens", 0)},
+            )
+            return json.loads(_strip_json_code_fences(answer_text))
+        except Exception as call_error:
+            langfuse_span.end(level="ERROR", status_message=str(call_error))
+            raise
 
 
 class OpenAIValidationLlmClient:
@@ -158,14 +186,31 @@ class OpenAIValidationLlmClient:
     and sent verbatim, so the model actually billed is always the one the operator selected.
     """
 
-    def __init__(self, model_name: str, api_key: str, system_prompt_template: Optional[str] = None):
+    def __init__(
+        self,
+        model_name: str,
+        api_key: str,
+        system_prompt_template: Optional[str] = None,
+        langfuse_client: Optional[Any] = None,
+    ):
         self.model_name = model_name
         self.api_key = api_key
         self._system_prompt_template = system_prompt_template or _SYSTEM_PROMPT_TEMPLATE
+        self._langfuse_client = langfuse_client
 
     def generate_validation(self, prompt_text: str, schema_payload: dict[str, Any]) -> dict[str, Any]:
         """Send the DoR prompt to the configured model and return the parsed JSON verdict."""
         system_prompt = self._system_prompt_template.format(schema=json.dumps(schema_payload))
+        langfuse_span = start_langfuse_generation(
+            self._langfuse_client,
+            generation_name="dor-validation",
+            model_name=self.model_name,
+            model_parameters={"max_tokens": _MAX_VALIDATION_OUTPUT_TOKENS},
+            input_messages=[
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": prompt_text},
+            ],
+        )
         request_body = json.dumps(
             {
                 # Enforced: exactly the operator-configured model, never a default substitute.
@@ -189,20 +234,29 @@ class OpenAIValidationLlmClient:
                 "Authorization": f"Bearer {self.api_key}",
             },
         )
-        with urllib.request.urlopen(
-            http_request, timeout=_VALIDATION_REQUEST_TIMEOUT_SECONDS
-        ) as response:
-            response_payload = json.loads(response.read().decode("utf-8"))
+        try:
+            with urllib.request.urlopen(
+                http_request, timeout=_VALIDATION_REQUEST_TIMEOUT_SECONDS
+            ) as response:
+                response_payload = json.loads(response.read().decode("utf-8"))
 
-        # Log the model the provider reports it used so cost/model selection is auditable.
-        model_actually_used = response_payload.get("model", "")
-        logger.info(
-            "DoR LLM validation call: configured_model=%s provider_reported_model=%s",
-            self.model_name,
-            model_actually_used,
-        )
-        answer_text = _extract_openai_text(response_payload)
-        return json.loads(_strip_json_code_fences(answer_text))
+            # Log the model the provider reports it used so cost/model selection is auditable.
+            model_actually_used = response_payload.get("model", "")
+            logger.info(
+                "DoR LLM validation call: configured_model=%s provider_reported_model=%s",
+                self.model_name,
+                model_actually_used,
+            )
+            answer_text = _extract_openai_text(response_payload)
+            usage = response_payload.get("usage") or {}
+            langfuse_span.end(
+                output=answer_text,
+                usage={"input": usage.get("prompt_tokens", 0), "output": usage.get("completion_tokens", 0)},
+            )
+            return json.loads(_strip_json_code_fences(answer_text))
+        except Exception as call_error:
+            langfuse_span.end(level="ERROR", status_message=str(call_error))
+            raise
 
 
 class GeminiValidationLlmClient:
@@ -212,16 +266,30 @@ class GeminiValidationLlmClient:
     request URL, so the model actually billed is always the one the operator selected.
     """
 
-    def __init__(self, model_name: str, api_key: str, system_prompt_template: Optional[str] = None):
+    def __init__(
+        self,
+        model_name: str,
+        api_key: str,
+        system_prompt_template: Optional[str] = None,
+        langfuse_client: Optional[Any] = None,
+    ):
         self.model_name = model_name
         self.api_key = api_key
         self._system_prompt_template = system_prompt_template or _SYSTEM_PROMPT_TEMPLATE
+        self._langfuse_client = langfuse_client
 
     def generate_validation(self, prompt_text: str, schema_payload: dict[str, Any]) -> dict[str, Any]:
         """Send the DoR prompt to the configured model and return the parsed JSON verdict."""
         # Gemini has no separate system role; prepend the JSON-only instruction to the user prompt.
         system_prompt = self._system_prompt_template.format(schema=json.dumps(schema_payload))
         combined_prompt = f"{system_prompt}\n\n{prompt_text}"
+        langfuse_span = start_langfuse_generation(
+            self._langfuse_client,
+            generation_name="dor-validation",
+            model_name=self.model_name,
+            model_parameters={"max_tokens": _MAX_VALIDATION_OUTPUT_TOKENS},
+            input_messages=[{"role": "user", "content": combined_prompt}],
+        )
         request_body = json.dumps(
             {
                 "contents": [{"role": "user", "parts": [{"text": combined_prompt}]}],
@@ -241,18 +309,27 @@ class GeminiValidationLlmClient:
                 "x-goog-api-key": self.api_key,
             },
         )
-        with urllib.request.urlopen(
-            http_request, timeout=_VALIDATION_REQUEST_TIMEOUT_SECONDS
-        ) as response:
-            response_payload = json.loads(response.read().decode("utf-8"))
+        try:
+            with urllib.request.urlopen(
+                http_request, timeout=_VALIDATION_REQUEST_TIMEOUT_SECONDS
+            ) as response:
+                response_payload = json.loads(response.read().decode("utf-8"))
 
-        # Gemini does not echo the model in the body, so log the configured model for auditability.
-        logger.info(
-            "DoR LLM validation call: configured_model=%s provider=gemini",
-            self.model_name,
-        )
-        answer_text = _extract_gemini_text(response_payload)
-        return json.loads(_strip_json_code_fences(answer_text))
+            # Gemini does not echo the model in the body, so log the configured model for auditability.
+            logger.info(
+                "DoR LLM validation call: configured_model=%s provider=gemini",
+                self.model_name,
+            )
+            answer_text = _extract_gemini_text(response_payload)
+            usage = response_payload.get("usageMetadata") or {}
+            langfuse_span.end(
+                output=answer_text,
+                usage={"input": usage.get("promptTokenCount", 0), "output": usage.get("candidatesTokenCount", 0)},
+            )
+            return json.loads(_strip_json_code_fences(answer_text))
+        except Exception as call_error:
+            langfuse_span.end(level="ERROR", status_message=str(call_error))
+            raise
 
 
 # Any provider client exposes the same generate_validation contract; the union documents the options.
@@ -261,6 +338,7 @@ ValidationLlmClient = Any
 
 def build_validation_llm_client_from_environment(
     system_prompt_template: Optional[str] = None,
+    langfuse_client: Optional[Any] = None,
 ) -> Optional[ValidationLlmClient]:
     """Build a DoR validation LLM client from runtime config, or None to use rules only.
 
@@ -269,6 +347,8 @@ def build_validation_llm_client_from_environment(
     is chosen by which key is present — Anthropic, then OpenAI, then Gemini. Returns None
     (so validation stays deterministic and free) when no model is configured or no provider
     key is present — it never guesses a model or provider.
+
+    Pass langfuse_client to emit generation spans to Langfuse for each validation call.
     """
     configured_model_name = (os.getenv(MODEL_NAME_ENV_VAR) or "").strip()
     if not configured_model_name:
@@ -286,7 +366,7 @@ def build_validation_llm_client_from_environment(
         )
         return AnthropicValidationLlmClient(
             model_name=configured_model_name, api_key=anthropic_api_key,
-            system_prompt_template=system_prompt_template,
+            system_prompt_template=system_prompt_template, langfuse_client=langfuse_client,
         )
 
     openai_api_key = (os.getenv(OPENAI_API_KEY_ENV_VAR) or "").strip()
@@ -297,7 +377,7 @@ def build_validation_llm_client_from_environment(
         )
         return OpenAIValidationLlmClient(
             model_name=configured_model_name, api_key=openai_api_key,
-            system_prompt_template=system_prompt_template,
+            system_prompt_template=system_prompt_template, langfuse_client=langfuse_client,
         )
 
     gemini_api_key = (os.getenv(GEMINI_API_KEY_ENV_VAR) or "").strip()
@@ -308,7 +388,7 @@ def build_validation_llm_client_from_environment(
         )
         return GeminiValidationLlmClient(
             model_name=configured_model_name, api_key=gemini_api_key,
-            system_prompt_template=system_prompt_template,
+            system_prompt_template=system_prompt_template, langfuse_client=langfuse_client,
         )
 
     # A model is configured but no provider key is present, so fall back to deterministic rules.

@@ -22,7 +22,7 @@ logger = logging.getLogger(__name__)
 from intake_logic import ServiceNowApiError
 from langgraph.graph import END, StateGraph
 from hitl_coordinator import HITLCoordinator
-from observability import WorkflowObservabilityTracer
+from observability import WorkflowObservabilityTracer, set_current_workflow_trace_id
 from admin_console_models import (
     LOG_EVENT_DOR_VALIDATION,
     LOG_EVENT_GAP_ANALYSIS,
@@ -240,6 +240,8 @@ class LangGraphWorkflowOrchestrator:
         intake_raw_ticket_payload: Optional[dict[str, Any]] = None,
     ) -> WorkflowExecutionResult:
         run_id = self._create_run_id()
+        # Publish run_id into the context so LLM generation spans are nested under this trace.
+        set_current_workflow_trace_id(run_id)
         ticket_state = self._create_initial_state(ticket_identifier=ticket_identifier)
         self._emit_trace_event(run_id, "WORKFLOW_STARTED", "ORCHESTRATION", {"ticket_id": ticket_identifier})
         self._record_log(ticket_identifier, LOG_LEVEL_INFO, LOG_EVENT_WORKFLOW_STARTED,
@@ -314,6 +316,8 @@ class LangGraphWorkflowOrchestrator:
         run_id: str,
         product_owner_response_text: str,
     ) -> WorkflowExecutionResult:
+        # Re-establish the trace ID context for the resumed run so LLM spans link to the same trace.
+        set_current_workflow_trace_id(run_id)
         persisted_state_payload = self.state_checkpointer.load_state(run_id)
         if persisted_state_payload is None:
             raise ValueError(f"No persisted workflow state found for run_id '{run_id}'.")

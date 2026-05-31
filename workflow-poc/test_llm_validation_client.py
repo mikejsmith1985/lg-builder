@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import json
 import os
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from llm_validation_client import (
     AnthropicValidationLlmClient,
@@ -36,7 +36,7 @@ class _FakeHTTPResponse:
         return False
 
 
-def _anthropic_text_response(json_answer: dict, model: str) -> str:
+def _anthropic_text_response(json_answer: dict, model: str, input_tokens: int = 100, output_tokens: int = 50) -> str:
     """Build an Anthropic Messages API response whose text block is the JSON verdict."""
     return json.dumps(
         {
@@ -45,11 +45,12 @@ def _anthropic_text_response(json_answer: dict, model: str) -> str:
             "role": "assistant",
             "model": model,
             "content": [{"type": "text", "text": json.dumps(json_answer)}],
+            "usage": {"input_tokens": input_tokens, "output_tokens": output_tokens},
         }
     )
 
 
-def _openai_text_response(json_answer: dict, model: str) -> str:
+def _openai_text_response(json_answer: dict, model: str, prompt_tokens: int = 80, completion_tokens: int = 40) -> str:
     """Build an OpenAI chat-completions response whose assistant message is the JSON verdict."""
     return json.dumps(
         {
@@ -63,11 +64,12 @@ def _openai_text_response(json_answer: dict, model: str) -> str:
                     "finish_reason": "stop",
                 }
             ],
+            "usage": {"prompt_tokens": prompt_tokens, "completion_tokens": completion_tokens, "total_tokens": prompt_tokens + completion_tokens},
         }
     )
 
 
-def _gemini_text_response(json_answer: dict) -> str:
+def _gemini_text_response(json_answer: dict, prompt_tokens: int = 60, candidates_tokens: int = 30) -> str:
     """Build a Gemini generateContent response whose first candidate text is the JSON verdict."""
     return json.dumps(
         {
@@ -78,7 +80,8 @@ def _gemini_text_response(json_answer: dict) -> str:
                         "parts": [{"text": json.dumps(json_answer)}],
                     }
                 }
-            ]
+            ],
+            "usageMetadata": {"promptTokenCount": prompt_tokens, "candidatesTokenCount": candidates_tokens},
         }
     )
 
@@ -237,3 +240,91 @@ def test_factory_returns_none_when_no_provider_key():
     with patch.dict(os.environ, {"MODEL_NAME": "claude-haiku-4-5-20251001"}, clear=True):
         client = build_validation_llm_client_from_environment()
     assert client is None
+
+
+# ── Langfuse generation span tests ───────────────────────────────────────────
+
+def test_anthropic_client_calls_langfuse_span_end_on_success():
+    """GIVEN a langfuse_client WHEN Anthropic validates successfully THEN span.end is called with output and usage."""
+    fake_span = MagicMock()
+    fake_langfuse = MagicMock()
+    fake_langfuse.generation.return_value = fake_span
+
+    verdict = {"is_ready": True, "missing_criteria": []}
+    response_body = _anthropic_text_response(verdict, "claude-haiku-4-5-20251001", input_tokens=120, output_tokens=60)
+    client = AnthropicValidationLlmClient(model_name="claude-haiku-4-5-20251001", api_key="k", langfuse_client=fake_langfuse)
+
+    with patch("urllib.request.urlopen", return_value=_FakeHTTPResponse(response_body)):
+        client.generate_validation("prompt", {"properties": {}})
+
+    fake_span.end.assert_called_once()
+    end_kwargs = fake_span.end.call_args.kwargs
+    assert end_kwargs["usage"]["input"] == 120
+    assert end_kwargs["usage"]["output"] == 60
+
+
+def test_openai_client_calls_langfuse_span_end_on_success():
+    """GIVEN a langfuse_client WHEN OpenAI validates successfully THEN span.end captures prompt/completion tokens."""
+    fake_span = MagicMock()
+    fake_langfuse = MagicMock()
+    fake_langfuse.generation.return_value = fake_span
+
+    verdict = {"is_ready": False, "missing_criteria": ["Business Value"]}
+    response_body = _openai_text_response(verdict, "gpt-4o-mini", prompt_tokens=90, completion_tokens=45)
+    client = OpenAIValidationLlmClient(model_name="gpt-4o-mini", api_key="k", langfuse_client=fake_langfuse)
+
+    with patch("urllib.request.urlopen", return_value=_FakeHTTPResponse(response_body)):
+        client.generate_validation("prompt", {"properties": {}})
+
+    fake_span.end.assert_called_once()
+    end_kwargs = fake_span.end.call_args.kwargs
+    assert end_kwargs["usage"]["input"] == 90
+    assert end_kwargs["usage"]["output"] == 45
+
+
+def test_gemini_client_calls_langfuse_span_end_on_success():
+    """GIVEN a langfuse_client WHEN Gemini validates successfully THEN span.end captures Gemini usage fields."""
+    fake_span = MagicMock()
+    fake_langfuse = MagicMock()
+    fake_langfuse.generation.return_value = fake_span
+
+    verdict = {"is_ready": True, "missing_criteria": []}
+    response_body = _gemini_text_response(verdict, prompt_tokens=70, candidates_tokens=35)
+    client = GeminiValidationLlmClient(model_name="gemini-2.0-flash", api_key="k", langfuse_client=fake_langfuse)
+
+    with patch("urllib.request.urlopen", return_value=_FakeHTTPResponse(response_body)):
+        client.generate_validation("prompt", {"properties": {}})
+
+    fake_span.end.assert_called_once()
+    end_kwargs = fake_span.end.call_args.kwargs
+    assert end_kwargs["usage"]["input"] == 70
+    assert end_kwargs["usage"]["output"] == 35
+
+
+def test_anthropic_client_calls_langfuse_span_end_with_error_on_failure():
+    """GIVEN a langfuse_client WHEN the HTTP call raises THEN span.end is called with level=ERROR."""
+    fake_span = MagicMock()
+    fake_langfuse = MagicMock()
+    fake_langfuse.generation.return_value = fake_span
+
+    client = AnthropicValidationLlmClient(model_name="claude-haiku-4-5-20251001", api_key="k", langfuse_client=fake_langfuse)
+    with patch("urllib.request.urlopen", side_effect=OSError("network error")):
+        try:
+            client.generate_validation("prompt", {"properties": {}})
+        except OSError:
+            pass
+
+    fake_span.end.assert_called_once()
+    assert fake_span.end.call_args.kwargs.get("level") == "ERROR"
+
+
+def test_validation_client_works_without_langfuse():
+    """GIVEN no langfuse_client WHEN validation runs THEN call succeeds with no telemetry side-effects."""
+    verdict = {"is_ready": True, "missing_criteria": []}
+    response_body = _anthropic_text_response(verdict, "claude-haiku-4-5-20251001")
+    client = AnthropicValidationLlmClient(model_name="claude-haiku-4-5-20251001", api_key="k")
+
+    with patch("urllib.request.urlopen", return_value=_FakeHTTPResponse(response_body)):
+        result = client.generate_validation("prompt", {"properties": {}})
+
+    assert result["is_ready"] is True

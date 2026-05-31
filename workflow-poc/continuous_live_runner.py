@@ -37,6 +37,7 @@ from discord_reply_bridge import build_discord_reply_bridge_from_environment, bu
 from hitl_coordinator import HITLCoordinator
 from integration_adapters import create_service_now_record_client
 from langgraph_orchestrator import LangGraphWorkflowOrchestrator, SQLiteStateCheckpointer, WorkflowExecutionResult
+from observability import WorkflowObservabilityTracer
 from runtime_env_bootstrap import ensure_live_integration_environment
 from schemas import TicketState
 from servicenow_integration import ServiceNowOutboundIntegration
@@ -496,6 +497,7 @@ def _create_live_service(
     service_name: str,
     dor_llm_prompt: str | None = None,
     gap_question_prompt: str | None = None,
+    langfuse_client=None,
 ):
     """Create a real integration service implementation for the selected agent type."""
     service_config = AgentServiceConfig(
@@ -507,9 +509,9 @@ def _create_live_service(
     if agent_type == AgentType.INTAKE:
         return IntakeAgentService(service_config)
     if agent_type == AgentType.VALIDATOR:
-        return ValidatorAgentService(service_config, dor_llm_prompt=dor_llm_prompt)
+        return ValidatorAgentService(service_config, dor_llm_prompt=dor_llm_prompt, langfuse_client=langfuse_client)
     if agent_type == AgentType.GAP:
-        return GapAgentService(service_config, gap_question_prompt=gap_question_prompt)
+        return GapAgentService(service_config, gap_question_prompt=gap_question_prompt, langfuse_client=langfuse_client)
     if agent_type == AgentType.JIRA:
         return JiraAgentService(service_config)
     raise ValueError(f"Unsupported agent type: {agent_type}")
@@ -518,6 +520,7 @@ def _create_live_service(
 def _refresh_validator_ai_configuration(
     workflow_orchestrator: LangGraphWorkflowOrchestrator,
     previous_ai_signature: str | None,
+    langfuse_client=None,
 ) -> str | None:
     """Re-read the admin-configured AI model/key from the shared store and rebuild the validator
     if it changed, so a key entered in the console takes effect without a restart.
@@ -544,7 +547,7 @@ def _refresh_validator_ai_configuration(
         validation_config = active_config.validation if active_config else None
         dor_prompt = validation_config.dor_llm_prompt if validation_config else None
         workflow_orchestrator.validator_service = _create_live_service(
-            AgentType.VALIDATOR, "Validator Agent", dor_llm_prompt=dor_prompt
+            AgentType.VALIDATOR, "Validator Agent", dor_llm_prompt=dor_prompt, langfuse_client=langfuse_client,
         )
         logger.info(
             "Applied runtime AI configuration to validator (model=%s).",
@@ -1114,11 +1117,17 @@ async def run_continuous_live_runner(
     processed_ticket_registry = SQLiteProcessedTicketRegistry(database_path=workflow_state_database_path)
     active_workflow_run_registry = SQLiteActiveWorkflowRunRegistry(database_path=workflow_state_database_path)
     execution_log_store = AdminConsoleStore()
+    # Build the observability tracer once so both the orchestrator and the LLM clients
+    # share a single Langfuse client instance — avoids duplicate connections.
+    shared_observability_tracer = WorkflowObservabilityTracer.from_environment()
+    shared_langfuse_client = shared_observability_tracer.get_langfuse_client()
+
     workflow_orchestrator = LangGraphWorkflowOrchestrator(
         intake_service=_create_live_service(AgentType.INTAKE, "Intake Agent"),
-        validator_service=_create_live_service(AgentType.VALIDATOR, "Validator Agent"),
-        gap_service=_create_live_service(AgentType.GAP, "Gap Agent"),
+        validator_service=_create_live_service(AgentType.VALIDATOR, "Validator Agent", langfuse_client=shared_langfuse_client),
+        gap_service=_create_live_service(AgentType.GAP, "Gap Agent", langfuse_client=shared_langfuse_client),
         jira_service=_create_live_service(AgentType.JIRA, "Jira Agent"),
+        observability_tracer=shared_observability_tracer,
         state_checkpointer=SQLiteStateCheckpointer(database_path=workflow_state_database_path),
         hitl_coordinator=HITLCoordinator(
             checkpoint_directory=resolved_checkpoint_directory,
@@ -1133,6 +1142,9 @@ async def run_continuous_live_runner(
         ),
         admin_console_store=execution_log_store,
     )
+    # Log Langfuse status here — logging handlers are now registered via agent service init.
+    if shared_langfuse_client is not None:
+        logger.info("Langfuse generation tracing active — LLM call spans will be linked to workflow traces.")
     service_now_api_client = create_service_now_record_client()
 
     print(
@@ -1182,7 +1194,7 @@ async def run_continuous_live_runner(
         while True:
             # Pick up an AI key/model the operator may have entered in the console this session.
             ai_configuration_signature = _refresh_validator_ai_configuration(
-                workflow_orchestrator, ai_configuration_signature
+                workflow_orchestrator, ai_configuration_signature, langfuse_client=shared_langfuse_client,
             )
             # Tier-1: escalate overdue checkpoints that haven't been notified yet.
             if sla_response_minutes > 0:

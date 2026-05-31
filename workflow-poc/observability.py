@@ -2,17 +2,71 @@
 Workflow observability helpers for tracing orchestration events.
 
 This module provides provider-aware trace sinks for logging events in shapes that
-align with LangSmith and Application Insights style telemetry.
+align with LangSmith and Application Insights style telemetry.  It also exposes
+helpers that LLM clients use to emit Langfuse generation spans without needing a
+direct reference to the Langfuse client at call time.
 """
 
 from __future__ import annotations
 
+import contextvars
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 import json
 import logging
 import os
 from typing import Any, Optional, Protocol
+
+
+# Holds the active workflow run ID across the call stack so LLM clients can link
+# their generation spans to the parent trace without requiring a method-signature change.
+_current_workflow_trace_id: contextvars.ContextVar[Optional[str]] = contextvars.ContextVar(
+    "current_workflow_trace_id", default=None
+)
+
+
+def set_current_workflow_trace_id(trace_id: str) -> None:
+    """Record the workflow run ID at the start of each run so generation spans can reference it."""
+    _current_workflow_trace_id.set(trace_id)
+
+
+def get_current_workflow_trace_id() -> Optional[str]:
+    """Return the run ID set for the current context, or None when called outside a workflow run."""
+    return _current_workflow_trace_id.get()
+
+
+class _NoOpGenerationSpan:
+    """Stand-in returned when Langfuse is not configured — .end() is always a safe no-op."""
+
+    def end(self, **kwargs: Any) -> None:
+        pass
+
+
+def start_langfuse_generation(
+    langfuse_client: Any,
+    generation_name: str,
+    model_name: str,
+    model_parameters: dict,
+    input_messages: list,
+) -> Any:
+    """Open a Langfuse generation span linked to the current workflow trace.
+
+    Returns a no-op span when Langfuse is not configured or when span creation fails,
+    so callers never need to guard against None and telemetry never breaks real calls.
+    The caller must call .end(output=..., usage=...) after the LLM responds.
+    """
+    if langfuse_client is None:
+        return _NoOpGenerationSpan()
+    try:
+        return langfuse_client.generation(
+            trace_id=get_current_workflow_trace_id(),
+            name=generation_name,
+            model=model_name,
+            model_parameters=model_parameters,
+            input=input_messages,
+        )
+    except Exception:
+        return _NoOpGenerationSpan()
 
 
 OBSERVABILITY_PROVIDER_ENV_NAME = "WORKFLOW_OBSERVABILITY_PROVIDER"
@@ -202,6 +256,13 @@ class WorkflowObservabilityTracer:
         if configured_provider == OBSERVABILITY_PROVIDER_BOTH:
             return cls(trace_sinks=[LangSmithTraceSink(), ApplicationInsightsTraceSink()])
         return cls(trace_sinks=[LoggingTraceSink()])
+
+    def get_langfuse_client(self) -> Optional[Any]:
+        """Return the underlying Langfuse SDK client if a Langfuse sink is active, else None."""
+        for trace_sink in self.trace_sinks:
+            if isinstance(trace_sink, LangfuseTraceSink) and trace_sink._client is not None:
+                return trace_sink._client
+        return None
 
     def emit_event(
         self,

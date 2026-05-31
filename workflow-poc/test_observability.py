@@ -5,13 +5,19 @@ Tests for workflow observability tracer and provider-specific sink configuration
 from __future__ import annotations
 
 import logging
+from unittest.mock import MagicMock
 
 from observability import (
     OBSERVABILITY_PROVIDER_ENV_NAME,
     ApplicationInsightsTraceSink,
     LangSmithTraceSink,
+    LangfuseTraceSink,
     LoggingTraceSink,
     WorkflowObservabilityTracer,
+    _NoOpGenerationSpan,
+    get_current_workflow_trace_id,
+    set_current_workflow_trace_id,
+    start_langfuse_generation,
 )
 
 
@@ -50,3 +56,58 @@ def test_tracer_emits_structured_events_to_caplog(caplog):
 
     assert "LangSmith trace envelope prepared." in caplog.text
     assert "Application Insights trace envelope prepared." in caplog.text
+
+
+def test_tracer_get_langfuse_client_returns_none_when_no_langfuse_sink():
+    """GIVEN a tracer with only a logging sink WHEN get_langfuse_client called THEN None is returned."""
+    tracer = WorkflowObservabilityTracer(trace_sinks=[LoggingTraceSink()])
+    assert tracer.get_langfuse_client() is None
+
+
+def test_tracer_get_langfuse_client_returns_client_when_langfuse_sink_active():
+    """GIVEN a LangfuseTraceSink with a mock client WHEN get_langfuse_client called THEN client is returned."""
+    fake_sdk_client = MagicMock()
+    sink = LangfuseTraceSink.__new__(LangfuseTraceSink)
+    sink._client = fake_sdk_client
+    sink.fallback_trace_sink = LoggingTraceSink()
+    tracer = WorkflowObservabilityTracer(trace_sinks=[sink])
+    assert tracer.get_langfuse_client() is fake_sdk_client
+
+
+def test_set_and_get_current_workflow_trace_id():
+    """GIVEN a trace ID set via set_current_workflow_trace_id WHEN get called THEN same ID is returned."""
+    set_current_workflow_trace_id("run-abc-123")
+    assert get_current_workflow_trace_id() == "run-abc-123"
+
+
+def test_start_langfuse_generation_returns_noop_when_client_is_none():
+    """GIVEN langfuse_client=None WHEN start_langfuse_generation called THEN a no-op span is returned."""
+    span = start_langfuse_generation(None, "test", "model-x", {}, [])
+    assert isinstance(span, _NoOpGenerationSpan)
+    span.end(output="done", usage={"input": 10, "output": 5})  # must not raise
+
+
+def test_start_langfuse_generation_calls_client_generation():
+    """GIVEN a mock Langfuse client WHEN start_langfuse_generation called THEN client.generation is invoked."""
+    fake_client = MagicMock()
+    set_current_workflow_trace_id("run-xyz-456")
+    start_langfuse_generation(
+        fake_client,
+        generation_name="dor-validation",
+        model_name="claude-haiku",
+        model_parameters={"max_tokens": 1024},
+        input_messages=[{"role": "user", "content": "hello"}],
+    )
+    fake_client.generation.assert_called_once()
+    call_kwargs = fake_client.generation.call_args.kwargs
+    assert call_kwargs["trace_id"] == "run-xyz-456"
+    assert call_kwargs["name"] == "dor-validation"
+    assert call_kwargs["model"] == "claude-haiku"
+
+
+def test_start_langfuse_generation_returns_noop_when_client_raises():
+    """GIVEN a Langfuse client that throws WHEN start_langfuse_generation called THEN no-op span is returned."""
+    broken_client = MagicMock()
+    broken_client.generation.side_effect = RuntimeError("connection refused")
+    span = start_langfuse_generation(broken_client, "test", "model-x", {}, [])
+    assert isinstance(span, _NoOpGenerationSpan)
