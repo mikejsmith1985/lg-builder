@@ -399,6 +399,13 @@ class ConversationPolicyRequest(BaseModel):
             "SimHITL Bot posts a notification here for every checkpoint it auto-approves."
         ),
     )
+    escalation_channel_webhook_url: str = Field(
+        "https://discord.com/api/webhooks/1510780635143213097/_Z3G4cY_PDHiFDdUy2O6cY1RZlfWxojgOxfmoOE-nQxxo1lJVz8x9gXJFgZPOT0V1Db3",
+        description=(
+            "Discord incoming webhook URL for poc-escalation-chat. "
+            "Used by HITLCoordinator to post escalation alerts when response SLA is breached."
+        ),
+    )
 
 
 class ConversationPolicyResponse(BaseModel):
@@ -413,6 +420,7 @@ class ConversationPolicyResponse(BaseModel):
     plain_language_guidance: str
     sim_hitl_enabled: bool
     sim_hitl_webhook_url: str
+    escalation_channel_webhook_url: str
 
 
 class AIRuntimeRequest(BaseModel):

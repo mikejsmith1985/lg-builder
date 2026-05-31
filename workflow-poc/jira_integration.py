@@ -119,7 +119,14 @@ class JiraApiClient:
             with request.urlopen(http_request, timeout=20) as response:
                 response_payload = response.read().decode("utf-8")
         except error.HTTPError as http_error:
-            raise JiraApiError(f"Jira API request failed with status {http_error.code}.") from http_error
+            body = ""
+            try:
+                body = http_error.read().decode("utf-8", errors="replace")
+            except Exception:
+                pass
+            raise JiraApiError(
+                f"Jira API request failed with status {http_error.code}. Body: {body[:500]}"
+            ) from http_error
         except error.URLError as url_error:
             raise JiraApiError(f"Jira API connection failed: {url_error.reason}") from url_error
 

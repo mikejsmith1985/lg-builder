@@ -58,7 +58,7 @@ def _pending_since(checkpoint_path: str, checkpoint_payload: dict[str, Any]) -> 
 
 def _parse_pending_since(payload: dict[str, Any]) -> Optional[datetime]:
     """When this checkpoint began waiting — prefer an explicit timestamp field."""
-    for timestamp_field in ("paused_at", "created_at", "checkpoint_created_at"):
+    for timestamp_field in ("paused_at", "created_at", "checkpoint_created_at", "timestamp"):
         parsed = _parse_iso_timestamp(payload.get(timestamp_field))
         if parsed is not None:
             return parsed
