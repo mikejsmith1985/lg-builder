@@ -235,6 +235,29 @@ class AdminConsoleStore:
                 database_connection.execute("ALTER TABLE full_config ADD COLUMN workflow_blueprint_json TEXT")
             if "field_mappings_json" not in configured_columns:
                 database_connection.execute("ALTER TABLE full_config ADD COLUMN field_mappings_json TEXT")
+            # Migrate build/production run tables to add resume_pending columns (Phase 5).
+            # Uses PRAGMA rather than try/except so the migration is idempotent on all SQLite versions.
+            for migration_column in ("resume_pending_context", "resume_pending_response"):
+                build_run_columns = {
+                    selected_row[1]
+                    for selected_row in database_connection.execute(
+                        "PRAGMA table_info(build_workflow_runs)"
+                    ).fetchall()
+                }
+                if migration_column not in build_run_columns:
+                    database_connection.execute(
+                        f"ALTER TABLE build_workflow_runs ADD COLUMN {migration_column} TEXT"
+                    )
+                production_run_columns = {
+                    selected_row[1]
+                    for selected_row in database_connection.execute(
+                        "PRAGMA table_info(production_workflow_runs)"
+                    ).fetchall()
+                }
+                if migration_column not in production_run_columns:
+                    database_connection.execute(
+                        f"ALTER TABLE production_workflow_runs ADD COLUMN {migration_column} TEXT"
+                    )
             database_connection.commit()
 
     def seed_default_configuration(self) -> WorkflowDefinition:
@@ -1014,6 +1037,70 @@ class AdminConsoleStore:
                     "SELECT state_json FROM production_workflow_runs ORDER BY created_at DESC"
                 ).fetchall()
         return [ProductionState.model_validate_json(row[0]) for row in rows]
+
+    # ── Resume-pending CRUD (Phase 5) ─────────────────────────────────────────
+
+    def set_build_resume_pending(
+        self, build_run_id: str, resume_context: str, resume_response: str
+    ) -> None:
+        """Mark a build run as having a pending HITL resume so the runner can pick it up."""
+        with closing(sqlite3.connect(self.database_path)) as database_connection:
+            database_connection.execute(
+                "UPDATE build_workflow_runs SET resume_pending_context = ?, resume_pending_response = ? WHERE build_run_id = ?",
+                (resume_context, resume_response, build_run_id),
+            )
+            database_connection.commit()
+
+    def clear_build_resume_pending(self, build_run_id: str) -> None:
+        """Clear the pending resume flag after the runner processes it."""
+        with closing(sqlite3.connect(self.database_path)) as database_connection:
+            database_connection.execute(
+                "UPDATE build_workflow_runs SET resume_pending_context = NULL, resume_pending_response = NULL WHERE build_run_id = ?",
+                (build_run_id,),
+            )
+            database_connection.commit()
+
+    def get_build_resume_pending(self, build_run_id: str) -> tuple[str, str] | None:
+        """Return (resume_context, resume_response) if a resume is pending for this run, else None."""
+        with closing(sqlite3.connect(self.database_path)) as database_connection:
+            row = database_connection.execute(
+                "SELECT resume_pending_context, resume_pending_response FROM build_workflow_runs WHERE build_run_id = ?",
+                (build_run_id,),
+            ).fetchone()
+        if row is None or row[0] is None:
+            return None
+        return (row[0], row[1] or "")
+
+    def set_production_resume_pending(
+        self, production_run_id: str, resume_context: str, resume_response: str
+    ) -> None:
+        """Mark a production run as having a pending HITL resume so the runner can pick it up."""
+        with closing(sqlite3.connect(self.database_path)) as database_connection:
+            database_connection.execute(
+                "UPDATE production_workflow_runs SET resume_pending_context = ?, resume_pending_response = ? WHERE production_run_id = ?",
+                (resume_context, resume_response, production_run_id),
+            )
+            database_connection.commit()
+
+    def clear_production_resume_pending(self, production_run_id: str) -> None:
+        """Clear the pending resume flag after the runner processes it."""
+        with closing(sqlite3.connect(self.database_path)) as database_connection:
+            database_connection.execute(
+                "UPDATE production_workflow_runs SET resume_pending_context = NULL, resume_pending_response = NULL WHERE production_run_id = ?",
+                (production_run_id,),
+            )
+            database_connection.commit()
+
+    def get_production_resume_pending(self, production_run_id: str) -> tuple[str, str] | None:
+        """Return (resume_context, resume_response) if a resume is pending for this run, else None."""
+        with closing(sqlite3.connect(self.database_path)) as database_connection:
+            row = database_connection.execute(
+                "SELECT resume_pending_context, resume_pending_response FROM production_workflow_runs WHERE production_run_id = ?",
+                (production_run_id,),
+            ).fetchone()
+        if row is None or row[0] is None:
+            return None
+        return (row[0], row[1] or "")
 
     # ── Build workflow config CRUD ────────────────────────────────────────────
 

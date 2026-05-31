@@ -796,3 +796,244 @@ class FieldMappingConfigResponse(BaseModel):
     jira_fields: list[JiraFieldMappingEntryModel]
     snow_read_fields: list[SnowReadFieldEntryModel]
     snow_write_fields: list[SnowWriteBackFieldEntryModel]
+
+
+# ── Build workflow request / response models ───────────────────────────────────
+
+
+class StartBuildRunRequest(BaseModel):
+    """Inbound payload for registering a new build workflow run.
+
+    The runner picks up newly created runs (workflow_status=ASSIGNED, no assigned_developer)
+    and calls the BuildWorkflowOrchestrator to drive them to the first HITL pause.
+    """
+
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    intake_ticket_id: str = Field(
+        ..., min_length=1, description="The originating ServiceNow ticket ID."
+    )
+    jira_issue_id: str = Field(
+        ..., min_length=1, description="Jira issue key, e.g. PROJ-1."
+    )
+    jira_issue_url: str | None = Field(
+        None, description="Full URL to the Jira issue."
+    )
+
+
+class ResumeBuildRunRequest(BaseModel):
+    """Inbound payload for submitting a HITL response to a paused build workflow run.
+
+    The API writes a resume_pending flag to the store; the runner detects it and
+    calls BuildWorkflowOrchestrator.resume_workflow() on the next poll cycle.
+    """
+
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    responder_input: str = Field(
+        ...,
+        min_length=1,
+        description=(
+            "The human decision or artifact — a PR URL for dev_submitted_pr, "
+            "or 'approve'/'reject_code'/'reject_requirements' for pr_review_decision."
+        ),
+    )
+    resume_context: str = Field(
+        ...,
+        min_length=1,
+        description="Semantic tag for the response type: 'dev_submitted_pr' or 'pr_review_decision'.",
+    )
+
+
+class BuildRunResponse(BaseModel):
+    """Outbound representation of a build workflow run state snapshot."""
+
+    build_run_id: str
+    intake_ticket_id: str
+    jira_issue_id: str
+    jira_issue_url: str | None
+    workflow_status: str
+    assigned_developer: str | None
+    pr_url: str | None
+    pr_review_decision: str | None
+    merge_timestamp: str | None
+    error_message: str | None
+    error_phase: str | None
+    created_timestamp: str
+    updated_timestamp: str
+    # Set when a HITL resume has been submitted via the API and is awaiting runner pickup.
+    resume_pending_context: str | None = None
+
+
+class BuildWorkflowConfigRequest(BaseModel):
+    """Inbound payload for saving the build workflow operational configuration."""
+
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    assignment_mode: str = Field(
+        "round_robin",
+        description="Developer assignment strategy: 'round_robin', 'fixed', or 'manual'.",
+    )
+    default_developer: str = Field(
+        "", description="Developer used when assignment_mode is 'fixed'."
+    )
+    developer_roster: list[str] = Field(
+        default_factory=list,
+        description="Ordered developer list used when assignment_mode is 'round_robin'.",
+    )
+    github_repo_url: str = Field(
+        "", description="Repository URL shown to developers when they raise a PR."
+    )
+    ai_planning_enabled: bool = Field(
+        True, description="Whether the AI planning agent generates an implementation brief."
+    )
+    ai_planning_model_override: str = Field(
+        "", description="Optional model override for the planning agent (leave blank for default)."
+    )
+    plan_notification_channel: str = Field(
+        "", description="Notification channel name to alert when a plan is generated."
+    )
+    pr_review_notification_channel: str = Field(
+        "", description="Notification channel name to alert when a PR is ready for review."
+    )
+
+
+class BuildWorkflowConfigResponse(BaseModel):
+    """Build workflow operational configuration returned by the API."""
+
+    assignment_mode: str
+    default_developer: str
+    developer_roster: list[str]
+    github_repo_url: str
+    ai_planning_enabled: bool
+    ai_planning_model_override: str
+    plan_notification_channel: str
+    pr_review_notification_channel: str
+
+
+# ── Production workflow request / response models ──────────────────────────────
+
+
+class StartProductionRunRequest(BaseModel):
+    """Inbound payload for registering a new production verification workflow run.
+
+    Typically triggered when a build run reaches DEPLOYING status.  The runner
+    picks it up and drives it through ProductionWorkflowOrchestrator.
+    """
+
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    build_run_id: str = Field(
+        ..., min_length=1, description="The originating build workflow run ID."
+    )
+    jira_issue_id: str = Field(
+        ..., min_length=1, description="Jira issue key linked to the deployment."
+    )
+    jira_issue_url: str | None = Field(
+        None, description="Full URL to the Jira issue."
+    )
+    deployed_version: str | None = Field(
+        None, description="Deployed artefact version string for the audit log."
+    )
+    deployed_environment: str = Field(
+        "production", min_length=1, description="Target deployment environment label."
+    )
+
+
+class ResumeProductionRunRequest(BaseModel):
+    """Inbound payload for submitting a HITL response to a paused production workflow run.
+
+    The API writes a resume_pending flag to the store; the runner detects it and
+    calls ProductionWorkflowOrchestrator.resume_workflow() on the next poll cycle.
+    """
+
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    responder_input: str = Field(
+        ...,
+        min_length=1,
+        description="The human decision: 'verified' or 'issue_found'.",
+    )
+    resume_context: str = Field(
+        ...,
+        min_length=1,
+        description="Semantic tag for the response type: 'production_verified'.",
+    )
+
+
+class ProductionRunResponse(BaseModel):
+    """Outbound representation of a production workflow run state snapshot."""
+
+    production_run_id: str
+    build_run_id: str
+    jira_issue_id: str
+    jira_issue_url: str | None
+    deployed_version: str | None
+    deployed_environment: str
+    workflow_status: str
+    verification_decision: str | None
+    verification_timestamp: str | None
+    defects_detected: list[Any]
+    enhancement_signals: list[Any]
+    spawned_intake_run_ids: list[str]
+    error_message: str | None
+    error_phase: str | None
+    created_timestamp: str
+    updated_timestamp: str
+    # Set when a HITL resume has been submitted via the API and is awaiting runner pickup.
+    resume_pending_context: str | None = None
+
+
+class ProductionWorkflowConfigRequest(BaseModel):
+    """Inbound payload for saving the production workflow operational configuration."""
+
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    default_verifier: str = Field(
+        "", description="Default verifier name or email shown at the verification HITL checkpoint."
+    )
+    verify_notification_channel: str = Field(
+        "", description="Notification channel name to alert when production verification is needed."
+    )
+    monitoring_enabled: bool = Field(
+        True, description="Whether the automated monitoring scan runs after verification."
+    )
+    monitoring_poll_interval_seconds: float = Field(
+        60.0,
+        ge=10.0,
+        description="How often the runner scans for monitoring signals in seconds.",
+    )
+    analytics_enabled: bool = Field(
+        True, description="Whether enhancement signals are derived from monitoring defects."
+    )
+    defect_intake_auto_spawn: bool = Field(
+        True,
+        description="Whether defects automatically spawn new intake runs for remediation.",
+    )
+    monitoring_provider_type: str = Field(
+        "simulated",
+        description="Monitoring backend: 'simulated' for dev/CI or 'azure_app_insights' for production.",
+    )
+    azure_app_insights_app_id: str = Field(
+        "", description="Azure App Insights application ID (non-secret; stored in DB, not Forge Vault)."
+    )
+    azure_app_insights_query_window_minutes: int = Field(
+        30,
+        ge=1,
+        le=1440,
+        description="Look-back window in minutes for App Insights KQL queries.",
+    )
+
+
+class ProductionWorkflowConfigResponse(BaseModel):
+    """Production workflow operational configuration returned by the API."""
+
+    default_verifier: str
+    verify_notification_channel: str
+    monitoring_enabled: bool
+    monitoring_poll_interval_seconds: float
+    analytics_enabled: bool
+    defect_intake_auto_spawn: bool
+    monitoring_provider_type: str
+    azure_app_insights_app_id: str
+    azure_app_insights_query_window_minutes: int
