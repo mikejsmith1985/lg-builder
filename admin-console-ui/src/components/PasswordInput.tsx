@@ -52,14 +52,18 @@ export default function PasswordInput({
         placeholder={placeholder}
         required={isRequired}
         disabled={isDisabled}
-        className="w-full px-3 py-2 pr-10 border border-gray-300 rounded-md text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 disabled:bg-gray-50 disabled:text-gray-500"
+        className="w-full px-3 py-2 pr-10 rounded-lg text-sm
+          bg-white border border-gray-300 text-gray-900 placeholder-gray-400
+          dark:bg-gray-800 dark:border-gray-700 dark:text-gray-100 dark:placeholder-gray-500
+          focus:outline-none focus:ring-2 focus:ring-cyan-500 focus:border-cyan-500
+          disabled:opacity-50 disabled:cursor-not-allowed"
       />
       <button
         type="button"
         onClick={handleToggleReveal}
         disabled={isDisabled}
         aria-label={toggleLabel}
-        className="absolute right-2.5 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600 disabled:opacity-50"
+        className="absolute right-2.5 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 disabled:opacity-50"
       >
         {isRevealed ? (
           // Eye-slash icon (hide)

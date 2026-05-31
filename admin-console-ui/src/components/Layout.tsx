@@ -2,6 +2,7 @@
 // used by every page in the admin console.
 import React, { useState } from 'react';
 import { NavLink, useLocation } from 'react-router-dom';
+import { useTheme } from '../contexts/ThemeContext';
 
 // ── Constants ──────────────────────────────────────────────────────────────
 
@@ -53,6 +54,7 @@ interface LayoutProps {
 /** Root layout wrapping every page — renders sidebar nav and top header */
 export default function Layout({ children }: LayoutProps) {
   const [isMobileSidebarOpen, setIsMobileSidebarOpen] = useState(false);
+  const { theme, toggleTheme } = useTheme();
 
   function handleCloseSidebar() {
     setIsMobileSidebarOpen(false);
@@ -133,9 +135,33 @@ export default function Layout({ children }: LayoutProps) {
           {/* Spacer pushes status indicator to the right */}
           <div className="flex-1" />
 
-          <div className="flex items-center gap-2 hidden sm:flex">
-            <span className="w-1.5 h-1.5 bg-emerald-400 rounded-full animate-pulse" />
-            <span className="text-xs text-gray-500">localhost:8000</span>
+          <div className="flex items-center gap-3">
+            {/* Dark / light mode toggle */}
+            <button
+              onClick={toggleTheme}
+              title={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
+              className="p-2 rounded-lg text-gray-400 hover:text-gray-100 hover:bg-gray-800 dark:hover:bg-gray-700 transition-colors"
+              aria-label="Toggle dark / light mode"
+            >
+              {theme === 'dark' ? (
+                // Sun — switch to light
+                <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2}
+                    d="M12 3v1m0 16v1m9-9h-1M4 12H3m15.364-6.364l-.707.707M6.343 17.657l-.707.707M17.657 17.657l-.707-.707M6.343 6.343l-.707-.707M12 8a4 4 0 100 8 4 4 0 000-8z" />
+                </svg>
+              ) : (
+                // Moon — switch to dark
+                <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2}
+                    d="M20.354 15.354A9 9 0 018.646 3.646 9.003 9.003 0 0012 21a9.003 9.003 0 008.354-5.646z" />
+                </svg>
+              )}
+            </button>
+
+            <div className="hidden sm:flex items-center gap-2">
+              <span className="w-1.5 h-1.5 bg-emerald-400 rounded-full animate-pulse" />
+              <span className="text-xs text-gray-500">localhost:8000</span>
+            </div>
           </div>
         </header>
 

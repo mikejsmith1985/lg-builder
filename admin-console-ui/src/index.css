@@ -10,26 +10,39 @@
   }
 
   body {
-    @apply bg-gray-950 text-gray-100 font-sans antialiased;
+    @apply bg-gray-50 text-gray-900 font-sans antialiased;
     font-family: 'Inter', sans-serif;
   }
 
-  /* Dark, slim scrollbar with cyan thumb */
+  .dark body {
+    @apply bg-gray-950 text-gray-100;
+  }
+
+  /* Slim scrollbar — adapts to theme */
   ::-webkit-scrollbar {
     width: 6px;
     height: 6px;
   }
   ::-webkit-scrollbar-track {
+    @apply bg-gray-100;
+  }
+  .dark ::-webkit-scrollbar-track {
     @apply bg-gray-900;
   }
   ::-webkit-scrollbar-thumb {
+    @apply bg-gray-300 rounded-full;
+  }
+  .dark ::-webkit-scrollbar-thumb {
     @apply bg-gray-700 rounded-full;
   }
   ::-webkit-scrollbar-thumb:hover {
-    @apply bg-cyan-600;
+    @apply bg-cyan-500;
   }
   * {
     scrollbar-width: thin;
+    scrollbar-color: #d1d5db #f9fafb;
+  }
+  .dark * {
     scrollbar-color: #374151 #111827;
   }
 }
