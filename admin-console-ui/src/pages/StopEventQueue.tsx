@@ -265,7 +265,7 @@ function ReviewPanel({ event, onSubmit, onClose, isSubmitting }: ReviewPanelProp
                 id="responderEmail"
                 value={responderEmail}
                 onChange={(e) => setResponderEmail(e.target.value)}
-                className="w-full px-3 py-2 bg-gray-800 border border-gray-700 rounded-lg text-sm text-gray-100 placeholder-gray-500 focus:outline-none focus:ring-2 focus:ring-cyan-500 focus:border-cyan-500"
+                className="w-full px-3 py-2 rounded-lg text-sm bg-white border border-gray-300 text-gray-900 placeholder-gray-400 dark:bg-gray-800 dark:border-gray-700 dark:text-gray-100 dark:placeholder-gray-500 focus:outline-none focus:ring-2 focus:ring-cyan-500 focus:border-cyan-500"
                 placeholder="your.name@example.com"
                 required
                 disabled={isSubmitting}
@@ -282,7 +282,7 @@ function ReviewPanel({ event, onSubmit, onClose, isSubmitting }: ReviewPanelProp
                 value={comments}
                 onChange={(e) => setComments(e.target.value)}
                 rows={4}
-                className="w-full px-3 py-2 bg-gray-800 border border-gray-700 rounded-lg text-sm text-gray-100 placeholder-gray-500 focus:outline-none focus:ring-2 focus:ring-cyan-500 focus:border-cyan-500"
+                className="w-full px-3 py-2 rounded-lg text-sm bg-white border border-gray-300 text-gray-900 placeholder-gray-400 dark:bg-gray-800 dark:border-gray-700 dark:text-gray-100 dark:placeholder-gray-500 focus:outline-none focus:ring-2 focus:ring-cyan-500 focus:border-cyan-500"
                 placeholder="Enter your review comments..."
                 required
                 disabled={isSubmitting}

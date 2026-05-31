@@ -65,7 +65,9 @@ export default function TagListEditor({
           {tags.map((tag, tagIndex) => (
             <span
               key={`${tag}-${tagIndex}`}
-              className="inline-flex items-center gap-1 px-2.5 py-1 bg-blue-100 text-blue-800 text-sm rounded-full"
+              className="inline-flex items-center gap-1 px-2.5 py-1 text-sm rounded-full border
+              bg-blue-50 text-blue-700 border-blue-200
+              dark:bg-cyan-500/10 dark:text-cyan-300 dark:border-cyan-500/20"
             >
               {tag}
               {!isDisabled && (
@@ -73,7 +75,7 @@ export default function TagListEditor({
                   type="button"
                   onClick={() => handleRemoveTag(tagIndex)}
                   aria-label={`Remove ${tag}`}
-                  className="ml-0.5 text-blue-600 hover:text-blue-900 font-bold leading-none"
+                  className="ml-0.5 font-bold leading-none text-blue-500 hover:text-blue-800 dark:text-cyan-400 dark:hover:text-cyan-200"
                 >
                   ×
                 </button>
@@ -93,13 +95,18 @@ export default function TagListEditor({
             onKeyDown={handleKeyDown}
             aria-label={inputLabel}
             placeholder={placeholder}
-            className="flex-1 px-3 py-1.5 text-sm border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500"
+            className="flex-1 px-3 py-1.5 text-sm rounded-md
+              bg-white border border-gray-300 text-gray-900 placeholder-gray-400
+              dark:bg-gray-800 dark:border-gray-700 dark:text-gray-100 dark:placeholder-gray-500
+              focus:outline-none focus:ring-2 focus:ring-cyan-500 focus:border-cyan-500"
           />
           <button
             type="button"
             onClick={handleAddTag}
             disabled={!newTagText.trim()}
-            className="px-3 py-1.5 text-sm font-medium bg-gray-100 text-gray-700 rounded-md hover:bg-gray-200 disabled:opacity-50"
+            className="px-3 py-1.5 text-sm font-medium rounded-md disabled:opacity-50
+              bg-gray-100 text-gray-700 hover:bg-gray-200
+              dark:bg-gray-700 dark:text-gray-200 dark:hover:bg-gray-600"
           >
             Add
           </button>
