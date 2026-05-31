@@ -13,6 +13,7 @@ import type { ValidationConfig, Workflow, WorkflowBlueprintConfig, WorkflowStepI
 import TabBar from '../components/TabBar';
 import TagListEditor from '../components/TagListEditor';
 import { InfoTip } from '../components/Tooltip';
+import WorkflowDiagramPreview from './WorkflowDiagramPreview';
 
 // ── Constants ───────────────────────────────────────────────────────────────
 
@@ -828,13 +829,16 @@ export default function WorkflowEditor() {
         isLoadingConfig ? (
           <div className="h-32 bg-white dark:bg-gray-200 dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded-xl animate-pulse" />
         ) : (
-          <WorkflowBuilderTab
-            initialConfig={workflowBlueprintConfig}
-            isSaving={isSavingWorkflowBlueprint}
-            onSave={handleSaveWorkflowBlueprint}
-            saveMessage={workflowBuilderSaveMessage}
-            saveErrorMessage={workflowBuilderErrorMessage}
-          />
+          <>
+            <WorkflowBuilderTab
+              initialConfig={workflowBlueprintConfig}
+              isSaving={isSavingWorkflowBlueprint}
+              onSave={handleSaveWorkflowBlueprint}
+              saveMessage={workflowBuilderSaveMessage}
+              saveErrorMessage={workflowBuilderErrorMessage}
+            />
+            <WorkflowDiagramPreview config={workflowBlueprintConfig} />
+          </>
         )
       )}
     </div>

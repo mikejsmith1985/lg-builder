@@ -1,6 +1,7 @@
 # API Framework for agent services
 fastapi>=0.104.0
 uvicorn>=0.24.0
+aiofiles>=23.0.0
 
 # LLM providers (choose one or both)
 anthropic>=0.18.0

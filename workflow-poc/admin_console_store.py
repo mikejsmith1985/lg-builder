@@ -17,10 +17,12 @@ from typing import Any
 
 from admin_console_models import (
     AdminConsoleConfig,
+    BuildWorkflowConfig,
     DEFAULT_STORAGE_FILE_NAME,
     FieldMappingConfig,
     JiraConnectionConfig,
     NotificationChannelConfig,
+    ProductionWorkflowConfig,
     RuntimeExperienceConfig,
     RunnerConfig,
     ServiceNowConnectionConfig,
@@ -35,6 +37,7 @@ from admin_console_models import (
     WorkflowStopResponse,
     WorkflowWatcherDefinition,
 )
+from schemas import BuildState, ProductionState
 
 
 DEFAULT_ADMIN_CONSOLE_STORAGE_DIRECTORY = ".workflow_admin"
@@ -165,6 +168,62 @@ class AdminConsoleStore:
             )
             database_connection.execute(
                 "CREATE INDEX IF NOT EXISTS idx_exec_log_created ON workflow_execution_log(created_at)"
+            )
+            database_connection.execute(
+                """
+                CREATE TABLE IF NOT EXISTS build_workflow_runs (
+                    build_run_id TEXT PRIMARY KEY,
+                    intake_ticket_id TEXT NOT NULL,
+                    jira_issue_id TEXT NOT NULL,
+                    workflow_status TEXT NOT NULL,
+                    state_json TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                )
+                """
+            )
+            database_connection.execute(
+                "CREATE INDEX IF NOT EXISTS idx_build_runs_jira ON build_workflow_runs(jira_issue_id)"
+            )
+            database_connection.execute(
+                "CREATE INDEX IF NOT EXISTS idx_build_runs_status ON build_workflow_runs(workflow_status)"
+            )
+            database_connection.execute(
+                """
+                CREATE TABLE IF NOT EXISTS production_workflow_runs (
+                    production_run_id TEXT PRIMARY KEY,
+                    build_run_id TEXT NOT NULL,
+                    jira_issue_id TEXT NOT NULL,
+                    workflow_status TEXT NOT NULL,
+                    state_json TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                )
+                """
+            )
+            database_connection.execute(
+                "CREATE INDEX IF NOT EXISTS idx_prod_runs_build ON production_workflow_runs(build_run_id)"
+            )
+            database_connection.execute(
+                "CREATE INDEX IF NOT EXISTS idx_prod_runs_status ON production_workflow_runs(workflow_status)"
+            )
+            database_connection.execute(
+                """
+                CREATE TABLE IF NOT EXISTS build_workflow_config (
+                    config_id TEXT PRIMARY KEY,
+                    config_json TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                )
+                """
+            )
+            database_connection.execute(
+                """
+                CREATE TABLE IF NOT EXISTS production_workflow_config (
+                    config_id TEXT PRIMARY KEY,
+                    config_json TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                )
+                """
             )
             configured_columns = {
                 selected_row[1]
@@ -841,5 +900,175 @@ class AdminConsoleStore:
                 WHERE is_active = 1
                 """,
                 (field_mappings_json, now_iso),
+            )
+            database_connection.commit()
+
+    # ── Build workflow run CRUD ───────────────────────────────────────────────
+
+    def upsert_build_run(self, state: BuildState) -> None:
+        """Store or update a build workflow run, replacing the full state JSON blob."""
+        now_iso = datetime.now(timezone.utc).isoformat()
+        state_json = state.model_dump_json()
+        with closing(sqlite3.connect(self.database_path)) as database_connection:
+            database_connection.execute(
+                """
+                INSERT INTO build_workflow_runs
+                    (build_run_id, intake_ticket_id, jira_issue_id, workflow_status,
+                     state_json, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(build_run_id) DO UPDATE SET
+                    jira_issue_id = excluded.jira_issue_id,
+                    workflow_status = excluded.workflow_status,
+                    state_json = excluded.state_json,
+                    updated_at = excluded.updated_at
+                """,
+                (
+                    state.build_run_id,
+                    state.intake_ticket_id,
+                    state.jira_issue_id,
+                    str(state.workflow_status),
+                    state_json,
+                    state.created_timestamp,
+                    now_iso,
+                ),
+            )
+            database_connection.commit()
+
+    def get_build_run(self, build_run_id: str) -> BuildState | None:
+        """Load one build workflow run by ID. Returns None if not found."""
+        with closing(sqlite3.connect(self.database_path)) as database_connection:
+            row = database_connection.execute(
+                "SELECT state_json FROM build_workflow_runs WHERE build_run_id = ?",
+                (build_run_id,),
+            ).fetchone()
+        if row is None:
+            return None
+        return BuildState.model_validate_json(row[0])
+
+    def list_build_runs(self, status_filter: str | None = None) -> list[BuildState]:
+        """Return build workflow runs, optionally filtered by workflow_status."""
+        with closing(sqlite3.connect(self.database_path)) as database_connection:
+            if status_filter is not None:
+                rows = database_connection.execute(
+                    "SELECT state_json FROM build_workflow_runs WHERE workflow_status = ? ORDER BY created_at DESC",
+                    (status_filter,),
+                ).fetchall()
+            else:
+                rows = database_connection.execute(
+                    "SELECT state_json FROM build_workflow_runs ORDER BY created_at DESC"
+                ).fetchall()
+        return [BuildState.model_validate_json(row[0]) for row in rows]
+
+    # ── Production workflow run CRUD ──────────────────────────────────────────
+
+    def upsert_production_run(self, state: ProductionState) -> None:
+        """Store or update a production workflow run, replacing the full state JSON blob."""
+        now_iso = datetime.now(timezone.utc).isoformat()
+        state_json = state.model_dump_json()
+        with closing(sqlite3.connect(self.database_path)) as database_connection:
+            database_connection.execute(
+                """
+                INSERT INTO production_workflow_runs
+                    (production_run_id, build_run_id, jira_issue_id, workflow_status,
+                     state_json, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(production_run_id) DO UPDATE SET
+                    jira_issue_id = excluded.jira_issue_id,
+                    workflow_status = excluded.workflow_status,
+                    state_json = excluded.state_json,
+                    updated_at = excluded.updated_at
+                """,
+                (
+                    state.production_run_id,
+                    state.build_run_id,
+                    state.jira_issue_id,
+                    str(state.workflow_status),
+                    state_json,
+                    state.created_timestamp,
+                    now_iso,
+                ),
+            )
+            database_connection.commit()
+
+    def get_production_run(self, production_run_id: str) -> ProductionState | None:
+        """Load one production workflow run by ID. Returns None if not found."""
+        with closing(sqlite3.connect(self.database_path)) as database_connection:
+            row = database_connection.execute(
+                "SELECT state_json FROM production_workflow_runs WHERE production_run_id = ?",
+                (production_run_id,),
+            ).fetchone()
+        if row is None:
+            return None
+        return ProductionState.model_validate_json(row[0])
+
+    def list_production_runs(self, status_filter: str | None = None) -> list[ProductionState]:
+        """Return production workflow runs, optionally filtered by workflow_status."""
+        with closing(sqlite3.connect(self.database_path)) as database_connection:
+            if status_filter is not None:
+                rows = database_connection.execute(
+                    "SELECT state_json FROM production_workflow_runs WHERE workflow_status = ? ORDER BY created_at DESC",
+                    (status_filter,),
+                ).fetchall()
+            else:
+                rows = database_connection.execute(
+                    "SELECT state_json FROM production_workflow_runs ORDER BY created_at DESC"
+                ).fetchall()
+        return [ProductionState.model_validate_json(row[0]) for row in rows]
+
+    # ── Build workflow config CRUD ────────────────────────────────────────────
+
+    def get_build_workflow_config(self) -> BuildWorkflowConfig:
+        """Load the build workflow config, returning defaults when none is stored."""
+        with closing(sqlite3.connect(self.database_path)) as database_connection:
+            row = database_connection.execute(
+                "SELECT config_json FROM build_workflow_config WHERE config_id = 'default'"
+            ).fetchone()
+        if row is None:
+            return BuildWorkflowConfig()
+        return BuildWorkflowConfig.from_dict(json.loads(row[0]))
+
+    def save_build_workflow_config(self, config: BuildWorkflowConfig) -> None:
+        """Persist the build workflow config, creating or replacing the singleton row."""
+        now_iso = datetime.now(timezone.utc).isoformat()
+        config_json = json.dumps(config.to_dict(), indent=2, sort_keys=True)
+        with closing(sqlite3.connect(self.database_path)) as database_connection:
+            database_connection.execute(
+                """
+                INSERT INTO build_workflow_config (config_id, config_json, updated_at)
+                VALUES ('default', ?, ?)
+                ON CONFLICT(config_id) DO UPDATE SET
+                    config_json = excluded.config_json,
+                    updated_at = excluded.updated_at
+                """,
+                (config_json, now_iso),
+            )
+            database_connection.commit()
+
+    # ── Production workflow config CRUD ──────────────────────────────────────
+
+    def get_production_workflow_config(self) -> ProductionWorkflowConfig:
+        """Load the production workflow config, returning defaults when none is stored."""
+        with closing(sqlite3.connect(self.database_path)) as database_connection:
+            row = database_connection.execute(
+                "SELECT config_json FROM production_workflow_config WHERE config_id = 'default'"
+            ).fetchone()
+        if row is None:
+            return ProductionWorkflowConfig()
+        return ProductionWorkflowConfig.from_dict(json.loads(row[0]))
+
+    def save_production_workflow_config(self, config: ProductionWorkflowConfig) -> None:
+        """Persist the production workflow config, creating or replacing the singleton row."""
+        now_iso = datetime.now(timezone.utc).isoformat()
+        config_json = json.dumps(config.to_dict(), indent=2, sort_keys=True)
+        with closing(sqlite3.connect(self.database_path)) as database_connection:
+            database_connection.execute(
+                """
+                INSERT INTO production_workflow_config (config_id, config_json, updated_at)
+                VALUES ('default', ?, ?)
+                ON CONFLICT(config_id) DO UPDATE SET
+                    config_json = excluded.config_json,
+                    updated_at = excluded.updated_at
+                """,
+                (config_json, now_iso),
             )
             database_connection.commit()

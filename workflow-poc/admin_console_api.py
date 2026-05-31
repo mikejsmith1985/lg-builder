@@ -19,10 +19,12 @@ import urllib.parse
 import urllib.request
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Annotated
 
 from fastapi import Depends, FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.staticfiles import StaticFiles
 
 from admin_console_api_models import (
     AIConnectionTestRequest,
@@ -103,6 +105,10 @@ from admin_console_store import AdminConsoleStore, resolve_default_database_path
 
 # Vite dev server origin added automatically so local frontend development works out of the box.
 CORS_DEV_ORIGIN = "http://localhost:5173"
+
+# Path to the pre-built static diagram viewer — the docs/ folder committed in the repo root.
+# StaticFiles serves this at /diagrams-viewer/ so the React frontend can embed it in an iframe.
+DIAGRAMS_VIEWER_STATIC_DIR = Path(__file__).parent.parent / "docs"
 
 # Sentinel strings for stop-event status filtering — avoids magic string comparisons in endpoints.
 STOP_STATUS_PENDING = "pending"
@@ -2277,3 +2283,14 @@ async def put_field_mapping_config(
             for entry in new_config.snow_write_fields
         ],
     )
+
+
+# ── Static file mount — SDLC Diagram Viewer ───────────────────────────────────
+
+# Mounted last so it never shadows /api/* routes.
+# The docs/ folder is the pre-built static viewer committed to the repo root.
+app.mount(
+    "/diagrams-viewer",
+    StaticFiles(directory=str(DIAGRAMS_VIEWER_STATIC_DIR), html=True),
+    name="diagrams-viewer",
+)

@@ -24,6 +24,11 @@ class AgentType(str, Enum):
     VALIDATOR = "validator"
     GAP = "gap"
     JIRA = "jira"
+    # ── Build & production workflow agents ──
+    BUILD_ASSIGNMENT = "build_assignment"
+    AI_PLANNING = "ai_planning"
+    PRODUCTION_VERIFY = "production_verify"
+    MONITORING_SCAN = "monitoring_scan"
 
 
 class HealthStatus(str, Enum):

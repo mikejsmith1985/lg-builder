@@ -33,8 +33,13 @@ class TestWorkflowStatus:
     def test_has_all_required_states(self):
         """GIVEN workflow status enum WHEN inspecting values THEN all states are present."""
         expected_states = {
+            # Intake pipeline states
             "INTAKE", "NORMALIZING", "VALIDATING", "NOT_READY",
-            "WAITING_PO_INPUT", "READY", "CREATING_JIRA", "COMPLETED", "ERROR"
+            "WAITING_PO_INPUT", "READY", "CREATING_JIRA", "COMPLETED", "ERROR",
+            # Build workflow states (issue #28 Phase 1)
+            "ASSIGNED", "AI_PLANNING", "WAITING_DEV", "WAITING_PR_REVIEW", "DEPLOYING",
+            # Production workflow states (issue #28 Phase 1)
+            "VERIFYING_PRODUCTION", "MONITORING", "ENHANCEMENT_FLAGGED", "PRODUCTION_COMPLETE",
         }
         actual_states = {state.value for state in WorkflowStatus}
         assert actual_states == expected_states
