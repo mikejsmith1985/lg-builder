@@ -8,6 +8,7 @@ import NotificationRoutes from './pages/NotificationRoutes';
 import StopEventQueue from './pages/StopEventQueue';
 import Runtime from './pages/Runtime';
 import Observability from './pages/Observability';
+import DiagramViewer from './pages/DiagramViewer';
 
 export default function App() {
   return (
@@ -21,6 +22,7 @@ export default function App() {
           <Route path="/approvals" element={<StopEventQueue />} />
           <Route path="/runtime" element={<Runtime />} />
           <Route path="/observability" element={<Observability />} />
+          <Route path="/diagrams" element={<DiagramViewer />} />
         </Routes>
       </Layout>
     </BrowserRouter>
