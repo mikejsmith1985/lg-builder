@@ -1,0 +1,798 @@
+"""
+Pydantic request and response models for the admin console REST API.
+
+These models validate all inbound data and shape all outbound responses, keeping
+the HTTP layer decoupled from the domain dataclasses in admin_console_models.
+"""
+
+from __future__ import annotations
+
+from typing import Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field
+
+
+# ── Request models ─────────────────────────────────────────────────────────────
+
+
+class WorkflowRequest(BaseModel):
+    """Inbound payload for creating or replacing a named workflow definition."""
+
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    workflow_name: str = Field(..., min_length=1, description="Unique name that identifies the workflow.")
+    description: str = Field(..., min_length=1, description="Human-readable purpose of this workflow.")
+    is_active: bool = Field(True, description="Whether the workflow should run automatically.")
+    # Accepting rule_set as a raw dict lets WorkflowDefinition.from_dict handle all
+    # nested deserialization, keeping validation logic in one place.
+    rule_set: dict[str, Any] = Field(..., description="Full WorkflowRuleSetDefinition payload.")
+    watchers: list[dict[str, Any]] = Field(
+        default_factory=list, description="Watcher definitions embedded in this workflow."
+    )
+    notification_routes: list[dict[str, Any]] = Field(
+        default_factory=list, description="Notification route definitions embedded in this workflow."
+    )
+
+
+class WatcherRequest(BaseModel):
+    """Inbound payload for registering or updating a workflow watcher."""
+
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    watcher_name: str = Field(..., min_length=1, description="Unique name for this watcher.")
+    source_system: str = Field(..., min_length=1, description="System this watcher monitors (e.g. ServiceNow).")
+    trigger_mode: str = Field(..., min_length=1, description="How the watcher fires (polling, webhook, etc.).")
+    trigger_query: str = Field(..., min_length=1, description="Filter expression sent to the source system.")
+    is_enabled: bool = Field(True, description="Whether this watcher should run.")
+    poll_interval_seconds: float = Field(15.0, gt=0, description="Polling frequency in seconds.")
+    metadata: dict[str, Any] = Field(default_factory=dict, description="Extra watcher configuration.")
+
+
+class RouteRequest(BaseModel):
+    """Inbound payload for registering or updating a notification route."""
+
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    route_name: str = Field(..., min_length=1, description="Unique name for this route.")
+    channel_type: str = Field("discord_webhook", description="Notification channel type.")
+    destination: str = Field(..., min_length=1, description="Webhook URL or destination address.")
+    is_enabled: bool = Field(True, description="Whether this route should send notifications.")
+    metadata: dict[str, Any] = Field(default_factory=dict, description="Extra route configuration.")
+
+
+class ApprovalRequest(BaseModel):
+    """Inbound payload for approving or rejecting a workflow stop event."""
+
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    responder_id: str = Field(..., min_length=1, description="Identity of the person making the decision.")
+    notes: str = Field("", description="Optional explanation or instructions for the workflow runner.")
+
+
+# ── Response models ────────────────────────────────────────────────────────────
+
+
+class WorkflowResponse(BaseModel):
+    """Outbound representation of a persisted workflow definition."""
+
+    workflow_name: str
+    description: str
+    is_active: bool
+    version: int
+    created_at: str
+    updated_at: str
+    rule_set: dict[str, Any]
+    watchers: list[dict[str, Any]]
+    notification_routes: list[dict[str, Any]]
+
+
+class WatcherResponse(BaseModel):
+    """Outbound representation of a persisted watcher."""
+
+    watcher_name: str
+    source_system: str
+    trigger_mode: str
+    trigger_query: str
+    is_enabled: bool
+    poll_interval_seconds: float
+    metadata: dict[str, Any]
+
+
+class RouteResponse(BaseModel):
+    """Outbound representation of a persisted notification route."""
+
+    route_name: str
+    channel_type: str
+    destination: str
+    is_enabled: bool
+    metadata: dict[str, Any]
+
+
+class StopEventResponse(BaseModel):
+    """Outbound representation of a workflow stop event with a derived human-readable status."""
+
+    stop_event_id: str
+    workflow_name: str
+    stop_reason: str
+    stop_summary: str
+    checkpoint_id: str | None
+    requires_response: bool
+    # Derived string so UIs display "pending" / "resolved" without interpreting booleans.
+    status: str
+    # Explicit final decision so UIs can distinguish approved vs modified vs rejected.
+    resolved_action: str | None = None
+    created_at: str
+    # Resolution timestamp for timeline and audit display when the event is no longer pending.
+    resolved_at: str | None = None
+    payload: dict[str, Any]
+
+
+class ExecutionLogEntryResponse(BaseModel):
+    """One event from the workflow execution log, returned by GET /api/execution-log."""
+
+    log_id: str
+    ticket_id: str
+    checkpoint_id: str | None
+    level: str
+    event_type: str
+    message: str
+    actor: str | None
+    detail: dict[str, Any]
+    created_at: str
+
+
+class StatusResponse(BaseModel):
+    """Summary of current admin console health for dashboard display."""
+
+    pending_stop_events_count: int
+    active_watchers_count: int
+    total_workflows_count: int
+    total_routes_count: int
+
+
+# ── Supported notification platforms ─────────────────────────────────────────
+
+# Restricts notification channel creation to messaging platforms that the runner
+# actively supports — prevents silent misconfiguration with unsupported webhook formats.
+NotificationPlatform = Literal["discord", "teams", "slack", "webex"]
+WorkflowStepId = Literal[
+    "intake",
+    "validation",
+    "gap_analysis",
+    "hitl_pause",
+    "jira_create",
+    "servicenow_writeback",
+]
+
+
+# ── ServiceNow request / response models ──────────────────────────────────────
+
+
+class ServiceNowConfigRequest(BaseModel):
+    """Inbound payload for saving ServiceNow connection and field-mapping settings."""
+
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    instance_url: str = Field(
+        ..., min_length=8, description="ServiceNow instance URL, e.g. https://mycompany.service-now.com"
+    )
+    username: str = Field(..., min_length=1, description="ServiceNow username for API access.")
+    password: str = Field(..., min_length=1, description="ServiceNow password or API key.")
+    table_name: str = Field("incident", description="ServiceNow table to poll for intake tickets.")
+    poll_query_filter: str = Field("active=true", description="Query filter applied to each poll request.")
+    poll_ticket_limit: int = Field(10, ge=1, le=100, description="Maximum tickets fetched per poll cycle.")
+    request_timeout_seconds: int = Field(20, ge=1, le=120, description="HTTP request timeout in seconds.")
+    field_title: str = Field("short_description", description="ServiceNow field that maps to the ticket title.")
+    field_description: str = Field("description", description="ServiceNow field that maps to the description body.")
+    field_requester_role: str = Field(
+        "u_requester_role", description="ServiceNow field that holds the requester's role."
+    )
+    writeback_ready_comment: str = Field(
+        "DOR Met, proceed to dev", description="Comment posted back to the ticket when DOR is satisfied."
+    )
+    writeback_ready_state: str = Field("2", description="ServiceNow state code written when DOR is met.")
+    webhook_secret: str = Field("", description="Shared secret for validating inbound webhook signatures.")
+
+
+class ServiceNowConfigResponse(BaseModel):
+    """ServiceNow configuration returned by the API — sensitive fields are always masked."""
+
+    instance_url: str
+    username: str
+    # Password is masked in every response so credentials never appear in logs or browser history.
+    password: str
+    table_name: str
+    poll_query_filter: str
+    poll_ticket_limit: int
+    request_timeout_seconds: int
+    field_title: str
+    field_description: str
+    field_requester_role: str
+    writeback_ready_comment: str
+    writeback_ready_state: str
+    webhook_secret: str
+
+
+class ServiceNowFieldOptionResponse(BaseModel):
+    """ServiceNow field option for PO-friendly field mapping dropdowns."""
+
+    field_name: str
+    field_label: str
+
+
+class LiveScenarioCreateResponse(BaseModel):
+    """Response payload for one-click live test scenario incident creation."""
+
+    scenario_name: str
+    incident_number: str
+    incident_sys_id: str
+    expected_behavior: str
+
+
+# ── Jira request / response models ────────────────────────────────────────────
+
+
+class JiraConfigRequest(BaseModel):
+    """Inbound payload for saving Jira project integration settings."""
+
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    base_url: str = Field(
+        ..., min_length=8, description="Jira base URL, e.g. https://mycompany.atlassian.net"
+    )
+    username: str = Field(..., min_length=1, description="Jira account email or username.")
+    api_token: str = Field(..., min_length=1, description="Jira API token (not a password).")
+    project_key: str = Field("SDLC", description="Jira project key for new issues.")
+    default_issue_type: str = Field("Story", description="Issue type applied when creating new issues.")
+    default_priority: str = Field("Medium", description="Default priority assigned to new Jira issues.")
+    api_version: str = Field(
+        "2",
+        pattern=r"^[23]$",
+        description="Jira REST API version: '2' for Jira Server/Cloud v2, '3' for Jira Cloud v3.",
+    )
+    auto_labels: list[str] = Field(
+        default_factory=lambda: ["dbai-poc"],
+        description="Labels automatically applied to every issue the workflow creates.",
+    )
+
+
+class JiraConfigResponse(BaseModel):
+    """Jira configuration returned by the API — the API token is always masked."""
+
+    base_url: str
+    username: str
+    # API token masked in every response so credentials never appear in logs or browser history.
+    api_token: str
+    project_key: str
+    default_issue_type: str
+    default_priority: str
+    api_version: str
+    auto_labels: list[str]
+
+
+# ── Langfuse observability request / response models ─────────────────────────
+
+
+class LangfuseConfigRequest(BaseModel):
+    """Inbound payload for saving Langfuse LLM observability credentials."""
+
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    is_enabled: bool = Field(False, description="Enable Langfuse tracing for all LLM calls.")
+    public_key: str = Field("", description="Langfuse project public key (starts with pk-).")
+    secret_key: str = Field("", description="Langfuse project secret key (starts with sk-).")
+    host: str = Field(
+        "https://cloud.langfuse.com",
+        description="Langfuse server URL. Use the default for cloud or your self-hosted URL.",
+    )
+
+
+class LangfuseConfigResponse(BaseModel):
+    """Langfuse observability config returned by the API — secret key is always masked."""
+
+    is_enabled: bool
+    public_key: str
+    secret_key: str   # masked in responses
+    host: str
+    dashboard_url: str  # convenience link to the Langfuse project dashboard
+
+
+# ── Runner request / response models ──────────────────────────────────────────
+
+
+class RunnerConfigRequest(BaseModel):
+    """Inbound payload for saving workflow runner timing and checkpoint settings."""
+
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    poll_interval_seconds: float = Field(
+        15.0,
+        ge=5.0,
+        description="Seconds between each poll cycle — minimum 5.0 to avoid rate-limiting source systems.",
+    )
+    human_wait_timeout_seconds: float = Field(
+        0.0,
+        ge=0.0,
+        le=86400.0,
+        description="Seconds the runner waits for human review before auto-resuming; 0 means wait forever.",
+    )
+    max_auto_resume_attempts: int = Field(
+        0,
+        ge=0,
+        le=10,
+        description="Times the runner retries automatically when auto-resume is enabled before handing control back to a person.",
+    )
+    checkpoint_directory: str = Field(
+        ".hitl_checkpoints",
+        min_length=1,
+        description="Directory where HITL checkpoint files are written for crash recovery.",
+    )
+    environment_label: str = Field(
+        "development",
+        description="Label identifying the runtime environment (development, staging, production).",
+    )
+
+
+class RunnerConfigResponse(BaseModel):
+    """Runner timing and checkpoint configuration returned by the API."""
+
+    poll_interval_seconds: float
+    human_wait_timeout_seconds: float
+    max_auto_resume_attempts: int
+    checkpoint_directory: str
+    environment_label: str
+
+
+# ── Runtime experience request / response models ───────────────────────────────
+
+
+class ConversationPolicyRequest(BaseModel):
+    """Inbound payload describing how the workflow asks, escalates, and closes PO clarifications."""
+
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    primary_channel_platform: NotificationPlatform = Field(
+        "discord",
+        description="Primary communication platform for clarification prompts.",
+    )
+    response_sla_minutes: int = Field(
+        60,
+        ge=1,
+        le=10080,
+        description="Minutes to wait for a Product Owner response before escalation.",
+    )
+    escalation_sla_minutes: int = Field(
+        240,
+        ge=1,
+        le=10080,
+        description="Minutes to wait after escalation before terminal auto-reject.",
+    )
+    is_auto_reject_enabled: bool = Field(
+        True,
+        description="Whether the workflow can auto-reject unresolved tickets after escalation.",
+    )
+    is_reopen_allowed: bool = Field(
+        True,
+        description="Whether rejected tickets can be reopened when the requester later responds.",
+    )
+    multi_response_policy: Literal["first_response_wins", "latest_response_wins", "primary_channel_only"] = Field(
+        "first_response_wins",
+        description="How to resolve conflicting multi-channel HITL responses.",
+    )
+    plain_language_guidance: str = Field(
+        "Ask one clear question at a time in plain language and wait for the Product Owner response.",
+        min_length=10,
+        max_length=500,
+        description="Operator-friendly guidance shown to AI agents when composing clarification prompts.",
+    )
+
+
+class ConversationPolicyResponse(BaseModel):
+    """Conversation policy returned by the API for PO-facing runtime controls."""
+
+    primary_channel_platform: str
+    response_sla_minutes: int
+    escalation_sla_minutes: int
+    is_auto_reject_enabled: bool
+    is_reopen_allowed: bool
+    multi_response_policy: str
+    plain_language_guidance: str
+
+
+class AIRuntimeRequest(BaseModel):
+    """Inbound payload describing AI provider/runtime wiring for workflow execution."""
+
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    integration_mode: Literal["mcp", "rest"] = Field(
+        "mcp",
+        description="Integration mode used by the runner when calling external systems.",
+    )
+    ai_provider: str = Field(
+        "anthropic",
+        min_length=1,
+        description="Friendly provider label shown to operators (e.g. anthropic, openai).",
+    )
+    model_name: str = Field(
+        "claude-sonnet-4.5",
+        min_length=1,
+        description="Model identifier used for validation and refinement tasks.",
+    )
+    credential_reference: str = Field(
+        "",
+        description="Vault/environment reference used to resolve runtime credentials.",
+    )
+    system_prompt: str = Field(
+        "Validate readiness, ask clarifying questions, and keep explanations business-friendly.",
+        min_length=10,
+        max_length=2000,
+        description="System prompt template for runtime orchestration agents.",
+    )
+    temperature: float = Field(
+        0.2,
+        ge=0.0,
+        le=1.0,
+        description="Sampling temperature for AI prompts where non-determinism is acceptable.",
+    )
+
+
+class AIRuntimeResponse(BaseModel):
+    """AI runtime settings returned by the API."""
+
+    integration_mode: str
+    ai_provider: str
+    model_name: str
+    credential_reference: str
+    system_prompt: str
+    temperature: float
+
+
+class RuntimeExperienceRequest(BaseModel):
+    """Inbound payload for saving PO-facing runtime settings."""
+
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    is_enabled: bool = Field(True, description="Whether runtime policy controls are enabled for this environment.")
+    conversation_policy: ConversationPolicyRequest = Field(
+        default_factory=ConversationPolicyRequest,
+        description="Conversation policy for clarification loops and escalation.",
+    )
+    ai_runtime: AIRuntimeRequest = Field(
+        default_factory=AIRuntimeRequest,
+        description="AI provider/runtime settings used during workflow execution.",
+    )
+
+
+class RuntimeExperienceResponse(BaseModel):
+    """PO-facing runtime settings returned by the API."""
+
+    is_enabled: bool
+    conversation_policy: ConversationPolicyResponse
+    ai_runtime: AIRuntimeResponse
+
+
+# ── Validation keyword request / response models ───────────────────────────────
+
+
+class ValidationConfigRequest(BaseModel):
+    """Inbound payload for saving DOR keyword lists, thresholds, and LLM prompts."""
+
+    model_config = ConfigDict(str_strip_whitespace=False)
+
+    business_value_keywords: list[str] = Field(
+        default_factory=lambda: ["business value", "roi", "impact", "revenue", "cost", "savings"],
+        description="Keywords that signal business value is described in the ticket.",
+    )
+    user_persona_keywords: list[str] = Field(
+        default_factory=lambda: ["as a ", "as an ", "persona", "stakeholder"],
+        description="Keywords that signal a user persona is defined.",
+    )
+    acceptance_criteria_keywords: list[str] = Field(
+        default_factory=lambda: ["acceptance criteria", "shall", "must", "given", "when", "then"],
+        description="Keywords that signal acceptance criteria are present.",
+    )
+    min_words_for_llm: int = Field(
+        20, ge=5, le=500, description="Minimum word count before the LLM validation step is invoked."
+    )
+    max_gap_questions: int = Field(
+        4, ge=1, le=10, description="Maximum number of gap-fill questions generated per ticket."
+    )
+    dor_llm_prompt: str = Field(
+        default="",
+        description=(
+            "System prompt given to the AI when judging whether a ticket meets the Definition of Ready. "
+            "Use {schema} as a placeholder — it is replaced at runtime with the required JSON response format."
+        ),
+    )
+    gap_question_prompt: str = Field(
+        default="",
+        description=(
+            "Prompt used to generate targeted clarification questions for the Product Owner. "
+            "Placeholders: {title}, {description}, {criteria_list}, {count}."
+        ),
+    )
+
+
+class ValidationConfigResponse(BaseModel):
+    """DOR keyword lists, thresholds, and LLM prompts returned by the API."""
+
+    business_value_keywords: list[str]
+    user_persona_keywords: list[str]
+    acceptance_criteria_keywords: list[str]
+    min_words_for_llm: int
+    max_gap_questions: int
+    dor_llm_prompt: str
+    gap_question_prompt: str
+
+
+# ── Workflow blueprint request / response models ───────────────────────────────
+
+
+class WorkflowBlueprintConfigRequest(BaseModel):
+    """Inbound payload for saving the Workflow Builder blueprint structure."""
+
+    pipeline_steps: list[WorkflowStepId] = Field(
+        default_factory=lambda: [
+            "intake",
+            "validation",
+            "gap_analysis",
+            "hitl_pause",
+            "jira_create",
+            "servicenow_writeback",
+        ]
+    )
+    is_not_ready_path_enabled: bool = Field(
+        True,
+        description="Whether validation can branch to a Not Ready path that pauses for human input.",
+    )
+    ready_path_steps: list[WorkflowStepId] = Field(
+        default_factory=lambda: ["jira_create", "servicenow_writeback"],
+        description="Ordered steps executed for tickets marked Ready after validation.",
+    )
+    not_ready_path_steps: list[WorkflowStepId] = Field(
+        default_factory=lambda: ["gap_analysis", "hitl_pause"],
+        description="Ordered steps executed for tickets marked Not Ready after validation.",
+    )
+
+
+class WorkflowBlueprintConfigResponse(BaseModel):
+    """Workflow blueprint returned to the UI for the no-freeform Workflow Builder."""
+
+    pipeline_steps: list[WorkflowStepId]
+    is_not_ready_path_enabled: bool
+    ready_path_steps: list[WorkflowStepId]
+    not_ready_path_steps: list[WorkflowStepId]
+
+
+# ── Notification channel request / response models ─────────────────────────────
+
+
+class NotificationChannelRequest(BaseModel):
+    """Inbound payload for adding a notification channel to the active configuration."""
+
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    channel_name: str = Field(
+        ..., min_length=1, description="Unique display name for this notification channel."
+    )
+    platform: NotificationPlatform = Field(
+        ..., description="Messaging platform: discord, teams, slack, or webex."
+    )
+    webhook_url: str = Field(
+        ..., min_length=10, description="Incoming webhook URL provided by the messaging platform."
+    )
+    is_enabled: bool = Field(True, description="Whether this channel should receive notifications.")
+    notify_on_stop: bool = Field(True, description="Send a notification when the workflow stops for human review.")
+    notify_on_complete: bool = Field(False, description="Send a notification when a workflow run completes.")
+    notify_on_error: bool = Field(True, description="Send a notification when an unexpected error occurs.")
+
+
+class NotificationChannelResponse(BaseModel):
+    """Notification channel configuration returned by the API."""
+
+    channel_name: str
+    platform: str
+    webhook_url: str
+    is_enabled: bool
+    notify_on_stop: bool
+    notify_on_complete: bool
+    notify_on_error: bool
+
+
+# ── Full config response model ────────────────────────────────────────────────
+
+
+class FullConfigResponse(BaseModel):
+    """Complete workflow configuration bundling all sub-sections returned by GET /api/config."""
+
+    config_id: str
+    config_name: str
+    is_active: bool
+    servicenow: ServiceNowConfigResponse | None
+    jira: JiraConfigResponse | None
+    runner: RunnerConfigResponse
+    validation: ValidationConfigResponse
+    runtime: RuntimeExperienceResponse
+    workflow_blueprint: WorkflowBlueprintConfigResponse
+    notification_channels: list[NotificationChannelResponse]
+
+
+# ── Connection test response model ────────────────────────────────────────────
+
+
+class ConnectionTestResponse(BaseModel):
+    """Result of a connectivity test to an external service."""
+
+    is_reachable: bool = Field(..., description="True if the server responded to an HTTP request.")
+    status_message: str = Field(..., description="Human-readable description of the test outcome.")
+    http_status_code: int | None = Field(
+        None, description="HTTP status code returned by the server, or null if no connection was made."
+    )
+
+
+# ── AI connection test request / response models ──────────────────────────────
+
+
+class AIConnectionTestRequest(BaseModel):
+    """Inbound payload for testing AI provider connectivity and model-identity verification.
+
+    Accepts current form state so callers can test unsaved settings without
+    committing them to the database first.
+    """
+
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    ai_provider: str = Field(
+        ...,
+        min_length=1,
+        description="Provider name: anthropic, openai, or gemini.",
+    )
+    model_name: str = Field(
+        ...,
+        min_length=1,
+        description="Model identifier as configured (e.g. claude-sonnet-4.5).",
+    )
+    credential_reference: str = Field(
+        "",
+        description="Vault/environment reference, e.g. FORGE_VAULT:ANTHROPIC_API_KEY.",
+    )
+
+
+class AIConnectionTestResponse(BaseModel):
+    """Result of an AI provider connection test that checks both reachability and model identity.
+
+    is_model_match is only meaningful when is_reachable is True.
+    A successful test requires both is_reachable and is_model_match to be True.
+    """
+
+    is_reachable: bool = Field(
+        ..., description="True if the provider API responded to the test prompt."
+    )
+    is_model_match: bool = Field(
+        ...,
+        description="True if the provider confirmed it used the configured model, not a different tier.",
+    )
+    configured_model: str = Field(
+        ..., description="The model name as submitted in the request."
+    )
+    actual_model_used: str | None = Field(
+        None,
+        description="The model name the provider returned in its response, or None on failure.",
+    )
+    status_message: str = Field(
+        ..., description="Human-readable summary of the test outcome."
+    )
+    http_status_code: int | None = Field(
+        None,
+        description="HTTP status code returned by the provider, or None if the request never completed.",
+    )
+
+
+# ── AI model discovery request / response models ──────────────────────────────
+
+
+class AIModelsRequest(BaseModel):
+    """Inbound payload for listing the models a provider exposes for the supplied key.
+
+    Accepts current form state so the dropdown can refresh against unsaved settings.
+    The credential_reference may be the __KEY_STORED__ sentinel, in which case the
+    endpoint resolves the previously saved key from the database before calling out.
+    """
+
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    ai_provider: str = Field(
+        ...,
+        min_length=1,
+        description="Provider name: anthropic, openai, or gemini.",
+    )
+    credential_reference: str = Field(
+        "",
+        description="Vault/environment reference, raw key, or __KEY_STORED__ sentinel.",
+    )
+
+
+class AIModelsResponse(BaseModel):
+    """List of model identifiers a provider exposes, plus any error encountered.
+
+    models is empty whenever error_message is set, so the UI can choose between
+    rendering options and surfacing a clear reason the dropdown could not populate.
+    """
+
+    models: list[str] = Field(
+        default_factory=list,
+        description="Model identifiers the provider exposes for the supplied credential.",
+    )
+    error_message: str | None = Field(
+        None,
+        description="Human-readable reason the model list could not be fetched, or None on success.",
+    )
+
+
+class RuntimeStatusResponse(BaseModel):
+    """Live runtime status used by the PO-friendly Runtime page."""
+
+    is_runtime_configured: bool = Field(..., description="True when runtime controls are present and enabled.")
+    integration_mode: str = Field(..., description="Active integration mode for external system calls.")
+    primary_channel_platform: str = Field(..., description="Primary communication platform for PO clarifications.")
+    has_notification_route_for_primary_channel: bool = Field(
+        ..., description="True when at least one enabled notification route matches the primary channel."
+    )
+    status_message: str = Field(..., description="Plain-language summary of runtime readiness.")
+
+
+# ── Field mapping request / response models ────────────────────────────────────
+
+
+class JiraFieldMappingEntryModel(BaseModel):
+    """One mapping from a workflow value source to a specific Jira field."""
+
+    jira_field_key: str = Field(..., min_length=1, description="Jira field key, e.g. 'summary' or 'customfield_10137'.")
+    source: str = Field(..., min_length=1, description="Workflow value source, e.g. 'ticket_title'.")
+    label: str = Field("", description="Human-readable label for the admin console UI.")
+    enabled: bool = Field(True, description="Whether this mapping is active.")
+
+
+class SnowReadFieldEntryModel(BaseModel):
+    """One mapping from a ServiceNow field to a normalized workflow field."""
+
+    snow_field_name: str = Field(..., min_length=1, description="ServiceNow field name, e.g. 'short_description'.")
+    maps_to: str = Field(..., min_length=1, description="Normalized workflow field, e.g. 'ticket_title'.")
+    label: str = Field("", description="Human-readable label for the admin console UI.")
+    enabled: bool = Field(True, description="Whether this mapping is active.")
+
+
+class SnowWriteBackFieldEntryModel(BaseModel):
+    """One mapping from a workflow value back to a ServiceNow field on DOR writeback."""
+
+    snow_field_name: str = Field(..., min_length=1, description="ServiceNow field name, e.g. 'u_jira_key'.")
+    value_source: str = Field(..., min_length=1, description="Workflow value source, e.g. 'jira_issue_id'.")
+    label: str = Field("", description="Human-readable label for the admin console UI.")
+    enabled: bool = Field(True, description="Whether this mapping is active.")
+
+
+class FieldMappingConfigRequest(BaseModel):
+    """Inbound payload for saving field mapping configuration."""
+
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    jira_fields: list[JiraFieldMappingEntryModel] = Field(
+        default_factory=list,
+        description="Ordered list of Jira field mappings.",
+    )
+    snow_read_fields: list[SnowReadFieldEntryModel] = Field(
+        default_factory=list,
+        description="ServiceNow fields to read during ticket intake.",
+    )
+    snow_write_fields: list[SnowWriteBackFieldEntryModel] = Field(
+        default_factory=list,
+        description="ServiceNow fields to update on DOR writeback.",
+    )
+
+
+class FieldMappingConfigResponse(BaseModel):
+    """Field mapping configuration returned by the API."""
+
+    jira_fields: list[JiraFieldMappingEntryModel]
+    snow_read_fields: list[SnowReadFieldEntryModel]
+    snow_write_fields: list[SnowWriteBackFieldEntryModel]

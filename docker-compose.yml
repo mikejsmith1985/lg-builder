@@ -1,0 +1,100 @@
+services:
+  # One-shot volume initializer — guarantees the shared SQLite volume is owned by uid 1001,
+  # the non-root "appuser" that both admin-api and workflow-runner run as. A named volume
+  # first created by a root process is root-owned, which makes the database read-only for the
+  # non-root runner and silently blocks stop-event persistence ("attempt to write a readonly
+  # database"). This runs on every startup and is idempotent, so it also repairs volumes
+  # created before this fix without wiping their data.
+  db-init:
+    image: python:3.13-slim
+    command: ["sh", "-c", "mkdir -p /data && chown -R 1001:1001 /data"]
+    volumes:
+      - admin_db:/data
+    restart: "no"
+
+  # Admin console FastAPI backend — REST API for the admin console UI
+  admin-api:
+    build:
+      context: .
+      dockerfile: Dockerfile.admin-api
+    container_name: admin-api
+    ports:
+      - "8000:8000"
+    depends_on:
+      db-init:
+        condition: service_completed_successfully
+    environment:
+      CORS_ALLOWED_ORIGINS: http://localhost:3000,http://admin-ui:3000
+      # Store SQLite in /data so it doesn't overlap with the /app code directory
+      ADMIN_CONSOLE_DB_PATH: /data/admin.sqlite3
+    volumes:
+      # Persist SQLite database between restarts — mount only the data directory,
+      # not /app, so image upgrades to Python files take effect without a volume wipe
+      - admin_db:/data
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://localhost:8000/api/status')\" || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+  # Admin console React frontend — served by nginx with SPA routing
+  admin-ui:
+    build:
+      context: .
+      dockerfile: Dockerfile.admin-ui
+    container_name: admin-ui
+    ports:
+      - "3000:3000"
+    depends_on:
+      admin-api:
+        condition: service_healthy
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "wget", "--quiet", "--tries=1", "--spider", "http://127.0.0.1:3000/"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+  # Continuous workflow runner — polls ServiceNow and creates stop events / notifications
+  workflow-runner:
+    build:
+      context: ./workflow-poc
+      dockerfile: Dockerfile
+    container_name: workflow-runner
+    entrypoint: ["python", "continuous_live_runner.py"]
+    # Shared infrastructure credentials come from team.env (committed).
+    # AI provider API keys are NOT included — configure them per-user in the
+    # admin UI under Settings → AI Runtime after the stack starts.
+    env_file:
+      - team.env
+    environment:
+      ADMIN_CONSOLE_DB_PATH: /data/admin.sqlite3
+      # Microsoft Teams integration (optional — leave unset to disable)
+      TEAMS_GRAPH_ACCESS_TOKEN: ${TEAMS_GRAPH_ACCESS_TOKEN:-}
+      TEAMS_TEAM_ID: ${TEAMS_TEAM_ID:-}
+      TEAMS_CHANNEL_ID: ${TEAMS_CHANNEL_ID:-}
+      # Set to "true" to allow bot-account messages to resolve HITL checkpoints.
+      # Enables automated end-to-end testing without a human Discord account.
+      # The bridge's own bot ID is always excluded to prevent self-reply loops.
+      DISCORD_TEST_ALLOW_BOT_REPLIES: ${DISCORD_TEST_ALLOW_BOT_REPLIES:-false}
+      # Force Python to flush stdout immediately so docker logs shows print() output in real time.
+      PYTHONUNBUFFERED: "1"
+    volumes:
+      - admin_db:/data
+      - workflow_checkpoints:/app/.hitl_checkpoints
+    depends_on:
+      admin-api:
+        condition: service_healthy
+      db-init:
+        condition: service_completed_successfully
+    restart: unless-stopped
+
+# Named volumes for persistent data
+volumes:
+  admin_db:
+    driver: local
+  workflow_checkpoints:
+    driver: local

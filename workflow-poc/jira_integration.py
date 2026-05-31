@@ -1,0 +1,252 @@
+"""
+Jira API integration logic for creating issues from validated workflow output.
+"""
+
+from __future__ import annotations
+
+import base64
+import json
+import os
+from typing import Any, Optional
+from urllib import error, parse, request
+
+from integration_adapters import ensure_rest_mode_for_direct_client
+
+
+JIRA_BASE_URL_CANDIDATES = (
+    "JIRA_BASE_URL",
+    "JIRA_URL",
+)
+JIRA_USERNAME_CANDIDATES = (
+    "JIRA_USERNAME",
+    "ATLASSIAN_USERNAME",
+)
+JIRA_API_TOKEN_CANDIDATES = (
+    "JIRA_API_TOKEN",
+    "JIRA_PASSWORD",
+    "ATLASSIAN_API_TOKEN",
+)
+JIRA_PROJECT_KEY_CANDIDATES = (
+    "JIRA_PROJECT_KEY",
+    "JIRA_DEFAULT_PROJECT_KEY",
+)
+DEFAULT_JIRA_PROJECT_KEY = "SDLC"
+DEFAULT_JIRA_ISSUE_TYPE_NAME = "Story"
+MAX_JIRA_SUMMARY_LENGTH = 255
+DEFAULT_JIRA_PRIORITY_NAME = "Medium"
+DEFAULT_JIRA_ACCEPTANCE_CRITERIA_FIELD_KEY = "customfield_10137"
+JIRA_ACCEPTANCE_CRITERIA_FIELD_KEY_ENV_NAME = "JIRA_ACCEPTANCE_CRITERIA_FIELD_KEY"
+# Optional Jira custom field for storing the originating ServiceNow ticket number.
+# Set JIRA_SNOW_TICKET_FIELD_KEY to a custom field name (e.g. "customfield_10200") to enable.
+JIRA_SNOW_TICKET_FIELD_KEY_ENV_NAME = "JIRA_SNOW_TICKET_FIELD_KEY"
+SUPPORTED_JIRA_PRIORITY_NAMES = {
+    "highest": "Highest",
+    "high": "High",
+    "medium": "Medium",
+    "low": "Low",
+    "lowest": "Lowest",
+}
+JIRA_PRIORITY_ALIASES = {
+    "critical": "High",
+    "planning": "Medium",
+}
+
+
+class JiraApiError(RuntimeError):
+    """Raised when Jira API communication or payload handling fails."""
+
+
+def _get_first_non_empty_environment_value(variable_names: tuple[str, ...]) -> Optional[str]:
+    for variable_name in variable_names:
+        variable_value = os.getenv(variable_name)
+        if variable_value:
+            return variable_value
+    return None
+
+
+def _extract_jira_base_url(base_url_value: str) -> str:
+    parsed_url = parse.urlparse(base_url_value)
+    if parsed_url.scheme and parsed_url.netloc:
+        return f"{parsed_url.scheme}://{parsed_url.netloc}"
+    return base_url_value.rstrip("/")
+
+
+def _normalize_jira_priority_name(priority_value: Any) -> str:
+    """Translate workflow priorities into a Jira-safe priority name accepted by standard projects."""
+    normalized_priority_key = str(priority_value or DEFAULT_JIRA_PRIORITY_NAME).strip().lower()
+    if normalized_priority_key in SUPPORTED_JIRA_PRIORITY_NAMES:
+        return SUPPORTED_JIRA_PRIORITY_NAMES[normalized_priority_key]
+    if normalized_priority_key in JIRA_PRIORITY_ALIASES:
+        return JIRA_PRIORITY_ALIASES[normalized_priority_key]
+    return DEFAULT_JIRA_PRIORITY_NAME
+
+
+class JiraApiClient:
+    """HTTP client for creating Jira issues through authenticated REST calls."""
+
+    def __init__(
+        self,
+        base_url: Optional[str] = None,
+        username: Optional[str] = None,
+        api_token: Optional[str] = None,
+    ):
+        ensure_rest_mode_for_direct_client("JiraApiClient")
+        configured_base_url = base_url or _get_first_non_empty_environment_value(JIRA_BASE_URL_CANDIDATES)
+        configured_username = username or _get_first_non_empty_environment_value(JIRA_USERNAME_CANDIDATES)
+        configured_api_token = api_token or _get_first_non_empty_environment_value(JIRA_API_TOKEN_CANDIDATES)
+
+        if not configured_base_url:
+            raise JiraApiError("Jira base URL is not configured in environment.")
+        if not configured_username or not configured_api_token:
+            raise JiraApiError("Jira credentials are not configured in environment.")
+
+        self.base_url = _extract_jira_base_url(configured_base_url)
+        self.username = configured_username
+        self.api_token = configured_api_token
+
+    def create_issue(self, issue_fields: dict[str, Any]) -> dict[str, Any]:
+        jira_endpoint_url = f"{self.base_url}/rest/api/2/issue"
+        request_payload = json.dumps({"fields": issue_fields}).encode("utf-8")
+        request_headers = self._build_headers()
+        http_request = request.Request(
+            jira_endpoint_url,
+            data=request_payload,
+            headers=request_headers,
+            method="POST",
+        )
+
+        try:
+            with request.urlopen(http_request, timeout=20) as response:
+                response_payload = response.read().decode("utf-8")
+        except error.HTTPError as http_error:
+            raise JiraApiError(f"Jira API request failed with status {http_error.code}.") from http_error
+        except error.URLError as url_error:
+            raise JiraApiError(f"Jira API connection failed: {url_error.reason}") from url_error
+
+        parsed_response = json.loads(response_payload)
+        jira_issue_key = parsed_response.get("key")
+        jira_issue_id = parsed_response.get("id")
+        if not jira_issue_key or not jira_issue_id:
+            raise JiraApiError("Jira API response did not include issue key/id.")
+
+        return parsed_response
+
+    def _build_headers(self) -> dict[str, str]:
+        credentials_bytes = f"{self.username}:{self.api_token}".encode("utf-8")
+        encoded_credentials = base64.b64encode(credentials_bytes).decode("ascii")
+        return {
+            "Accept": "application/json",
+            "Content-Type": "application/json",
+            "Authorization": f"Basic {encoded_credentials}",
+        }
+
+
+class JiraFieldMapper:
+    """Map workflow outputs into Jira API field payloads with project assignment."""
+
+    def map_fields(
+        self,
+        jira_content: dict[str, Any],
+        normalized_ticket: dict[str, Any],
+        project_key: str,
+        issue_type_name: str = DEFAULT_JIRA_ISSUE_TYPE_NAME,
+    ) -> dict[str, Any]:
+        story_summary = str(jira_content.get("summary") or "Validated Requirement Story").strip()
+        story_description_markdown = str(
+            jira_content.get("markdown_body") or jira_content.get("business_context") or ""
+        ).strip()
+        normalized_category = str(normalized_ticket.get("category") or "workflow").strip().lower().replace(" ", "-")
+        normalized_priority = _normalize_jira_priority_name(normalized_ticket.get("priority"))
+        acceptance_criteria_field_key = (
+            os.getenv(JIRA_ACCEPTANCE_CRITERIA_FIELD_KEY_ENV_NAME, DEFAULT_JIRA_ACCEPTANCE_CRITERIA_FIELD_KEY)
+            .strip()
+        )
+        acceptance_criteria_text = self._build_acceptance_criteria_field_text(jira_content)
+
+        # Build labels — append a snow-ref label when the ticket originates from ServiceNow.
+        additional_metadata = normalized_ticket.get("additional_metadata") or {}
+        snow_ticket_number = (
+            str(additional_metadata.get("source_ticket_number") or "").strip()
+            or str(additional_metadata.get("source_ticket_id") or "").strip()
+        )
+        issue_labels = ["dbai-poc", normalized_category]
+        if snow_ticket_number:
+            issue_labels.append(f"snow-ref:{snow_ticket_number}")
+
+        mapped_fields = {
+            "project": {"key": project_key},
+            "issuetype": {"name": issue_type_name},
+            "summary": story_summary[:MAX_JIRA_SUMMARY_LENGTH],
+            "description": story_description_markdown,
+            "labels": issue_labels,
+            "priority": {"name": normalized_priority},
+        }
+        if acceptance_criteria_field_key and acceptance_criteria_text:
+            mapped_fields[acceptance_criteria_field_key] = acceptance_criteria_text
+
+        # Write the SNow ticket number into a dedicated Jira custom field when configured.
+        snow_ticket_field_key = os.getenv(JIRA_SNOW_TICKET_FIELD_KEY_ENV_NAME, "").strip()
+        if snow_ticket_field_key and snow_ticket_number:
+            mapped_fields[snow_ticket_field_key] = snow_ticket_number
+
+        return mapped_fields
+
+    def _build_acceptance_criteria_field_text(self, jira_content: dict[str, Any]) -> str:
+        """Build a plain-text acceptance-criteria value suitable for Jira custom fields."""
+        acceptance_criteria_value = jira_content.get("acceptance_criteria")
+        if isinstance(acceptance_criteria_value, list):
+            acceptance_criteria_items = [str(criteria_item).strip() for criteria_item in acceptance_criteria_value]
+            non_empty_acceptance_criteria_items = [
+                criteria_item for criteria_item in acceptance_criteria_items if criteria_item
+            ]
+            return "\n".join(
+                f"{criteria_index}. {criteria_text}"
+                for criteria_index, criteria_text in enumerate(non_empty_acceptance_criteria_items, start=1)
+            )
+        if isinstance(acceptance_criteria_value, str):
+            return acceptance_criteria_value.strip()
+        return ""
+
+
+class JiraIssueCreator:
+    """Create Jira issues from composed Jira markdown content and mapped fields."""
+
+    def __init__(
+        self,
+        api_client: Optional[JiraApiClient] = None,
+        field_mapper: Optional[JiraFieldMapper] = None,
+        default_project_key: Optional[str] = None,
+        default_issue_type_name: str = DEFAULT_JIRA_ISSUE_TYPE_NAME,
+    ):
+        self.api_client = api_client
+        self.field_mapper = field_mapper or JiraFieldMapper()
+        self.default_project_key = (
+            default_project_key
+            or _get_first_non_empty_environment_value(JIRA_PROJECT_KEY_CANDIDATES)
+            or DEFAULT_JIRA_PROJECT_KEY
+        )
+        self.default_issue_type_name = default_issue_type_name
+
+    def create_issue_from_workflow(
+        self,
+        jira_content: dict[str, Any],
+        normalized_ticket: dict[str, Any],
+        project_key: Optional[str] = None,
+    ) -> dict[str, Any]:
+        selected_project_key = project_key or self.default_project_key
+        mapped_issue_fields = self.field_mapper.map_fields(
+            jira_content=jira_content,
+            normalized_ticket=normalized_ticket,
+            project_key=selected_project_key,
+            issue_type_name=self.default_issue_type_name,
+        )
+        active_api_client = self.api_client or JiraApiClient()
+        created_issue_response = active_api_client.create_issue(mapped_issue_fields)
+        jira_issue_key = str(created_issue_response["key"])
+
+        return {
+            "jira_issue_id": jira_issue_key,
+            "jira_issue_url": f"{active_api_client.base_url}/browse/{jira_issue_key}",
+            "mapped_fields": mapped_issue_fields,
+            "raw_response": created_issue_response,
+        }

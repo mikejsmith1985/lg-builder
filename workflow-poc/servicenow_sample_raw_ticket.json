@@ -1,0 +1,17 @@
+{
+  "sys_id": "9f5a68f4db001010f5d49bf5f3961963",
+  "number": "INC0012456",
+  "short_description": "Shipment event notifications occasionally fail",
+  "description": "<div>Submitted by: maya.patel</div>\nState: New\nPriority: 2\nBusiness value: reduce support escalations for delayed shipment notifications.\nAs a support specialist, I need reliable event delivery and visibility when retries fail.\nAcceptance criteria: notifications retry 3 times, failures alert operations, and recovery is logged.\nSystem constraints: carrier webhook API limit is 100 req/min; logs must retain encrypted identifiers.",
+  "priority": "2",
+  "category": "integration",
+  "caller_id": {
+    "display_value": "Maya Patel",
+    "value": "3f4ea16fdb4b7300f5d49bf5f3961966"
+  },
+  "opened_by": {
+    "display_value": "Maya Patel",
+    "value": "3f4ea16fdb4b7300f5d49bf5f3961966"
+  },
+  "u_requester_role": "Support Specialist"
+}

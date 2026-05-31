@@ -1,0 +1,1752 @@
+"""
+Tests for the admin console FastAPI REST API (admin_console_api.py).
+
+Each test gets an isolated temporary SQLite database via pytest fixture so that
+tests never interfere with each other or with the production admin.sqlite3 file.
+"""
+
+from __future__ import annotations
+
+import os
+import tempfile
+
+import pytest
+from fastapi.testclient import TestClient
+
+from admin_console_models import WorkflowRuleSetDefinition, WorkflowStopEvent
+from admin_console_store import AdminConsoleStore
+
+
+# ── Fixtures ───────────────────────────────────────────────────────────────────
+
+
+@pytest.fixture
+def test_client_and_store():
+    """
+    Provide an isolated FastAPI TestClient wired to a per-test temporary SQLite database.
+
+    We use a temp file (not :memory:) because the store opens a new connection per
+    operation — SQLite's :memory: mode would give each connection a fresh empty database,
+    breaking any test that reads data it just wrote.
+    """
+    with tempfile.TemporaryDirectory() as temp_directory:
+        test_database_path = os.path.join(temp_directory, "test_admin.sqlite3")
+        test_store = AdminConsoleStore(database_path=test_database_path)
+
+        # Point the lifespan hook at the temp file so it never touches production data.
+        os.environ["ADMIN_CONSOLE_DB_PATH"] = test_database_path
+
+        from admin_console_api import _get_console_store, app
+
+        # Save and restore dependency overrides so tests don't pollute each other.
+        original_overrides = dict(app.dependency_overrides)
+        app.dependency_overrides[_get_console_store] = lambda: test_store
+
+        with TestClient(app) as api_client:
+            yield api_client, test_store
+
+        app.dependency_overrides.clear()
+        app.dependency_overrides.update(original_overrides)
+        del os.environ["ADMIN_CONSOLE_DB_PATH"]
+
+
+# ── Payload builder helpers ────────────────────────────────────────────────────
+
+
+def _build_workflow_payload(workflow_name: str = "test-workflow") -> dict:
+    """Build a valid workflow creation request payload with a default rule set."""
+    return {
+        "workflow_name": workflow_name,
+        "description": "A workflow used during automated testing.",
+        "is_active": True,
+        "rule_set": WorkflowRuleSetDefinition.from_default_poc_behavior().to_dict(),
+        "watchers": [],
+        "notification_routes": [],
+    }
+
+
+def _build_watcher_payload(watcher_name: str = "test-watcher") -> dict:
+    """Build a valid watcher creation request payload."""
+    return {
+        "watcher_name": watcher_name,
+        "source_system": "TestSystem",
+        "trigger_mode": "polling",
+        "trigger_query": "active=true",
+        "is_enabled": True,
+        "poll_interval_seconds": 15.0,
+        "metadata": {},
+    }
+
+
+def _build_route_payload(route_name: str = "test-route") -> dict:
+    """Build a valid notification route creation request payload."""
+    return {
+        "route_name": route_name,
+        "channel_type": "discord_webhook",
+        "destination": "https://discord.example.invalid/webhook",
+        "is_enabled": True,
+        "metadata": {},
+    }
+
+
+def _seed_pending_stop_event(store: AdminConsoleStore, workflow_name: str = "default") -> WorkflowStopEvent:
+    """Insert a pending stop event directly into the store, bypassing the API."""
+    stop_event = WorkflowStopEvent(
+        workflow_name=workflow_name,
+        stop_reason="awaiting_review",
+        stop_summary="Paused for human review during testing.",
+    )
+    store.record_stop_event(stop_event)
+    return stop_event
+
+
+# ── Workflow endpoint tests ────────────────────────────────────────────────────
+
+
+def test_list_workflows_returns_empty_list_initially(test_client_and_store):
+    """GIVEN an empty store WHEN listing workflows THEN an empty array is returned."""
+    api_client, _ = test_client_and_store
+    response = api_client.get("/api/workflows")
+    assert response.status_code == 200
+    assert response.json() == []
+
+
+def test_create_workflow_returns_201_and_stores_workflow(test_client_and_store):
+    """GIVEN a valid payload WHEN creating a workflow THEN it is persisted and returned."""
+    api_client, _ = test_client_and_store
+    response = api_client.post("/api/workflows", json=_build_workflow_payload())
+    assert response.status_code == 201
+    created_workflow = response.json()
+    assert created_workflow["workflow_name"] == "test-workflow"
+    assert created_workflow["version"] == 1
+    assert created_workflow["is_active"] is True
+
+
+def test_create_workflow_is_visible_in_subsequent_list_call(test_client_and_store):
+    """GIVEN a created workflow WHEN listing workflows THEN the new workflow appears."""
+    api_client, _ = test_client_and_store
+    api_client.post("/api/workflows", json=_build_workflow_payload("listed-workflow"))
+    list_response = api_client.get("/api/workflows")
+    workflow_names = [workflow["workflow_name"] for workflow in list_response.json()]
+    assert "listed-workflow" in workflow_names
+
+
+def test_create_workflow_with_duplicate_name_returns_400(test_client_and_store):
+    """GIVEN an existing workflow WHEN creating another with the same name THEN 400 is returned."""
+    api_client, _ = test_client_and_store
+    api_client.post("/api/workflows", json=_build_workflow_payload())
+    duplicate_response = api_client.post("/api/workflows", json=_build_workflow_payload())
+    assert duplicate_response.status_code == 400
+    assert "already exists" in duplicate_response.json()["detail"]
+
+
+def test_create_workflow_with_missing_workflow_name_returns_422(test_client_and_store):
+    """GIVEN a payload missing workflow_name WHEN creating a workflow THEN 422 is returned."""
+    api_client, _ = test_client_and_store
+    invalid_payload = {key: value for key, value in _build_workflow_payload().items() if key != "workflow_name"}
+    response = api_client.post("/api/workflows", json=invalid_payload)
+    assert response.status_code == 422
+
+
+def test_create_workflow_with_missing_rule_set_returns_422(test_client_and_store):
+    """GIVEN a payload missing rule_set WHEN creating a workflow THEN 422 is returned."""
+    api_client, _ = test_client_and_store
+    invalid_payload = {key: value for key, value in _build_workflow_payload().items() if key != "rule_set"}
+    response = api_client.post("/api/workflows", json=invalid_payload)
+    assert response.status_code == 422
+
+
+def test_update_workflow_returns_updated_description(test_client_and_store):
+    """GIVEN an existing workflow WHEN updating it THEN the new description is returned."""
+    api_client, _ = test_client_and_store
+    api_client.post("/api/workflows", json=_build_workflow_payload())
+    updated_payload = _build_workflow_payload()
+    updated_payload["description"] = "Updated description for testing."
+    response = api_client.put("/api/workflows/test-workflow", json=updated_payload)
+    assert response.status_code == 200
+    assert response.json()["description"] == "Updated description for testing."
+
+
+def test_update_workflow_increments_version_number(test_client_and_store):
+    """GIVEN an existing workflow WHEN updating it THEN the version number is incremented."""
+    api_client, _ = test_client_and_store
+    api_client.post("/api/workflows", json=_build_workflow_payload())
+    update_response = api_client.put("/api/workflows/test-workflow", json=_build_workflow_payload())
+    assert update_response.status_code == 200
+    assert update_response.json()["version"] == 2
+
+
+def test_update_nonexistent_workflow_returns_404(test_client_and_store):
+    """GIVEN no matching workflow WHEN updating THEN 404 is returned."""
+    api_client, _ = test_client_and_store
+    response = api_client.put("/api/workflows/does-not-exist", json=_build_workflow_payload())
+    assert response.status_code == 404
+
+
+def test_delete_workflow_returns_204_on_success(test_client_and_store):
+    """GIVEN an existing workflow WHEN deleting it THEN 204 is returned."""
+    api_client, _ = test_client_and_store
+    api_client.post("/api/workflows", json=_build_workflow_payload())
+    response = api_client.delete("/api/workflows/test-workflow")
+    assert response.status_code == 204
+
+
+def test_delete_workflow_removes_it_from_listing(test_client_and_store):
+    """GIVEN a deleted workflow WHEN listing workflows THEN it no longer appears."""
+    api_client, _ = test_client_and_store
+    api_client.post("/api/workflows", json=_build_workflow_payload())
+    api_client.delete("/api/workflows/test-workflow")
+    list_response = api_client.get("/api/workflows")
+    workflow_names = [workflow["workflow_name"] for workflow in list_response.json()]
+    assert "test-workflow" not in workflow_names
+
+
+def test_delete_nonexistent_workflow_returns_404(test_client_and_store):
+    """GIVEN no matching workflow WHEN deleting THEN 404 is returned."""
+    api_client, _ = test_client_and_store
+    response = api_client.delete("/api/workflows/does-not-exist")
+    assert response.status_code == 404
+
+
+# ── Watcher endpoint tests ─────────────────────────────────────────────────────
+
+
+def test_list_watchers_returns_empty_list_initially(test_client_and_store):
+    """GIVEN an empty store WHEN listing watchers THEN an empty array is returned."""
+    api_client, _ = test_client_and_store
+    response = api_client.get("/api/watchers")
+    assert response.status_code == 200
+    assert response.json() == []
+
+
+def test_create_watcher_returns_201_and_stores_watcher(test_client_and_store):
+    """GIVEN a valid watcher payload WHEN creating a watcher THEN it is persisted and returned."""
+    api_client, _ = test_client_and_store
+    response = api_client.post("/api/watchers", json=_build_watcher_payload())
+    assert response.status_code == 201
+    created_watcher = response.json()
+    assert created_watcher["watcher_name"] == "test-watcher"
+    assert created_watcher["source_system"] == "TestSystem"
+    assert created_watcher["is_enabled"] is True
+
+
+def test_create_watcher_with_missing_required_fields_returns_422(test_client_and_store):
+    """GIVEN a payload missing required watcher fields WHEN creating THEN 422 is returned."""
+    api_client, _ = test_client_and_store
+    # source_system, trigger_mode, and trigger_query are all required
+    incomplete_payload = {"watcher_name": "incomplete-watcher"}
+    response = api_client.post("/api/watchers", json=incomplete_payload)
+    assert response.status_code == 422
+
+
+def test_delete_watcher_returns_204_on_success(test_client_and_store):
+    """GIVEN an existing watcher WHEN deleting it THEN 204 is returned."""
+    api_client, _ = test_client_and_store
+    api_client.post("/api/watchers", json=_build_watcher_payload())
+    response = api_client.delete("/api/watchers/test-watcher")
+    assert response.status_code == 204
+
+
+def test_delete_nonexistent_watcher_returns_404(test_client_and_store):
+    """GIVEN no matching watcher WHEN deleting THEN 404 is returned."""
+    api_client, _ = test_client_and_store
+    response = api_client.delete("/api/watchers/does-not-exist")
+    assert response.status_code == 404
+
+
+# ── Notification route endpoint tests ─────────────────────────────────────────
+
+
+def test_list_routes_returns_empty_list_initially(test_client_and_store):
+    """GIVEN an empty store WHEN listing routes THEN an empty array is returned."""
+    api_client, _ = test_client_and_store
+    response = api_client.get("/api/routes")
+    assert response.status_code == 200
+    assert response.json() == []
+
+
+def test_create_route_returns_201_and_stores_route(test_client_and_store):
+    """GIVEN a valid route payload WHEN creating a route THEN it is persisted and returned."""
+    api_client, _ = test_client_and_store
+    response = api_client.post("/api/routes", json=_build_route_payload())
+    assert response.status_code == 201
+    created_route = response.json()
+    assert created_route["route_name"] == "test-route"
+    assert created_route["channel_type"] == "discord_webhook"
+
+
+def test_create_route_with_missing_destination_returns_422(test_client_and_store):
+    """GIVEN a payload missing the destination field WHEN creating a route THEN 422 is returned."""
+    api_client, _ = test_client_and_store
+    invalid_payload = {key: value for key, value in _build_route_payload().items() if key != "destination"}
+    response = api_client.post("/api/routes", json=invalid_payload)
+    assert response.status_code == 422
+
+
+def test_delete_route_returns_204_on_success(test_client_and_store):
+    """GIVEN an existing route WHEN deleting it THEN 204 is returned."""
+    api_client, _ = test_client_and_store
+    api_client.post("/api/routes", json=_build_route_payload())
+    response = api_client.delete("/api/routes/test-route")
+    assert response.status_code == 204
+
+
+def test_delete_nonexistent_route_returns_404(test_client_and_store):
+    """GIVEN no matching route WHEN deleting THEN 404 is returned."""
+    api_client, _ = test_client_and_store
+    response = api_client.delete("/api/routes/does-not-exist")
+    assert response.status_code == 404
+
+
+# ── Stop event endpoint tests ──────────────────────────────────────────────────
+
+
+def test_list_stops_returns_empty_list_initially(test_client_and_store):
+    """GIVEN an empty store WHEN listing stop events THEN an empty array is returned."""
+    api_client, _ = test_client_and_store
+    response = api_client.get("/api/stops")
+    assert response.status_code == 200
+    assert response.json() == []
+
+
+def test_list_stops_with_pending_filter_returns_only_unresolved_events(test_client_and_store):
+    """GIVEN pending and resolved events WHEN filtering by pending THEN only pending are returned."""
+    api_client, store = test_client_and_store
+    pending_event = _seed_pending_stop_event(store, "workflow-a")
+    resolved_event = _seed_pending_stop_event(store, "workflow-b")
+    store.resolve_stop_event(resolved_event.stop_event_id)
+
+    response = api_client.get("/api/stops", params={"status": "pending"})
+    assert response.status_code == 200
+    returned_ids = {event["stop_event_id"] for event in response.json()}
+    assert pending_event.stop_event_id in returned_ids
+    assert resolved_event.stop_event_id not in returned_ids
+
+
+def test_list_stops_with_resolved_filter_returns_only_resolved_events(test_client_and_store):
+    """GIVEN pending and resolved events WHEN filtering by resolved THEN only resolved are returned."""
+    api_client, store = test_client_and_store
+    pending_event = _seed_pending_stop_event(store, "workflow-a")
+    resolved_event = _seed_pending_stop_event(store, "workflow-b")
+    store.resolve_stop_event(resolved_event.stop_event_id)
+
+    response = api_client.get("/api/stops", params={"status": "resolved"})
+    assert response.status_code == 200
+    returned_ids = {event["stop_event_id"] for event in response.json()}
+    assert resolved_event.stop_event_id in returned_ids
+    assert pending_event.stop_event_id not in returned_ids
+
+
+def test_list_stops_with_invalid_filter_returns_400(test_client_and_store):
+    """GIVEN an unrecognised status value WHEN filtering THEN 400 is returned."""
+    api_client, _ = test_client_and_store
+    response = api_client.get("/api/stops", params={"status": "unknown"})
+    assert response.status_code == 400
+
+
+def test_list_stops_returns_discord_gap_payload(test_client_and_store):
+    """GIVEN a stop event with Discord checkpoint data WHEN listing stops THEN the payload is preserved."""
+    api_client, store = test_client_and_store
+    stop_event = WorkflowStopEvent(
+        workflow_name="incident-123",
+        stop_reason="gap_analysis",
+        stop_summary="Questions posted to Discord.",
+        checkpoint_id="checkpoint-discord-1",
+        payload={
+            "workflow_status": "WAITING_PO_INPUT",
+            "po_questions": ["What is the launch date?"],
+            "po_responses": None,
+            "approval_source": "discord",
+        },
+    )
+    store.record_stop_event(stop_event)
+
+    response = api_client.get("/api/stops")
+
+    assert response.status_code == 200
+    returned_event = next(event for event in response.json() if event["stop_event_id"] == stop_event.stop_event_id)
+    assert returned_event["checkpoint_id"] == "checkpoint-discord-1"
+    assert returned_event["payload"]["po_questions"] == ["What is the launch date?"]
+    assert returned_event["payload"]["approval_source"] == "discord"
+
+
+def test_approve_stop_event_marks_event_as_resolved(test_client_and_store):
+    """GIVEN a pending stop event WHEN approving it THEN the returned status is 'resolved'."""
+    api_client, store = test_client_and_store
+    stop_event = _seed_pending_stop_event(store)
+    payload = {"responder_id": "operator-1", "notes": "Looks good, proceeding."}
+    response = api_client.post(f"/api/stops/{stop_event.stop_event_id}/approve", json=payload)
+    assert response.status_code == 200
+    assert response.json()["status"] == "resolved"
+    assert response.json()["resolved_action"] == "approve"
+    assert response.json()["resolved_at"] is not None
+    assert response.json()["requires_response"] is False
+    assert response.json()["payload"]["approval_status"] == "approve"
+    assert response.json()["payload"]["approval_source"] == "admin_console"
+    assert isinstance(response.json()["payload"].get("lifecycle_timeline"), list)
+
+
+def test_approve_nonexistent_stop_event_returns_404(test_client_and_store):
+    """GIVEN no matching stop event WHEN approving THEN 404 is returned."""
+    api_client, _ = test_client_and_store
+    payload = {"responder_id": "operator-1", "notes": ""}
+    response = api_client.post("/api/stops/stop_doesnotexist/approve", json=payload)
+    assert response.status_code == 404
+
+
+def test_reject_stop_event_marks_event_as_resolved(test_client_and_store):
+    """GIVEN a pending stop event WHEN rejecting it THEN the returned status is 'resolved'."""
+    api_client, store = test_client_and_store
+    stop_event = _seed_pending_stop_event(store)
+    payload = {"responder_id": "operator-1", "notes": "Scope not ready, blocking."}
+    response = api_client.post(f"/api/stops/{stop_event.stop_event_id}/reject", json=payload)
+    assert response.status_code == 200
+    assert response.json()["status"] == "resolved"
+    assert response.json()["resolved_action"] == "reject"
+    assert response.json()["resolved_at"] is not None
+    assert response.json()["requires_response"] is False
+    assert response.json()["payload"]["approval_status"] == "reject"
+    assert response.json()["payload"]["approval_source"] == "admin_console"
+
+
+def test_modify_stop_event_marks_event_as_resolved(test_client_and_store):
+    """GIVEN a pending stop event WHEN marking it modified THEN the returned status is resolved with modify action."""
+    api_client, store = test_client_and_store
+    stop_event = _seed_pending_stop_event(store)
+    payload = {"responder_id": "operator-1", "notes": "Needs revised acceptance criteria."}
+    response = api_client.post(f"/api/stops/{stop_event.stop_event_id}/modify", json=payload)
+    assert response.status_code == 200
+    assert response.json()["status"] == "resolved"
+    assert response.json()["resolved_action"] == "modify"
+    assert response.json()["requires_response"] is False
+    assert response.json()["payload"]["approval_status"] == "modify"
+    assert response.json()["payload"]["approval_source"] == "admin_console"
+    timeline_entries = response.json()["payload"].get("lifecycle_timeline") or []
+    timeline_stages = [entry.get("stage") for entry in timeline_entries if isinstance(entry, dict)]
+    assert "PO_RESPONDED" in timeline_stages
+    assert "MODIFY" in timeline_stages
+
+
+def test_reject_already_resolved_stop_event_returns_400(test_client_and_store):
+    """GIVEN an already-resolved stop event WHEN rejecting again THEN 400 is returned."""
+    api_client, store = test_client_and_store
+    stop_event = _seed_pending_stop_event(store)
+    approval_payload = {"responder_id": "operator-1", "notes": "First approval."}
+    api_client.post(f"/api/stops/{stop_event.stop_event_id}/approve", json=approval_payload)
+
+    reject_payload = {"responder_id": "operator-2", "notes": "Attempted second action."}
+    second_response = api_client.post(f"/api/stops/{stop_event.stop_event_id}/reject", json=reject_payload)
+    assert second_response.status_code == 400
+    assert "already been resolved" in second_response.json()["detail"]
+
+
+def test_reopen_stop_event_returns_pending_status(test_client_and_store):
+    """GIVEN a resolved stop event WHEN reopening THEN the event returns to pending review."""
+    api_client, store = test_client_and_store
+    stop_event = _seed_pending_stop_event(store)
+    approval_payload = {"responder_id": "operator-1", "notes": "Reject first."}
+    api_client.post(f"/api/stops/{stop_event.stop_event_id}/reject", json=approval_payload)
+
+    reopen_payload = {"responder_id": "operator-2", "notes": "Reopening for updated business context."}
+    reopen_response = api_client.post(f"/api/stops/{stop_event.stop_event_id}/reopen", json=reopen_payload)
+
+    assert reopen_response.status_code == 200
+    assert reopen_response.json()["status"] == "pending"
+    assert reopen_response.json()["requires_response"] is True
+    assert reopen_response.json()["resolved_action"] is None
+    assert reopen_response.json()["payload"]["approval_status"] == "pending"
+    timeline_entries = reopen_response.json()["payload"].get("lifecycle_timeline") or []
+    timeline_stages = [entry.get("stage") for entry in timeline_entries if isinstance(entry, dict)]
+    assert "REOPENED" in timeline_stages
+
+
+def test_reopen_pending_stop_event_returns_400(test_client_and_store):
+    """GIVEN a pending stop event WHEN reopening THEN 400 is returned."""
+    api_client, store = test_client_and_store
+    stop_event = _seed_pending_stop_event(store)
+    payload = {"responder_id": "operator-2", "notes": "Should not reopen pending item."}
+    reopen_response = api_client.post(f"/api/stops/{stop_event.stop_event_id}/reopen", json=payload)
+    assert reopen_response.status_code == 400
+    assert "already pending" in reopen_response.json()["detail"]
+
+
+# ── Status endpoint tests ──────────────────────────────────────────────────────
+
+
+def test_status_endpoint_returns_correct_counts(test_client_and_store):
+    """GIVEN mixed data in the store WHEN fetching status THEN counts reflect reality."""
+    api_client, store = test_client_and_store
+    api_client.post("/api/workflows", json=_build_workflow_payload("wf-1"))
+    api_client.post("/api/workflows", json=_build_workflow_payload("wf-2"))
+    api_client.post("/api/watchers", json=_build_watcher_payload("watcher-1"))
+    api_client.post("/api/routes", json=_build_route_payload("route-1"))
+    _seed_pending_stop_event(store)
+
+    response = api_client.get("/api/status")
+    assert response.status_code == 200
+    status_data = response.json()
+    assert status_data["total_workflows_count"] == 2
+    assert status_data["active_watchers_count"] == 1
+    assert status_data["total_routes_count"] == 1
+    assert status_data["pending_stop_events_count"] == 1
+
+
+def test_status_endpoint_reflects_resolved_stop_events(test_client_and_store):
+    """GIVEN a resolved stop event WHEN fetching status THEN pending count is zero."""
+    api_client, store = test_client_and_store
+    stop_event = _seed_pending_stop_event(store)
+    store.resolve_stop_event(stop_event.stop_event_id)
+
+    response = api_client.get("/api/status")
+    assert response.status_code == 200
+    assert response.json()["pending_stop_events_count"] == 0
+
+
+# ── Full config endpoint tests ─────────────────────────────────────────────────
+
+
+def _build_servicenow_payload(**overrides) -> dict:
+    """Build a valid ServiceNow configuration request payload."""
+    payload = {
+        "instance_url": "https://test.service-now.invalid",
+        "username": "svc_workflow",
+        "password": "s3cr3t",
+        "table_name": "incident",
+        "poll_query_filter": "active=true",
+        "poll_ticket_limit": 10,
+        "request_timeout_seconds": 20,
+        "field_title": "short_description",
+        "field_description": "description",
+        "field_requester_role": "u_requester_role",
+        "writeback_ready_comment": "DOR Met, proceed to dev",
+        "writeback_ready_state": "2",
+        "webhook_secret": "",
+    }
+    payload.update(overrides)
+    return payload
+
+
+def _build_jira_payload(**overrides) -> dict:
+    """Build a valid Jira configuration request payload."""
+    payload = {
+        "base_url": "https://test.atlassian.invalid",
+        "username": "admin@example.invalid",
+        "api_token": "jira-secret-token",
+        "project_key": "SDLC",
+        "default_issue_type": "Story",
+        "default_priority": "Medium",
+        "api_version": "2",
+        "auto_labels": ["dbai-poc"],
+    }
+    payload.update(overrides)
+    return payload
+
+
+def _build_runner_payload(**overrides) -> dict:
+    """Build a valid runner configuration request payload."""
+    payload = {
+        "poll_interval_seconds": 30.0,
+        "human_wait_timeout_seconds": 0.0,
+        "max_auto_resume_attempts": 0,
+        "checkpoint_directory": ".hitl_checkpoints",
+        "environment_label": "staging",
+    }
+    payload.update(overrides)
+    return payload
+
+
+def _build_validation_payload(**overrides) -> dict:
+    """Build a valid validation configuration request payload."""
+    payload = {
+        "business_value_keywords": ["roi", "impact"],
+        "user_persona_keywords": ["as a ", "stakeholder"],
+        "acceptance_criteria_keywords": ["given", "when", "then"],
+        "min_words_for_llm": 25,
+        "max_gap_questions": 3,
+    }
+    payload.update(overrides)
+    return payload
+
+
+def _build_channel_payload(channel_name: str = "test-discord", **overrides) -> dict:
+    """Build a valid notification channel request payload."""
+    payload = {
+        "channel_name": channel_name,
+        "platform": "discord",
+        "webhook_url": "https://discord.com/api/webhooks/test/test",
+        "is_enabled": True,
+        "notify_on_stop": True,
+        "notify_on_complete": False,
+        "notify_on_error": True,
+    }
+    payload.update(overrides)
+    return payload
+
+
+def _build_runtime_payload(**overrides) -> dict:
+    """Build a valid runtime configuration request payload."""
+    payload = {
+        "is_enabled": True,
+        "conversation_policy": {
+            "primary_channel_platform": "discord",
+            "response_sla_minutes": 60,
+            "escalation_sla_minutes": 240,
+            "is_auto_reject_enabled": True,
+            "is_reopen_allowed": True,
+            "multi_response_policy": "first_response_wins",
+            "plain_language_guidance": (
+                "Ask one clear question at a time in plain language and wait for the Product Owner response."
+            ),
+        },
+        "ai_runtime": {
+            "integration_mode": "mcp",
+            "ai_provider": "anthropic",
+            "model_name": "claude-sonnet-4.5",
+            "credential_reference": "FORGE_VAULT:ANTHROPIC_API_KEY",
+            "system_prompt": "Keep explanations business-friendly for Product Owners.",
+            "temperature": 0.2,
+        },
+    }
+    payload.update(overrides)
+    return payload
+
+
+def _build_workflow_blueprint_payload(**overrides) -> dict:
+    """Build a valid workflow blueprint payload for strict Workflow Builder endpoint tests."""
+    payload = {
+        "pipeline_steps": [
+            "intake",
+            "validation",
+            "gap_analysis",
+            "hitl_pause",
+            "jira_create",
+            "servicenow_writeback",
+        ],
+        "is_not_ready_path_enabled": True,
+        "ready_path_steps": ["jira_create", "servicenow_writeback"],
+        "not_ready_path_steps": ["gap_analysis", "hitl_pause"],
+    }
+    payload.update(overrides)
+    return payload
+
+
+def test_get_config_returns_default_when_no_config_exists(test_client_and_store):
+    """GIVEN an empty store WHEN getting full config THEN a default config is auto-created and returned."""
+    api_client, _ = test_client_and_store
+    response = api_client.get("/api/config")
+    assert response.status_code == 200
+    config_data = response.json()
+    assert config_data["config_id"] == "default"
+    assert config_data["is_active"] is True
+    assert config_data["servicenow"] is None
+    assert config_data["jira"] is None
+    assert isinstance(config_data["runner"], dict)
+    assert isinstance(config_data["validation"], dict)
+    assert isinstance(config_data["runtime"], dict)
+    assert isinstance(config_data["workflow_blueprint"], dict)
+
+
+def test_put_servicenow_config_saves_settings_and_returns_200(test_client_and_store):
+    """GIVEN a valid ServiceNow payload WHEN saving THEN 200 is returned with the saved settings."""
+    api_client, _ = test_client_and_store
+    response = api_client.put("/api/config/servicenow", json=_build_servicenow_payload())
+    assert response.status_code == 200
+    saved_config = response.json()
+    assert saved_config["instance_url"] == "https://test.service-now.invalid"
+    assert saved_config["username"] == "svc_workflow"
+    assert saved_config["table_name"] == "incident"
+
+
+def test_put_servicenow_config_masks_password_in_response(test_client_and_store):
+    """GIVEN a ServiceNow payload with a real password WHEN saving THEN the response masks it as '***'."""
+    api_client, _ = test_client_and_store
+    response = api_client.put(
+        "/api/config/servicenow", json=_build_servicenow_payload(password="super-secret-password")
+    )
+    assert response.status_code == 200
+    assert response.json()["password"] == "***"
+
+
+def test_put_servicenow_config_masks_webhook_secret_when_set(test_client_and_store):
+    """GIVEN a ServiceNow payload with a webhook_secret WHEN saving THEN the secret is masked as '***'."""
+    api_client, _ = test_client_and_store
+    response = api_client.put(
+        "/api/config/servicenow", json=_build_servicenow_payload(webhook_secret="my-webhook-secret")
+    )
+    assert response.status_code == 200
+    assert response.json()["webhook_secret"] == "***"
+
+
+def test_put_servicenow_config_with_missing_instance_url_returns_422(test_client_and_store):
+    """GIVEN a ServiceNow payload missing instance_url WHEN saving THEN 422 is returned."""
+    api_client, _ = test_client_and_store
+    invalid_payload = {k: v for k, v in _build_servicenow_payload().items() if k != "instance_url"}
+    response = api_client.put("/api/config/servicenow", json=invalid_payload)
+    assert response.status_code == 422
+
+
+def test_get_config_shows_servicenow_section_after_saving(test_client_and_store):
+    """GIVEN a saved ServiceNow config WHEN fetching full config THEN the servicenow section is present."""
+    api_client, _ = test_client_and_store
+    api_client.put("/api/config/servicenow", json=_build_servicenow_payload())
+    response = api_client.get("/api/config")
+    assert response.status_code == 200
+    assert response.json()["servicenow"] is not None
+    assert response.json()["servicenow"]["instance_url"] == "https://test.service-now.invalid"
+
+
+def test_put_jira_config_saves_settings_and_returns_200(test_client_and_store):
+    """GIVEN a valid Jira payload WHEN saving THEN 200 is returned with the saved settings."""
+    api_client, _ = test_client_and_store
+    response = api_client.put("/api/config/jira", json=_build_jira_payload())
+    assert response.status_code == 200
+    saved_config = response.json()
+    assert saved_config["base_url"] == "https://test.atlassian.invalid"
+    assert saved_config["project_key"] == "SDLC"
+
+
+def test_put_jira_config_masks_api_token_in_response(test_client_and_store):
+    """GIVEN a Jira payload with a real API token WHEN saving THEN the response masks it as '***'."""
+    api_client, _ = test_client_and_store
+    response = api_client.put(
+        "/api/config/jira", json=_build_jira_payload(api_token="real-secret-jira-token")
+    )
+    assert response.status_code == 200
+    assert response.json()["api_token"] == "***"
+
+
+def test_put_jira_config_with_invalid_api_version_returns_422(test_client_and_store):
+    """GIVEN a Jira payload with api_version '4' (unsupported) WHEN saving THEN 422 is returned."""
+    api_client, _ = test_client_and_store
+    response = api_client.put("/api/config/jira", json=_build_jira_payload(api_version="4"))
+    assert response.status_code == 422
+
+
+def test_put_runner_config_saves_new_poll_interval(test_client_and_store):
+    """GIVEN a runner payload with poll_interval_seconds=60 WHEN saving THEN 200 is returned with that value."""
+    api_client, _ = test_client_and_store
+    response = api_client.put(
+        "/api/config/runner", json=_build_runner_payload(poll_interval_seconds=60.0)
+    )
+    assert response.status_code == 200
+    assert response.json()["poll_interval_seconds"] == 60.0
+
+
+def test_put_runner_config_accepts_forever_human_wait_timeout(test_client_and_store):
+    """GIVEN a runner payload with timeout 0 WHEN saving THEN the API accepts the forever-wait default."""
+    api_client, _ = test_client_and_store
+    response = api_client.put(
+        "/api/config/runner", json=_build_runner_payload(human_wait_timeout_seconds=0.0)
+    )
+    assert response.status_code == 200
+    assert response.json()["human_wait_timeout_seconds"] == 0.0
+
+
+def test_put_runner_config_with_poll_interval_below_minimum_returns_422(test_client_and_store):
+    """GIVEN a runner payload with poll_interval_seconds=2.0 (< 5.0 minimum) WHEN saving THEN 422 is returned."""
+    api_client, _ = test_client_and_store
+    response = api_client.put(
+        "/api/config/runner", json=_build_runner_payload(poll_interval_seconds=2.0)
+    )
+    assert response.status_code == 422
+
+
+def test_put_validation_config_saves_keyword_lists(test_client_and_store):
+    """GIVEN a validation payload with custom keyword lists WHEN saving THEN they are returned correctly."""
+    api_client, _ = test_client_and_store
+    response = api_client.put(
+        "/api/config/validation",
+        json=_build_validation_payload(business_value_keywords=["profit", "efficiency", "growth"]),
+    )
+    assert response.status_code == 200
+    assert "profit" in response.json()["business_value_keywords"]
+
+
+def test_put_validation_config_with_zero_max_gap_questions_returns_422(test_client_and_store):
+    """GIVEN a validation payload with max_gap_questions=0 (< minimum 1) WHEN saving THEN 422 is returned."""
+    api_client, _ = test_client_and_store
+    response = api_client.put(
+        "/api/config/validation", json=_build_validation_payload(max_gap_questions=0)
+    )
+    assert response.status_code == 422
+
+
+def test_put_workflow_blueprint_config_saves_valid_blueprint(test_client_and_store):
+    """GIVEN valid Workflow Builder payload WHEN saving THEN the saved blueprint is returned."""
+    api_client, _ = test_client_and_store
+    response = api_client.put(
+        "/api/config/workflow-blueprint",
+        json=_build_workflow_blueprint_payload(),
+    )
+    assert response.status_code == 200
+    workflow_blueprint = response.json()
+    assert workflow_blueprint["pipeline_steps"][:2] == ["intake", "validation"]
+    assert workflow_blueprint["ready_path_steps"] == ["jira_create", "servicenow_writeback"]
+
+
+def test_put_workflow_blueprint_rejects_unknown_step_ids(test_client_and_store):
+    """GIVEN unknown step IDs WHEN saving workflow blueprint THEN 422 is returned with a clear message."""
+    api_client, _ = test_client_and_store
+    response = api_client.put(
+        "/api/config/workflow-blueprint",
+        json=_build_workflow_blueprint_payload(pipeline_steps=["intake", "validation", "unknown_step"]),
+    )
+    assert response.status_code == 422
+
+
+def test_put_workflow_blueprint_rejects_duplicate_steps(test_client_and_store):
+    """GIVEN duplicate step IDs WHEN saving workflow blueprint THEN 422 is returned."""
+    api_client, _ = test_client_and_store
+    response = api_client.put(
+        "/api/config/workflow-blueprint",
+        json=_build_workflow_blueprint_payload(
+            pipeline_steps=["intake", "validation", "jira_create", "jira_create", "servicenow_writeback"]
+        ),
+    )
+    assert response.status_code == 422
+    assert "cannot contain duplicate" in response.json()["detail"]
+
+
+def test_put_workflow_blueprint_rejects_unlocked_pipeline_start(test_client_and_store):
+    """GIVEN pipeline does not start intake->validation WHEN saving workflow blueprint THEN 422 is returned."""
+    api_client, _ = test_client_and_store
+    response = api_client.put(
+        "/api/config/workflow-blueprint",
+        json=_build_workflow_blueprint_payload(
+            pipeline_steps=["validation", "intake", "jira_create", "servicenow_writeback"]
+        ),
+    )
+    assert response.status_code == 422
+    assert "must start with intake then validation" in response.json()["detail"]
+
+
+def test_put_workflow_blueprint_rejects_missing_required_locked_steps(test_client_and_store):
+    """GIVEN intake or validation missing WHEN saving workflow blueprint THEN 422 is returned."""
+    api_client, _ = test_client_and_store
+    response = api_client.put(
+        "/api/config/workflow-blueprint",
+        json=_build_workflow_blueprint_payload(
+            pipeline_steps=["intake", "jira_create", "servicenow_writeback"]
+        ),
+    )
+    assert response.status_code == 422
+    assert "required locked steps" in response.json()["detail"]
+
+
+def test_put_workflow_blueprint_rejects_path_steps_not_in_pipeline(test_client_and_store):
+    """GIVEN path steps outside pipeline WHEN saving workflow blueprint THEN 422 is returned."""
+    api_client, _ = test_client_and_store
+    response = api_client.put(
+        "/api/config/workflow-blueprint",
+        json=_build_workflow_blueprint_payload(
+            pipeline_steps=["intake", "validation", "jira_create", "servicenow_writeback"],
+            not_ready_path_steps=["gap_analysis", "hitl_pause"],
+        ),
+    )
+    assert response.status_code == 422
+    assert "subset of pipeline_steps" in response.json()["detail"]
+
+
+def test_put_workflow_blueprint_rejects_ready_path_without_ordered_completion_steps(test_client_and_store):
+    """GIVEN ready path missing Jira->ServiceNow order WHEN saving workflow blueprint THEN 422 is returned."""
+    api_client, _ = test_client_and_store
+    response = api_client.put(
+        "/api/config/workflow-blueprint",
+        json=_build_workflow_blueprint_payload(
+            ready_path_steps=["servicenow_writeback", "jira_create"],
+            not_ready_path_steps=["gap_analysis", "hitl_pause"],
+        ),
+    )
+    assert response.status_code == 422
+    assert "ready_path_steps must include jira_create before servicenow_writeback" in response.json()["detail"]
+
+
+def test_put_workflow_blueprint_rejects_not_ready_path_missing_gap_or_hitl_when_enabled(test_client_and_store):
+    """GIVEN not-ready path enabled without gap->HITL order WHEN saving workflow blueprint THEN 422 is returned."""
+    api_client, _ = test_client_and_store
+    response = api_client.put(
+        "/api/config/workflow-blueprint",
+        json=_build_workflow_blueprint_payload(not_ready_path_steps=["hitl_pause"]),
+    )
+    assert response.status_code == 422
+    assert "not_ready_path_steps must include gap_analysis before hitl_pause" in response.json()["detail"]
+
+
+def test_put_workflow_blueprint_rejects_not_ready_path_when_hitl_is_not_terminal(test_client_and_store):
+    """GIVEN not-ready path continues after HITL WHEN saving workflow blueprint THEN 422 is returned."""
+    api_client, _ = test_client_and_store
+    response = api_client.put(
+        "/api/config/workflow-blueprint",
+        json=_build_workflow_blueprint_payload(
+            not_ready_path_steps=["gap_analysis", "hitl_pause", "jira_create", "servicenow_writeback"],
+        ),
+    )
+    assert response.status_code == 422
+    assert "must end with hitl_pause" in response.json()["detail"]
+
+
+def test_put_workflow_blueprint_rejects_locked_steps_in_route_paths(test_client_and_store):
+    """GIVEN route paths include intake or validation WHEN saving workflow blueprint THEN 422 is returned."""
+    api_client, _ = test_client_and_store
+    response = api_client.put(
+        "/api/config/workflow-blueprint",
+        json=_build_workflow_blueprint_payload(
+            ready_path_steps=["validation", "jira_create", "servicenow_writeback"],
+        ),
+    )
+    assert response.status_code == 422
+    assert "cannot include locked intake or validation steps" in response.json()["detail"]
+
+
+def test_put_workflow_blueprint_rejects_not_ready_steps_when_not_ready_disabled(test_client_and_store):
+    """GIVEN not-ready path disabled with non-empty steps WHEN saving workflow blueprint THEN 422 is returned."""
+    api_client, _ = test_client_and_store
+    response = api_client.put(
+        "/api/config/workflow-blueprint",
+        json=_build_workflow_blueprint_payload(
+            is_not_ready_path_enabled=False,
+            not_ready_path_steps=["gap_analysis", "hitl_pause"],
+        ),
+    )
+    assert response.status_code == 422
+    assert "must be empty when is_not_ready_path_enabled is false" in response.json()["detail"]
+
+
+def test_put_workflow_blueprint_requires_completion_path_with_jira_then_servicenow(test_client_and_store):
+    """GIVEN ready path omits Jira->ServiceNow completion WHEN saving workflow blueprint THEN 422 is returned."""
+    api_client, _ = test_client_and_store
+    response = api_client.put(
+        "/api/config/workflow-blueprint",
+        json=_build_workflow_blueprint_payload(
+            ready_path_steps=["jira_create"],
+            not_ready_path_steps=["gap_analysis", "hitl_pause"],
+        ),
+    )
+    assert response.status_code == 422
+    assert "ready_path_steps must include jira_create before servicenow_writeback" in response.json()["detail"]
+
+
+def test_put_runtime_config_saves_runtime_policy(test_client_and_store):
+    """GIVEN a valid runtime payload WHEN saving THEN runtime values are returned as persisted."""
+    api_client, _ = test_client_and_store
+    response = api_client.put(
+        "/api/config/runtime",
+        json=_build_runtime_payload(
+            conversation_policy={
+                "primary_channel_platform": "discord",
+                "response_sla_minutes": 45,
+                "escalation_sla_minutes": 180,
+                "is_auto_reject_enabled": True,
+                "is_reopen_allowed": True,
+                "multi_response_policy": "primary_channel_only",
+                "plain_language_guidance": "Use short, business-friendly prompts.",
+            }
+        ),
+    )
+    assert response.status_code == 200
+    runtime_data = response.json()
+    assert runtime_data["conversation_policy"]["response_sla_minutes"] == 45
+    assert runtime_data["conversation_policy"]["multi_response_policy"] == "primary_channel_only"
+    assert runtime_data["ai_runtime"]["integration_mode"] == "mcp"
+
+
+def test_get_runtime_status_reports_plain_language_readiness(test_client_and_store):
+    """GIVEN runtime and matching channel config WHEN requesting runtime status THEN readiness is true and message is returned."""
+    api_client, _ = test_client_and_store
+    api_client.put("/api/config/runtime", json=_build_runtime_payload())
+    api_client.post("/api/config/channels", json=_build_channel_payload("discord-alerts", platform="discord"))
+
+    response = api_client.get("/api/runtime/status")
+
+    assert response.status_code == 200
+    status_data = response.json()
+    assert status_data["is_runtime_configured"] is True
+    assert status_data["integration_mode"] == "mcp"
+    assert status_data["primary_channel_platform"] == "discord"
+    assert status_data["has_notification_route_for_primary_channel"] is True
+    assert isinstance(status_data["status_message"], str)
+
+
+def test_post_channel_creates_discord_channel_and_returns_201(test_client_and_store):
+    """GIVEN a valid Discord channel payload WHEN posting THEN 201 is returned with the saved channel."""
+    api_client, _ = test_client_and_store
+    response = api_client.post("/api/config/channels", json=_build_channel_payload("discord-alerts"))
+    assert response.status_code == 201
+    channel_data = response.json()
+    assert channel_data["channel_name"] == "discord-alerts"
+    assert channel_data["platform"] == "discord"
+
+
+def test_post_channel_with_invalid_platform_returns_422(test_client_and_store):
+    """GIVEN a channel payload with platform='telegram' (unsupported) WHEN posting THEN 422 is returned."""
+    api_client, _ = test_client_and_store
+    response = api_client.post(
+        "/api/config/channels",
+        json=_build_channel_payload(platform="telegram"),
+    )
+    assert response.status_code == 422
+
+
+def test_post_duplicate_channel_returns_400(test_client_and_store):
+    """GIVEN an existing channel WHEN posting again with the same name THEN 400 is returned."""
+    api_client, _ = test_client_and_store
+    api_client.post("/api/config/channels", json=_build_channel_payload("repeated-channel"))
+    duplicate_response = api_client.post(
+        "/api/config/channels", json=_build_channel_payload("repeated-channel")
+    )
+    assert duplicate_response.status_code == 400
+    assert "already exists" in duplicate_response.json()["detail"]
+
+
+def test_get_config_shows_channel_after_adding(test_client_and_store):
+    """GIVEN a saved channel WHEN fetching full config THEN the channel appears in the list."""
+    api_client, _ = test_client_and_store
+    api_client.post("/api/config/channels", json=_build_channel_payload("teams-ops"))
+    response = api_client.get("/api/config")
+    assert response.status_code == 200
+    channel_names = [ch["channel_name"] for ch in response.json()["notification_channels"]]
+    assert "teams-ops" in channel_names
+
+
+def test_delete_channel_removes_it_and_returns_204(test_client_and_store):
+    """GIVEN an existing channel WHEN deleting it THEN 204 is returned and it no longer appears in config."""
+    api_client, _ = test_client_and_store
+    api_client.post("/api/config/channels", json=_build_channel_payload("slack-dev"))
+    delete_response = api_client.delete("/api/config/channels/slack-dev")
+    assert delete_response.status_code == 204
+    config_response = api_client.get("/api/config")
+    channel_names = [ch["channel_name"] for ch in config_response.json()["notification_channels"]]
+    assert "slack-dev" not in channel_names
+
+
+def test_delete_nonexistent_channel_returns_404(test_client_and_store):
+    """GIVEN no matching channel WHEN deleting THEN 404 is returned."""
+    api_client, _ = test_client_and_store
+    response = api_client.delete("/api/config/channels/does-not-exist")
+    assert response.status_code == 404
+
+
+def test_test_servicenow_without_saved_config_returns_400(test_client_and_store):
+    """GIVEN no ServiceNow config saved WHEN testing connection THEN 400 is returned."""
+    api_client, _ = test_client_and_store
+    response = api_client.post("/api/config/test-servicenow")
+    assert response.status_code == 400
+    assert "ServiceNow" in response.json()["detail"]
+
+
+def test_test_servicenow_with_saved_config_returns_connection_result(test_client_and_store):
+    """GIVEN a saved ServiceNow config WHEN testing connection THEN 200 is returned with connection fields."""
+    api_client, _ = test_client_and_store
+    api_client.put("/api/config/servicenow", json=_build_servicenow_payload())
+    response = api_client.post("/api/config/test-servicenow")
+    assert response.status_code == 200
+    result = response.json()
+    assert "is_reachable" in result
+    assert "status_message" in result
+
+
+def test_test_jira_without_saved_config_returns_400(test_client_and_store):
+    """GIVEN no Jira config saved WHEN testing connection THEN 400 is returned."""
+    api_client, _ = test_client_and_store
+    response = api_client.post("/api/config/test-jira")
+    assert response.status_code == 400
+    assert "Jira" in response.json()["detail"]
+
+
+def test_test_jira_with_saved_config_returns_connection_result(test_client_and_store):
+    """GIVEN a saved Jira config WHEN testing connection THEN 200 is returned with connection fields."""
+    api_client, _ = test_client_and_store
+    api_client.put("/api/config/jira", json=_build_jira_payload())
+    response = api_client.post("/api/config/test-jira")
+    assert response.status_code == 200
+    result = response.json()
+    assert "is_reachable" in result
+    assert "status_message" in result
+
+
+def test_test_notification_for_nonexistent_channel_returns_404(test_client_and_store):
+    """GIVEN no channel with the given name WHEN testing notification THEN 404 is returned."""
+    api_client, _ = test_client_and_store
+    # Ensure a config bundle exists so the 404 is about the missing channel, not missing config.
+    api_client.get("/api/config")
+    response = api_client.post("/api/config/test-notification/nonexistent-channel")
+    assert response.status_code == 404
+
+
+def test_test_notification_channel_returns_connection_result(test_client_and_store):
+    """GIVEN a saved channel WHEN testing it THEN 200 is returned with is_reachable and status_message."""
+    api_client, _ = test_client_and_store
+    api_client.post("/api/config/channels", json=_build_channel_payload("webex-ops", platform="webex"))
+    response = api_client.post("/api/config/test-notification/webex-ops")
+    assert response.status_code == 200
+    result = response.json()
+    assert "is_reachable" in result
+    assert "status_message" in result
+
+
+def test_get_servicenow_fields_without_saved_config_returns_400(test_client_and_store):
+    """GIVEN no ServiceNow config WHEN requesting field metadata THEN 400 is returned."""
+    api_client, _ = test_client_and_store
+    response = api_client.get("/api/config/servicenow/fields")
+    assert response.status_code == 400
+    assert "ServiceNow configuration" in response.json()["detail"]
+
+
+def test_get_servicenow_fields_returns_label_mapped_options(test_client_and_store, monkeypatch):
+    """GIVEN a saved ServiceNow config WHEN requesting field metadata THEN labeled options are returned."""
+    api_client, _ = test_client_and_store
+    api_client.put("/api/config/servicenow", json=_build_servicenow_payload())
+
+    import admin_console_api
+
+    monkeypatch.setattr(
+        admin_console_api,
+        "_fetch_servicenow_table_fields",
+        lambda config: [
+            admin_console_api.ServiceNowFieldOptionResponse(field_name="short_description", field_label="Short description"),
+            admin_console_api.ServiceNowFieldOptionResponse(field_name="u_requester_role", field_label="Requester role"),
+        ],
+    )
+    response = api_client.get("/api/config/servicenow/fields")
+    assert response.status_code == 200
+    field_options = response.json()
+    assert field_options[0]["field_name"] == "short_description"
+    assert field_options[0]["field_label"] == "Short description"
+
+
+def test_create_live_scenario_with_invalid_name_returns_400(test_client_and_store):
+    """GIVEN unsupported scenario name WHEN creating live scenario ticket THEN 400 is returned."""
+    api_client, _ = test_client_and_store
+    response = api_client.post("/api/test/live-scenarios/not-a-real-scenario")
+    assert response.status_code == 400
+    assert "Unsupported scenario" in response.json()["detail"]
+
+
+def test_create_live_scenario_creates_incident_with_expected_response_shape(test_client_and_store, monkeypatch):
+    """GIVEN saved ServiceNow config WHEN starting a live scenario THEN incident details are returned."""
+    api_client, _ = test_client_and_store
+    api_client.put("/api/config/servicenow", json=_build_servicenow_payload())
+
+    import admin_console_api
+
+    monkeypatch.setattr(
+        admin_console_api,
+        "_create_servicenow_incident_record",
+        lambda config, scenario_name: admin_console_api.LiveScenarioCreateResponse(
+            scenario_name=scenario_name,
+            incident_number="INC0012345",
+            incident_sys_id="1234567890abcdef",
+            expected_behavior="This ticket should pass validation and continue without Product Owner intervention.",
+        ),
+    )
+    response = api_client.post("/api/test/live-scenarios/ready_path")
+    assert response.status_code == 201
+    scenario_response = response.json()
+    assert scenario_response["scenario_name"] == "ready_path"
+    assert scenario_response["incident_number"] == "INC0012345"
+
+
+def test_build_live_scenario_payload_keeps_ready_path_context_when_description_field_missing():
+    """GIVEN no description mapping WHEN building ready scenario payload THEN title still carries validation context."""
+    import admin_console_api
+    from admin_console_models import ServiceNowConnectionConfig
+
+    service_now_config = ServiceNowConnectionConfig(
+        instance_url="https://example.service-now.com",
+        username="admin",
+        password="password",
+        field_title="short_description",
+        field_description="",
+    )
+
+    incident_payload = admin_console_api._build_live_scenario_ticket_payload(
+        service_now_config,
+        admin_console_api.LIVE_TEST_SCENARIO_READY_PATH,
+    )
+
+    assert "short_description" in incident_payload
+    assert "as a product owner" in incident_payload["short_description"].lower()
+    assert "acceptance criteria" in incident_payload["short_description"].lower()
+    assert "rate limit" in incident_payload["short_description"].lower()
+    assert "rbac" in incident_payload["short_description"].lower()
+    assert "" not in incident_payload
+
+
+def test_build_live_scenario_payload_includes_dor_ready_persona_and_constraints():
+    """GIVEN ready scenario WHEN description mapping exists THEN payload includes persona and system constraints."""
+    import admin_console_api
+    from admin_console_models import ServiceNowConnectionConfig
+
+    service_now_config = ServiceNowConnectionConfig(
+        instance_url="https://example.service-now.com",
+        username="admin",
+        password="password",
+        field_title="short_description",
+        field_description="description",
+    )
+
+    incident_payload = admin_console_api._build_live_scenario_ticket_payload(
+        service_now_config,
+        admin_console_api.LIVE_TEST_SCENARIO_READY_PATH,
+    )
+
+    assert "description" in incident_payload
+    assert "as a product owner" in incident_payload["description"].lower()
+    assert "acceptance criteria" in incident_payload["description"].lower()
+    assert "dependency" in incident_payload["description"].lower()
+    assert "rate limit" in incident_payload["description"].lower()
+    assert "rbac" in incident_payload["description"].lower()
+
+
+# ── AI connection test endpoint tests ─────────────────────────────────────────
+
+
+import json as _json
+from unittest.mock import MagicMock, patch
+
+
+class _FakeHTTPResponse:
+    """Minimal urllib HTTP response stand-in for use inside with blocks."""
+
+    def __init__(self, body: str, status: int = 200) -> None:
+        self._body = body.encode("utf-8")
+        self.status = status
+
+    def read(self) -> bytes:
+        return self._body
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        pass
+
+
+def _make_anthropic_response(model: str) -> str:
+    """Build a minimal Anthropic Messages API response body."""
+    return _json.dumps({"id": "msg_test", "type": "message", "role": "assistant", "model": model, "content": []})
+
+
+def _make_openai_response(model: str) -> str:
+    """Build a minimal OpenAI Chat Completions API response body."""
+    return _json.dumps({"id": "chatcmpl-test", "object": "chat.completion", "model": model, "choices": []})
+
+
+def _make_gemini_response(model_version: str) -> str:
+    """Build a minimal Gemini generateContent API response body."""
+    return _json.dumps({"candidates": [], "modelVersion": model_version})
+
+
+def test_test_ai_anthropic_model_match_returns_success(test_client_and_store):
+    """GIVEN Anthropic returns a date-versioned form of the configured model
+    WHEN testing AI connection THEN is_reachable and is_model_match are both True."""
+    api_client, _ = test_client_and_store
+    fake_response = _FakeHTTPResponse(_make_anthropic_response("claude-sonnet-4-5-20251101"), 200)
+    with patch("urllib.request.urlopen", return_value=fake_response):
+        with patch.dict(os.environ, {"ANTHROPIC_API_KEY": "test-key"}):
+            response = api_client.post("/api/config/test-ai", json={
+                "ai_provider": "anthropic",
+                "model_name": "claude-sonnet-4.5",
+                "credential_reference": "FORGE_VAULT:ANTHROPIC_API_KEY",
+            })
+    assert response.status_code == 200
+    data = response.json()
+    assert data["is_reachable"] is True
+    assert data["is_model_match"] is True
+    assert data["configured_model"] == "claude-sonnet-4.5"
+    assert data["actual_model_used"] == "claude-sonnet-4-5-20251101"
+
+
+def test_test_ai_anthropic_different_tier_returns_model_mismatch(test_client_and_store):
+    """GIVEN Anthropic returns a different model tier (opus instead of sonnet)
+    WHEN testing AI connection THEN is_reachable is True but is_model_match is False."""
+    api_client, _ = test_client_and_store
+    fake_response = _FakeHTTPResponse(_make_anthropic_response("claude-opus-4-8-20251101"), 200)
+    with patch("urllib.request.urlopen", return_value=fake_response):
+        with patch.dict(os.environ, {"ANTHROPIC_API_KEY": "test-key"}):
+            response = api_client.post("/api/config/test-ai", json={
+                "ai_provider": "anthropic",
+                "model_name": "claude-sonnet-4.5",
+                "credential_reference": "FORGE_VAULT:ANTHROPIC_API_KEY",
+            })
+    assert response.status_code == 200
+    data = response.json()
+    assert data["is_reachable"] is True
+    assert data["is_model_match"] is False
+    assert "claude-opus" in data["actual_model_used"]
+
+
+def test_test_ai_openai_gpt41_mini_does_not_match_gpt41(test_client_and_store):
+    """GIVEN OpenAI returns gpt-4.1-mini when gpt-4.1 was configured
+    WHEN testing AI connection THEN is_model_match is False (mini is a different tier)."""
+    api_client, _ = test_client_and_store
+    fake_response = _FakeHTTPResponse(_make_openai_response("gpt-4.1-mini-2025-04-14"), 200)
+    with patch("urllib.request.urlopen", return_value=fake_response):
+        with patch.dict(os.environ, {"OPENAI_API_KEY": "test-key"}):
+            response = api_client.post("/api/config/test-ai", json={
+                "ai_provider": "openai",
+                "model_name": "gpt-4.1",
+                "credential_reference": "FORGE_VAULT:OPENAI_API_KEY",
+            })
+    assert response.status_code == 200
+    data = response.json()
+    assert data["is_reachable"] is True
+    assert data["is_model_match"] is False
+
+
+def test_test_ai_openai_model_with_date_suffix_matches(test_client_and_store):
+    """GIVEN OpenAI returns gpt-4.1 with a date suffix (not a tier change)
+    WHEN testing AI connection THEN is_model_match is True."""
+    api_client, _ = test_client_and_store
+    fake_response = _FakeHTTPResponse(_make_openai_response("gpt-4.1-2025-04-14"), 200)
+    with patch("urllib.request.urlopen", return_value=fake_response):
+        with patch.dict(os.environ, {"OPENAI_API_KEY": "test-key"}):
+            response = api_client.post("/api/config/test-ai", json={
+                "ai_provider": "openai",
+                "model_name": "gpt-4.1",
+                "credential_reference": "FORGE_VAULT:OPENAI_API_KEY",
+            })
+    assert response.status_code == 200
+    data = response.json()
+    assert data["is_reachable"] is True
+    assert data["is_model_match"] is True
+
+
+def test_test_ai_auth_failure_returns_not_reachable(test_client_and_store):
+    """GIVEN the API returns HTTP 401 WHEN testing AI connection THEN is_reachable is False."""
+    import urllib.error
+    api_client, _ = test_client_and_store
+    error_body = _json.dumps({"error": {"message": "Invalid API key."}}).encode("utf-8")
+    http_error = urllib.error.HTTPError(url=None, code=401, msg="Unauthorized", hdrs=None, fp=None)
+    http_error.read = lambda: error_body
+    with patch("urllib.request.urlopen", side_effect=http_error):
+        with patch.dict(os.environ, {"ANTHROPIC_API_KEY": "bad-key"}):
+            response = api_client.post("/api/config/test-ai", json={
+                "ai_provider": "anthropic",
+                "model_name": "claude-sonnet-4.5",
+                "credential_reference": "FORGE_VAULT:ANTHROPIC_API_KEY",
+            })
+    assert response.status_code == 200
+    data = response.json()
+    assert data["is_reachable"] is False
+    assert data["is_model_match"] is False
+    assert "401" in data["status_message"] or "Invalid API key" in data["status_message"]
+
+
+def test_test_ai_missing_api_key_returns_error_message(test_client_and_store):
+    """GIVEN no API key is set in the environment
+    WHEN testing AI connection THEN is_reachable is False with a helpful message."""
+    api_client, _ = test_client_and_store
+    # Remove the key from the environment so none can be resolved.
+    env_without_key = {k: v for k, v in os.environ.items() if k != "ANTHROPIC_API_KEY"}
+    with patch.dict(os.environ, env_without_key, clear=True):
+        response = api_client.post("/api/config/test-ai", json={
+            "ai_provider": "anthropic",
+            "model_name": "claude-sonnet-4.5",
+            "credential_reference": "",
+        })
+    assert response.status_code == 200
+    data = response.json()
+    assert data["is_reachable"] is False
+    assert "ANTHROPIC_API_KEY" in data["status_message"]
+
+
+def test_test_ai_unsupported_provider_returns_error_message(test_client_and_store):
+    """GIVEN an unsupported provider name WHEN testing AI connection THEN is_reachable is False."""
+    api_client, _ = test_client_and_store
+    response = api_client.post("/api/config/test-ai", json={
+        "ai_provider": "cohere",
+        "model_name": "command-r-plus",
+        "credential_reference": "",
+    })
+    assert response.status_code == 200
+    data = response.json()
+    assert data["is_reachable"] is False
+    assert "cohere" in data["status_message"].lower() or "unsupported" in data["status_message"].lower()
+
+
+def test_test_ai_gemini_preview_suffix_matches(test_client_and_store):
+    """GIVEN Gemini returns a preview-qualified version of the configured model
+    WHEN testing AI connection THEN is_model_match is True (preview is an allowed suffix)."""
+    api_client, _ = test_client_and_store
+    fake_response = _FakeHTTPResponse(_make_gemini_response("gemini-2-5-pro-preview-06-05"), 200)
+    with patch("urllib.request.urlopen", return_value=fake_response):
+        with patch.dict(os.environ, {"GEMINI_API_KEY": "test-key"}):
+            response = api_client.post("/api/config/test-ai", json={
+                "ai_provider": "gemini",
+                "model_name": "gemini-2.5-pro",
+                "credential_reference": "FORGE_VAULT:GEMINI_API_KEY",
+            })
+    assert response.status_code == 200
+    data = response.json()
+    assert data["is_reachable"] is True
+    assert data["is_model_match"] is True
+
+
+def test_test_ai_gemini_flash_does_not_match_pro(test_client_and_store):
+    """GIVEN Gemini returns gemini-2.5-flash when gemini-2.5-pro was configured
+    WHEN testing AI connection THEN is_model_match is False (flash is a different tier)."""
+    api_client, _ = test_client_and_store
+    fake_response = _FakeHTTPResponse(_make_gemini_response("gemini-2-5-flash"), 200)
+    with patch("urllib.request.urlopen", return_value=fake_response):
+        with patch.dict(os.environ, {"GEMINI_API_KEY": "test-key"}):
+            response = api_client.post("/api/config/test-ai", json={
+                "ai_provider": "gemini",
+                "model_name": "gemini-2.5-pro",
+                "credential_reference": "FORGE_VAULT:GEMINI_API_KEY",
+            })
+    assert response.status_code == 200
+    data = response.json()
+    assert data["is_reachable"] is True
+    assert data["is_model_match"] is False
+
+
+# ── AI model discovery endpoint tests ──────────────────────────────────────────
+
+
+def _make_anthropic_models_response(*model_ids: str) -> str:
+    """Build a minimal Anthropic GET /v1/models list response body."""
+    return _json.dumps({
+        "data": [{"type": "model", "id": model_id, "display_name": model_id} for model_id in model_ids],
+        "has_more": False,
+    })
+
+
+def _make_openai_models_response(*model_ids: str) -> str:
+    """Build a minimal OpenAI GET /v1/models list response body."""
+    return _json.dumps({
+        "object": "list",
+        "data": [{"id": model_id, "object": "model"} for model_id in model_ids],
+    })
+
+
+def _make_gemini_models_response(*name_method_pairs: tuple[str, list[str]]) -> str:
+    """Build a minimal Gemini GET /v1beta/models list response body.
+
+    Each pair is (resource_name, supported_generation_methods).
+    """
+    return _json.dumps({
+        "models": [
+            {"name": resource_name, "supportedGenerationMethods": supported_methods}
+            for resource_name, supported_methods in name_method_pairs
+        ]
+    })
+
+
+def test_list_models_anthropic_returns_model_ids(test_client_and_store):
+    """GIVEN Anthropic returns a list of models
+    WHEN the model-discovery endpoint is called THEN every model id is returned with no error."""
+    api_client, _ = test_client_and_store
+    fake_response = _FakeHTTPResponse(
+        _make_anthropic_models_response("claude-opus-4-8-20251101", "claude-3-5-haiku-20241022"),
+        200,
+    )
+    with patch("urllib.request.urlopen", return_value=fake_response):
+        with patch.dict(os.environ, {"ANTHROPIC_API_KEY": "test-key"}):
+            response = api_client.post("/api/config/ai-models", json={
+                "ai_provider": "anthropic",
+                "credential_reference": "FORGE_VAULT:ANTHROPIC_API_KEY",
+            })
+    assert response.status_code == 200
+    data = response.json()
+    assert data["error_message"] is None
+    assert data["models"] == ["claude-opus-4-8-20251101", "claude-3-5-haiku-20241022"]
+
+
+def test_list_models_openai_filters_to_chat_models(test_client_and_store):
+    """GIVEN OpenAI returns chat, reasoning, embedding, and audio models
+    WHEN listing models THEN only chat/reasoning models survive (no embeddings or whisper)."""
+    api_client, _ = test_client_and_store
+    fake_response = _FakeHTTPResponse(
+        _make_openai_models_response("gpt-4.1", "o3", "text-embedding-3-small", "whisper-1"),
+        200,
+    )
+    with patch("urllib.request.urlopen", return_value=fake_response):
+        with patch.dict(os.environ, {"OPENAI_API_KEY": "test-key"}):
+            response = api_client.post("/api/config/ai-models", json={
+                "ai_provider": "openai",
+                "credential_reference": "FORGE_VAULT:OPENAI_API_KEY",
+            })
+    assert response.status_code == 200
+    data = response.json()
+    assert data["error_message"] is None
+    assert "gpt-4.1" in data["models"]
+    assert "o3" in data["models"]
+    assert "text-embedding-3-small" not in data["models"]
+    assert "whisper-1" not in data["models"]
+
+
+def test_list_models_gemini_filters_generatecontent_and_strips_prefix(test_client_and_store):
+    """GIVEN Gemini returns generative and embedding models
+    WHEN listing models THEN only generateContent models survive and the models/ prefix is stripped."""
+    api_client, _ = test_client_and_store
+    fake_response = _FakeHTTPResponse(
+        _make_gemini_models_response(
+            ("models/gemini-2.5-pro", ["generateContent", "countTokens"]),
+            ("models/embedding-001", ["embedContent"]),
+        ),
+        200,
+    )
+    with patch("urllib.request.urlopen", return_value=fake_response):
+        with patch.dict(os.environ, {"GEMINI_API_KEY": "test-key"}):
+            response = api_client.post("/api/config/ai-models", json={
+                "ai_provider": "gemini",
+                "credential_reference": "FORGE_VAULT:GEMINI_API_KEY",
+            })
+    assert response.status_code == 200
+    data = response.json()
+    assert data["error_message"] is None
+    assert data["models"] == ["gemini-2.5-pro"]
+
+
+def test_list_models_invalid_key_surfaces_error(test_client_and_store):
+    """GIVEN the provider returns HTTP 401
+    WHEN listing models THEN models is empty and error_message explains the failure (not swallowed)."""
+    import urllib.error
+    api_client, _ = test_client_and_store
+    error_body = _json.dumps({"error": {"message": "invalid x-api-key"}}).encode("utf-8")
+    http_error = urllib.error.HTTPError(url=None, code=401, msg="Unauthorized", hdrs=None, fp=None)
+    http_error.read = lambda: error_body
+    with patch("urllib.request.urlopen", side_effect=http_error):
+        with patch.dict(os.environ, {"ANTHROPIC_API_KEY": "bad-key"}):
+            response = api_client.post("/api/config/ai-models", json={
+                "ai_provider": "anthropic",
+                "credential_reference": "FORGE_VAULT:ANTHROPIC_API_KEY",
+            })
+    assert response.status_code == 200
+    data = response.json()
+    assert data["models"] == []
+    assert data["error_message"] is not None
+    assert "401" in data["error_message"] or "invalid" in data["error_message"].lower()
+
+
+def test_list_models_missing_key_returns_helpful_error(test_client_and_store):
+    """GIVEN no API key is resolvable
+    WHEN listing models THEN error_message names the expected environment variable."""
+    api_client, _ = test_client_and_store
+    env_without_key = {k: v for k, v in os.environ.items() if k != "ANTHROPIC_API_KEY"}
+    with patch.dict(os.environ, env_without_key, clear=True):
+        response = api_client.post("/api/config/ai-models", json={
+            "ai_provider": "anthropic",
+            "credential_reference": "",
+        })
+    assert response.status_code == 200
+    data = response.json()
+    assert data["models"] == []
+    assert "ANTHROPIC_API_KEY" in data["error_message"]
+
+
+def test_list_models_unsupported_provider_returns_error(test_client_and_store):
+    """GIVEN an unsupported provider WHEN listing models THEN error_message flags it as unsupported."""
+    api_client, _ = test_client_and_store
+    response = api_client.post("/api/config/ai-models", json={
+        "ai_provider": "cohere",
+        "credential_reference": "",
+    })
+    assert response.status_code == 200
+    data = response.json()
+    assert data["models"] == []
+    assert "cohere" in data["error_message"].lower() or "unsupported" in data["error_message"].lower()
+
+
+def test_list_models_with_stored_sentinel_resolves_from_db(test_client_and_store):
+    """GIVEN a raw key already stored in the DB
+    WHEN listing models with the __KEY_STORED__ sentinel THEN the stored key is used for the call."""
+    api_client, _ = test_client_and_store
+    raw_key = "StoredKeyForModelListing123"
+    save_payload = _build_runtime_payload()
+    save_payload["ai_runtime"]["ai_provider"] = "anthropic"
+    save_payload["ai_runtime"]["credential_reference"] = raw_key
+    api_client.put("/api/config/runtime", json=save_payload)
+
+    fake_response = _FakeHTTPResponse(_make_anthropic_models_response("claude-opus-4-8-20251101"), 200)
+    with patch("urllib.request.urlopen", return_value=fake_response) as mock_urlopen:
+        response = api_client.post("/api/config/ai-models", json={
+            "ai_provider": "anthropic",
+            "credential_reference": "__KEY_STORED__",
+        })
+    assert response.status_code == 200
+    data = response.json()
+    assert data["error_message"] is None
+    assert data["models"] == ["claude-opus-4-8-20251101"]
+    assert mock_urlopen.called
+
+
+# ── API key obfuscation / sentinel tests ───────────────────────────────────────
+
+
+def test_put_runtime_raw_api_key_is_obfuscated_in_store(test_client_and_store):
+    """GIVEN a raw API key typed into the credential field
+    WHEN saving runtime config THEN the value stored in the DB starts with RAW_KEY: (never plaintext).
+    The HTTP response must return the __KEY_STORED__ sentinel so the raw key is never sent over the wire."""
+    api_client, store = test_client_and_store
+    raw_key = "AlzaSyCjewSomeRealKey123"
+    payload = _build_runtime_payload()
+    payload["ai_runtime"]["credential_reference"] = raw_key
+    response = api_client.put("/api/config/runtime", json=payload)
+    assert response.status_code == 200
+    data = response.json()
+    # Frontend receives the sentinel, not the raw key.
+    assert data["ai_runtime"]["credential_reference"] == "__KEY_STORED__"
+    # The raw value must NOT appear anywhere in the serialised response.
+    assert raw_key not in _json.dumps(data)
+    # The stored value must be obfuscated with the RAW_KEY: prefix.
+    saved_config = store.get_active_config()
+    assert saved_config is not None
+    stored_credential = saved_config.runtime.ai_runtime.credential_reference
+    assert stored_credential.startswith("RAW_KEY:")
+    assert raw_key not in stored_credential
+
+
+def test_put_runtime_sentinel_preserves_existing_stored_key(test_client_and_store):
+    """GIVEN a raw key already saved in the DB
+    WHEN saving runtime config with __KEY_STORED__ as credential_reference
+    THEN the existing stored key is preserved unchanged."""
+    api_client, store = test_client_and_store
+    raw_key = "OriginalRawKey456"
+    # First save — persists the raw key obfuscated.
+    first_payload = _build_runtime_payload()
+    first_payload["ai_runtime"]["credential_reference"] = raw_key
+    api_client.put("/api/config/runtime", json=first_payload)
+
+    saved_after_first = store.get_active_config()
+    assert saved_after_first is not None
+    stored_obfuscated = saved_after_first.runtime.ai_runtime.credential_reference
+    assert stored_obfuscated.startswith("RAW_KEY:")
+
+    # Second save — frontend sends sentinel meaning "keep the stored key".
+    sentinel_payload = _build_runtime_payload()
+    sentinel_payload["ai_runtime"]["credential_reference"] = "__KEY_STORED__"
+    response = api_client.put("/api/config/runtime", json=sentinel_payload)
+    assert response.status_code == 200
+
+    saved_after_second = store.get_active_config()
+    assert saved_after_second is not None
+    # The stored value must be identical to what was stored after the first save.
+    assert saved_after_second.runtime.ai_runtime.credential_reference == stored_obfuscated
+
+
+def test_test_ai_with_stored_sentinel_resolves_from_db(test_client_and_store):
+    """GIVEN a raw key already stored in the DB
+    WHEN the test-ai endpoint receives __KEY_STORED__ as credential_reference
+    THEN the backend loads the stored key and uses it for the provider test (not a blank key)."""
+    import base64
+    api_client, _ = test_client_and_store
+
+    raw_key = "StoredKeyForTestEndpoint789"
+    # Pre-save the obfuscated key directly via the runtime config endpoint.
+    save_payload = _build_runtime_payload()
+    save_payload["ai_runtime"]["ai_provider"] = "anthropic"
+    save_payload["ai_runtime"]["credential_reference"] = raw_key
+    api_client.put("/api/config/runtime", json=save_payload)
+
+    # Now test with the sentinel — the backend must resolve the stored key.
+    fake_response = _FakeHTTPResponse(_make_anthropic_response("claude-sonnet-4-5-20251101"), 200)
+    with patch("urllib.request.urlopen", return_value=fake_response) as mock_urlopen:
+        response = api_client.post("/api/config/test-ai", json={
+            "ai_provider": "anthropic",
+            "model_name": "claude-sonnet-4.5",
+            "credential_reference": "__KEY_STORED__",
+        })
+
+    assert response.status_code == 200
+    data = response.json()
+    assert data["is_reachable"] is True
+    # Verify the actual HTTP call was made (i.e., the key was resolved, not rejected).
+    assert mock_urlopen.called
+
+
+def test_obfuscation_roundtrip_decodes_to_original_key():
+    """GIVEN a raw API key WHEN obfuscated then deobfuscated THEN the original key is recovered."""
+    from admin_console_api import _obfuscate_raw_api_key, _deobfuscate_stored_api_key
+    original_key = "AlzaSyCjew-SomeRealAPIKey-12345"
+    obfuscated = _obfuscate_raw_api_key(original_key)
+    assert obfuscated.startswith("RAW_KEY:")
+    assert original_key not in obfuscated  # Must not appear in plaintext.
+    recovered = _deobfuscate_stored_api_key(obfuscated)
+    assert recovered == original_key
+
+
+def test_seed_servicenow_config_from_environment_populates_active_config(monkeypatch):
+    """GIVEN ServiceNow env secrets and an empty store WHEN seeding THEN the active config gets
+    the ServiceNow connection settings (prefers admin creds + clean instance URL)."""
+    import tempfile
+    from admin_console_api import _seed_servicenow_config_from_environment
+    from admin_console_store import AdminConsoleStore
+
+    with tempfile.TemporaryDirectory() as temporary_directory:
+        store = AdminConsoleStore(database_path=f"{temporary_directory}/admin.sqlite3")
+        monkeypatch.setenv("SERVICE_NOW_INSTANCE_URL", "https://dev123.service-now.com")
+        monkeypatch.setenv("SNOW_DEV_ADMIN_USERNAME", "admin")
+        monkeypatch.setenv("SNOW_DEV_ADMIN_PASSWORD", "s3cret")
+
+        _seed_servicenow_config_from_environment(store)
+
+        active_config = store.get_active_config()
+        assert active_config is not None
+        assert active_config.servicenow is not None
+        assert active_config.servicenow.instance_url == "https://dev123.service-now.com"
+        assert active_config.servicenow.username == "admin"
+        assert active_config.servicenow.password == "s3cret"
+        assert active_config.servicenow.table_name == "incident"
+
+
+def test_seed_servicenow_config_noop_without_environment(monkeypatch):
+    """GIVEN no ServiceNow env credentials WHEN seeding THEN nothing is written."""
+    import tempfile
+    from admin_console_api import _seed_servicenow_config_from_environment
+    from admin_console_store import AdminConsoleStore
+
+    for env_var in (
+        "SERVICE_NOW_INSTANCE_URL", "SNOW_DEV_ADMIN_URL",
+        "SNOW_DEV_ADMIN_USERNAME", "SERVICE_NOW_USERNAME",
+        "SNOW_DEV_ADMIN_PASSWORD", "SERVICE_NOW_PASSWORD",
+    ):
+        monkeypatch.delenv(env_var, raising=False)
+
+    with tempfile.TemporaryDirectory() as temporary_directory:
+        store = AdminConsoleStore(database_path=f"{temporary_directory}/admin.sqlite3")
+        _seed_servicenow_config_from_environment(store)
+        active_config = store.get_active_config()
+        assert active_config is None or active_config.servicenow is None
+
+
+def test_seed_jira_config_from_environment_populates_active_config(monkeypatch):
+    """GIVEN Jira env secrets and an empty store WHEN seeding THEN the active config gets the
+    Jira connection settings (base URL, username, API token, project key)."""
+    import tempfile
+    from admin_console_api import _seed_jira_config_from_environment
+    from admin_console_store import AdminConsoleStore
+
+    with tempfile.TemporaryDirectory() as temporary_directory:
+        store = AdminConsoleStore(database_path=f"{temporary_directory}/admin.sqlite3")
+        monkeypatch.setenv("JIRA_BASE_URL", "https://example.atlassian.net")
+        monkeypatch.setenv("JIRA_USERNAME", "ci@example.com")
+        monkeypatch.setenv("JIRA_API_TOKEN", "jira-token")
+        monkeypatch.setenv("JIRA_PROJECT_KEY", "SBRO")
+
+        _seed_jira_config_from_environment(store)
+
+        active_config = store.get_active_config()
+        assert active_config is not None
+        assert active_config.jira is not None
+        assert active_config.jira.base_url == "https://example.atlassian.net"
+        assert active_config.jira.username == "ci@example.com"
+        assert active_config.jira.api_token == "jira-token"
+        assert active_config.jira.project_key == "SBRO"
+
+
+def test_seed_jira_config_noop_without_environment(monkeypatch):
+    """GIVEN no Jira env credentials WHEN seeding THEN nothing is written."""
+    import tempfile
+    from admin_console_api import _seed_jira_config_from_environment
+    from admin_console_store import AdminConsoleStore
+
+    for env_var in ("JIRA_BASE_URL", "JIRA_USERNAME", "JIRA_API_TOKEN", "JIRA_PROJECT_KEY"):
+        monkeypatch.delenv(env_var, raising=False)
+
+    with tempfile.TemporaryDirectory() as temporary_directory:
+        store = AdminConsoleStore(database_path=f"{temporary_directory}/admin.sqlite3")
+        _seed_jira_config_from_environment(store)
+        active_config = store.get_active_config()
+        assert active_config is None or active_config.jira is None

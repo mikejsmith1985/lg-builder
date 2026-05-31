@@ -1,0 +1,978 @@
+"""
+Data models for the Python admin console control plane.
+
+These models describe the configurable workflow rules, watchers, notification routes,
+and stop-event records that sit on top of the POC runtime.
+"""
+
+from __future__ import annotations
+
+from dataclasses import asdict, dataclass, field
+from datetime import datetime, timezone
+from enum import Enum
+from typing import Any, Optional
+from uuid import uuid4
+
+
+DEFAULT_WORKFLOW_NAME = "default"
+DEFAULT_WORKFLOW_DESCRIPTION = "Default workflow configuration mirroring the current POC behavior."
+DEFAULT_GAP_FALLBACK_QUESTION = (
+    "What additional business context, edge cases, permissions, or workflow details are needed "
+    "to make this request implementation-ready?"
+)
+DEFAULT_CHECKPOINT_DIRECTORY = ".hitl_checkpoints"
+LEGACY_HUMAN_WAIT_TIMEOUT_SECONDS = 300.0
+LEGACY_MAX_AUTO_RESUME_ATTEMPTS = 3
+DEFAULT_STORAGE_FILE_NAME = "admin_console.sqlite3"
+WORKFLOW_STEP_INTAKE = "intake"
+WORKFLOW_STEP_VALIDATION = "validation"
+WORKFLOW_STEP_GAP_ANALYSIS = "gap_analysis"
+WORKFLOW_STEP_HITL_PAUSE = "hitl_pause"
+WORKFLOW_STEP_JIRA_CREATE = "jira_create"
+WORKFLOW_STEP_SERVICENOW_WRITEBACK = "servicenow_writeback"
+ALLOWED_WORKFLOW_STEP_IDS = frozenset(
+    {
+        WORKFLOW_STEP_INTAKE,
+        WORKFLOW_STEP_VALIDATION,
+        WORKFLOW_STEP_GAP_ANALYSIS,
+        WORKFLOW_STEP_HITL_PAUSE,
+        WORKFLOW_STEP_JIRA_CREATE,
+        WORKFLOW_STEP_SERVICENOW_WRITEBACK,
+    }
+)
+
+
+class WorkflowResponseAction(str, Enum):
+    """Actions a human can take when a workflow pauses."""
+
+    APPROVE = "approve"
+    REJECT = "reject"
+    MODIFY = "modify"
+
+
+@dataclass(frozen=True)
+class ValidationConstraintRuleDefinition:
+    """A single configurable system-constraint rule for Definition of Ready checks."""
+
+    rule_name: str
+    relevance_keywords: tuple[str, ...]
+    satisfaction_keywords: tuple[str, ...]
+    missing_reason: str
+
+
+@dataclass(frozen=True)
+class GapQuestionTemplateDefinition:
+    """A configurable clarification question template for missing requirements."""
+
+    criterion_name: str
+    question_text: str
+    existing_info_keywords: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class WorkflowRuleSetDefinition:
+    """The rule bundle used by the validator, gap generator, and related workflow steps."""
+
+    validation_min_llm_words: int
+    validation_business_value_keywords: tuple[str, ...]
+    validation_user_persona_keywords: tuple[str, ...]
+    validation_acceptance_keywords: tuple[str, ...]
+    validation_acceptance_structure_tokens: tuple[str, ...]
+    validation_constraint_rules: tuple[ValidationConstraintRuleDefinition, ...]
+    gap_max_questions: int
+    gap_fallback_question: str
+    gap_question_templates: tuple[GapQuestionTemplateDefinition, ...]
+    intake_priority_map: dict[str, str]
+    intake_default_priority: str
+    intake_default_category: str
+    intake_default_requester_name: str
+    intake_default_requester_role: str
+    runner_poll_interval_seconds: float
+    runner_human_wait_timeout_seconds: float
+    runner_max_auto_resume_attempts: int
+    checkpoint_directory: str
+    writeback_ready_comment: str
+    writeback_ready_state: str
+
+    @classmethod
+    def from_default_poc_behavior(cls) -> WorkflowRuleSetDefinition:
+        """Create a rule set that matches the current hardcoded POC behavior."""
+        return cls(
+            validation_min_llm_words=5,
+            validation_business_value_keywords=(
+                "business value",
+                "roi",
+                "impact",
+                "revenue",
+                "cost",
+                "savings",
+                "customer trust",
+                "efficiency",
+                "productivity",
+            ),
+            validation_user_persona_keywords=(
+                "as a ",
+                "as an ",
+                "persona",
+                "stakeholder",
+                "support specialist",
+                "product owner",
+            ),
+            validation_acceptance_keywords=(
+                "acceptance criteria",
+                "shall",
+                "must",
+                "should",
+                "given",
+                "when",
+                "then",
+            ),
+            validation_acceptance_structure_tokens=("1)", "2)", "3)", "1.", "- "),
+            validation_constraint_rules=(
+                ValidationConstraintRuleDefinition(
+                    rule_name="API Dependency Constraint",
+                    relevance_keywords=("api", "integration", "endpoint", "webhook", "service"),
+                    satisfaction_keywords=("depends on", "dependency", "rate limit", "throttle", "sla"),
+                    missing_reason="API integration is mentioned without dependency or limit constraints.",
+                ),
+                ValidationConstraintRuleDefinition(
+                    rule_name="Data Volume Constraint",
+                    relevance_keywords=("sync", "batch", "import", "export", "records", "volume", "migration"),
+                    satisfaction_keywords=(
+                        "per minute",
+                        "batch size",
+                        "throughput",
+                        "pagination",
+                        "latency",
+                        "timeout",
+                    ),
+                    missing_reason="Data movement is mentioned without volume or performance limits.",
+                ),
+                ValidationConstraintRuleDefinition(
+                    rule_name="Compliance Constraint",
+                    relevance_keywords=("customer", "pii", "payment", "sensitive", "security", "audit"),
+                    satisfaction_keywords=("encryption", "retention", "mask", "rbac", "compliance", "gdpr", "hipaa"),
+                    missing_reason="Sensitive data context is present without compliance or security controls.",
+                ),
+            ),
+            gap_max_questions=4,
+            gap_fallback_question=DEFAULT_GAP_FALLBACK_QUESTION,
+            gap_question_templates=(
+                GapQuestionTemplateDefinition(
+                    criterion_name="Business Value",
+                    question_text="What specific business impact should this change deliver, and how will success be measured?",
+                    existing_info_keywords=("business value", "business impact", "roi", "savings", "revenue"),
+                ),
+                GapQuestionTemplateDefinition(
+                    criterion_name="User Persona",
+                    question_text="Which primary user role owns this workflow, and what permission boundaries apply to that role?",
+                    existing_info_keywords=("as a ", "as an ", "user persona", "stakeholder", "role"),
+                ),
+                GapQuestionTemplateDefinition(
+                    criterion_name="Acceptance Criteria",
+                    question_text="What testable outcomes are required, including edge cases across the workflow path?",
+                    existing_info_keywords=("acceptance criteria", "given", "when", "then", "testable"),
+                ),
+                GapQuestionTemplateDefinition(
+                    criterion_name="System Constraints",
+                    question_text="What system dependencies, permissions, or integration constraints must be respected?",
+                    existing_info_keywords=("dependency", "constraint", "integration", "api", "permission"),
+                ),
+            ),
+            intake_priority_map={
+                "1": "Critical",
+                "2": "High",
+                "3": "Medium",
+                "4": "Low",
+                "5": "Planning",
+            },
+            intake_default_priority="Medium",
+            intake_default_category="uncategorized",
+            intake_default_requester_name="Unknown Requester",
+            intake_default_requester_role="Unspecified",
+            runner_poll_interval_seconds=15.0,
+            runner_human_wait_timeout_seconds=0.0,
+            runner_max_auto_resume_attempts=0,
+            checkpoint_directory=DEFAULT_CHECKPOINT_DIRECTORY,
+            writeback_ready_comment="DOR Met, proceed to dev",
+            writeback_ready_state="2",
+        )
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize the rule set to a JSON-friendly dictionary."""
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, payload: dict[str, Any]) -> WorkflowRuleSetDefinition:
+        """Rehydrate a rule set from a JSON-compatible payload."""
+        validation_constraint_rules = tuple(
+            ValidationConstraintRuleDefinition(
+                rule_name=rule_payload["rule_name"],
+                relevance_keywords=tuple(rule_payload["relevance_keywords"]),
+                satisfaction_keywords=tuple(rule_payload["satisfaction_keywords"]),
+                missing_reason=rule_payload["missing_reason"],
+            )
+            for rule_payload in payload.get("validation_constraint_rules", [])
+        )
+        gap_question_templates = tuple(
+            GapQuestionTemplateDefinition(
+                criterion_name=template_payload["criterion_name"],
+                question_text=template_payload["question_text"],
+                existing_info_keywords=tuple(template_payload["existing_info_keywords"]),
+            )
+            for template_payload in payload.get("gap_question_templates", [])
+        )
+        runner_human_wait_timeout_seconds = float(payload.get("runner_human_wait_timeout_seconds", 0.0))
+        runner_max_auto_resume_attempts = int(payload.get("runner_max_auto_resume_attempts", 0))
+        if (
+            runner_human_wait_timeout_seconds == LEGACY_HUMAN_WAIT_TIMEOUT_SECONDS
+            and runner_max_auto_resume_attempts == LEGACY_MAX_AUTO_RESUME_ATTEMPTS
+        ):
+            runner_human_wait_timeout_seconds = 0.0
+            runner_max_auto_resume_attempts = 0
+        return cls(
+            validation_min_llm_words=int(payload.get("validation_min_llm_words", 20)),
+            validation_business_value_keywords=tuple(payload.get("validation_business_value_keywords", ())),
+            validation_user_persona_keywords=tuple(payload.get("validation_user_persona_keywords", ())),
+            validation_acceptance_keywords=tuple(payload.get("validation_acceptance_keywords", ())),
+            validation_acceptance_structure_tokens=tuple(
+                payload.get("validation_acceptance_structure_tokens", ())
+            ),
+            validation_constraint_rules=validation_constraint_rules,
+            gap_max_questions=int(payload.get("gap_max_questions", 4)),
+            gap_fallback_question=str(payload.get("gap_fallback_question", DEFAULT_GAP_FALLBACK_QUESTION)),
+            gap_question_templates=gap_question_templates,
+            intake_priority_map=dict(payload.get("intake_priority_map", {})),
+            intake_default_priority=str(payload.get("intake_default_priority", "Medium")),
+            intake_default_category=str(payload.get("intake_default_category", "uncategorized")),
+            intake_default_requester_name=str(payload.get("intake_default_requester_name", "Unknown Requester")),
+            intake_default_requester_role=str(payload.get("intake_default_requester_role", "Unspecified")),
+            runner_poll_interval_seconds=float(payload.get("runner_poll_interval_seconds", 15.0)),
+            runner_human_wait_timeout_seconds=runner_human_wait_timeout_seconds,
+            runner_max_auto_resume_attempts=runner_max_auto_resume_attempts,
+            checkpoint_directory=str(payload.get("checkpoint_directory", DEFAULT_CHECKPOINT_DIRECTORY)),
+            writeback_ready_comment=str(payload.get("writeback_ready_comment", "DOR Met, proceed to dev")),
+            writeback_ready_state=str(payload.get("writeback_ready_state", "2")),
+        )
+
+
+@dataclass(frozen=True)
+class WorkflowWatcherDefinition:
+    """Configuration for a watcher that starts or monitors workflow runs."""
+
+    watcher_name: str
+    source_system: str
+    trigger_mode: str
+    trigger_query: str
+    is_enabled: bool = True
+    poll_interval_seconds: float = 15.0
+    metadata: dict[str, Any] = field(default_factory=dict)
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize the watcher definition to JSON-friendly data."""
+        return asdict(self)
+
+
+@dataclass(frozen=True)
+class WorkflowNotificationRouteDefinition:
+    """Configuration for a notification target such as Discord or email."""
+
+    route_name: str
+    channel_type: str
+    destination: str
+    is_enabled: bool = True
+    metadata: dict[str, Any] = field(default_factory=dict)
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize the notification route to JSON-friendly data."""
+        return asdict(self)
+
+
+@dataclass(frozen=True)
+class WorkflowDefinition:
+    """A named workflow that combines rule sets, watchers, and notification routes."""
+
+    workflow_name: str
+    description: str
+    rule_set: WorkflowRuleSetDefinition
+    watchers: tuple[WorkflowWatcherDefinition, ...] = field(default_factory=tuple)
+    notification_routes: tuple[WorkflowNotificationRouteDefinition, ...] = field(default_factory=tuple)
+    is_active: bool = True
+    version: int = 1
+    created_at: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
+    updated_at: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
+
+    @classmethod
+    def create_default(cls) -> WorkflowDefinition:
+        """Create the default workflow definition that mirrors the current POC."""
+        return cls(
+            workflow_name=DEFAULT_WORKFLOW_NAME,
+            description=DEFAULT_WORKFLOW_DESCRIPTION,
+            rule_set=WorkflowRuleSetDefinition.from_default_poc_behavior(),
+            watchers=(
+                WorkflowWatcherDefinition(
+                    watcher_name="servicenow_polling_watcher",
+                    source_system="ServiceNow",
+                    trigger_mode="polling",
+                    trigger_query="active=true",
+                    metadata={"ticket_limit": 10},
+                ),
+            ),
+            notification_routes=(
+                WorkflowNotificationRouteDefinition(
+                    route_name="discord_default",
+                    channel_type="discord_webhook",
+                    destination="https://discord.example.invalid/webhook",
+                    metadata={"purpose": "example"},
+                ),
+            ),
+        )
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize the workflow definition to JSON-friendly data."""
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, payload: dict[str, Any]) -> WorkflowDefinition:
+        """Rehydrate a workflow definition from JSON-compatible payload."""
+        rule_set = WorkflowRuleSetDefinition.from_dict(payload["rule_set"])
+        watchers = tuple(
+            WorkflowWatcherDefinition(
+                watcher_name=watcher_payload["watcher_name"],
+                source_system=watcher_payload["source_system"],
+                trigger_mode=watcher_payload["trigger_mode"],
+                trigger_query=watcher_payload["trigger_query"],
+                is_enabled=bool(watcher_payload.get("is_enabled", True)),
+                poll_interval_seconds=float(watcher_payload.get("poll_interval_seconds", 15.0)),
+                metadata=dict(watcher_payload.get("metadata", {})),
+            )
+            for watcher_payload in payload.get("watchers", [])
+        )
+        notification_routes = tuple(
+            WorkflowNotificationRouteDefinition(
+                route_name=route_payload["route_name"],
+                channel_type=route_payload["channel_type"],
+                destination=route_payload["destination"],
+                is_enabled=bool(route_payload.get("is_enabled", True)),
+                metadata=dict(route_payload.get("metadata", {})),
+            )
+            for route_payload in payload.get("notification_routes", [])
+        )
+        return cls(
+            workflow_name=str(payload["workflow_name"]),
+            description=str(payload["description"]),
+            rule_set=rule_set,
+            watchers=watchers,
+            notification_routes=notification_routes,
+            is_active=bool(payload.get("is_active", True)),
+            version=int(payload.get("version", 1)),
+            created_at=str(payload.get("created_at", datetime.now(timezone.utc).isoformat())),
+            updated_at=str(payload.get("updated_at", datetime.now(timezone.utc).isoformat())),
+        )
+
+
+@dataclass(frozen=True)
+class WorkflowStopEvent:
+    """A record that a workflow stopped and needs human action."""
+
+    workflow_name: str
+    stop_reason: str
+    stop_summary: str
+    checkpoint_id: str | None = None
+    stop_event_id: str = field(default_factory=lambda: f"stop_{uuid4().hex}")
+    requires_response: bool = True
+    created_at: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
+    payload: dict[str, Any] = field(default_factory=dict)
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize the stop event to JSON-friendly data."""
+        return asdict(self)
+
+
+@dataclass(frozen=True)
+class WorkflowStopResponse:
+    """A record of the action taken in response to a paused workflow."""
+
+    stop_event_id: str
+    responder_name: str
+    action: WorkflowResponseAction
+    notes: str
+    response_id: str = field(default_factory=lambda: f"response_{uuid4().hex}")
+    created_at: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
+    payload: dict[str, Any] = field(default_factory=dict)
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize the stop response to JSON-friendly data."""
+        response_payload = asdict(self)
+        response_payload["action"] = self.action.value
+        return response_payload
+
+
+# ── Execution log event type constants ───────────────────────────────────────
+
+LOG_EVENT_WORKFLOW_STARTED = "workflow_started"
+LOG_EVENT_WORKFLOW_RESUMED = "workflow_resumed"
+LOG_EVENT_WORKFLOW_COMPLETED = "workflow_completed"
+LOG_EVENT_WORKFLOW_FAILED = "workflow_failed"
+LOG_EVENT_DOR_VALIDATION = "dor_validation"
+LOG_EVENT_GAP_ANALYSIS = "gap_analysis"
+LOG_EVENT_HITL_CHECKPOINT = "hitl_checkpoint_created"
+LOG_EVENT_DISCORD_REPLY = "discord_reply_received"
+LOG_EVENT_LLM_CLASSIFIED = "llm_classified"
+LOG_EVENT_CHECKPOINT_RESOLVED = "checkpoint_resolved"
+LOG_EVENT_CLARIFICATION_SENT = "clarification_sent"
+LOG_EVENT_SLA_BREACH = "sla_breach"
+
+LOG_LEVEL_INFO = "info"
+LOG_LEVEL_SUCCESS = "success"
+LOG_LEVEL_WARNING = "warning"
+LOG_LEVEL_ERROR = "error"
+
+
+@dataclass(frozen=True)
+class WorkflowExecutionLogEntry:
+    """A single timestamped event in the workflow execution log.
+
+    Written by the workflow runner and bridge processes; read by the admin console
+    frontend to show a live conversation timeline for each ticket.
+    """
+
+    ticket_id: str
+    level: str
+    event_type: str
+    message: str
+    checkpoint_id: str | None = None
+    actor: str | None = None
+    detail: dict[str, Any] = field(default_factory=dict)
+    log_id: str = field(default_factory=lambda: f"log_{uuid4().hex[:12]}")
+    created_at: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+# ── Infrastructure connection configuration models ────────────────────────────
+
+
+@dataclass(frozen=True)
+class ServiceNowConnectionConfig:
+    """Full connection and field-mapping settings for a ServiceNow integration."""
+
+    instance_url: str
+    username: str
+    password: str
+    table_name: str = "incident"
+    poll_query_filter: str = "active=true"
+    poll_ticket_limit: int = 10
+    request_timeout_seconds: int = 20
+    field_title: str = "short_description"
+    field_description: str = "description"
+    field_requester_role: str = "u_requester_role"
+    writeback_ready_comment: str = "DOR Met, proceed to dev"
+    writeback_ready_state: str = "2"
+    webhook_secret: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize ServiceNow connection settings to JSON-friendly data."""
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, payload: dict[str, Any]) -> ServiceNowConnectionConfig:
+        """Rehydrate ServiceNow connection settings from a JSON-compatible payload."""
+        return cls(
+            instance_url=str(payload["instance_url"]),
+            username=str(payload["username"]),
+            password=str(payload["password"]),
+            table_name=str(payload.get("table_name", "incident")),
+            poll_query_filter=str(payload.get("poll_query_filter", "active=true")),
+            poll_ticket_limit=int(payload.get("poll_ticket_limit", 10)),
+            request_timeout_seconds=int(payload.get("request_timeout_seconds", 20)),
+            field_title=str(payload.get("field_title", "short_description")),
+            field_description=str(payload.get("field_description", "description")),
+            field_requester_role=str(payload.get("field_requester_role", "u_requester_role")),
+            writeback_ready_comment=str(payload.get("writeback_ready_comment", "DOR Met, proceed to dev")),
+            writeback_ready_state=str(payload.get("writeback_ready_state", "2")),
+            webhook_secret=str(payload.get("webhook_secret", "")),
+        )
+
+
+@dataclass(frozen=True)
+class LangfuseConfig:
+    """Langfuse LLM observability configuration.
+
+    When enabled, every workflow run is sent to Langfuse as a named trace so
+    operators can inspect prompts, responses, token usage, latency, and cost
+    in the Langfuse dashboard without reading container logs.
+    """
+
+    is_enabled: bool = False
+    public_key: str = ""
+    secret_key: str = ""
+    host: str = "https://cloud.langfuse.com"
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, payload: dict[str, Any]) -> LangfuseConfig:
+        return cls(
+            is_enabled=bool(payload.get("is_enabled", False)),
+            public_key=str(payload.get("public_key", "")),
+            secret_key=str(payload.get("secret_key", "")),
+            host=str(payload.get("host", "https://cloud.langfuse.com")),
+        )
+
+
+@dataclass(frozen=True)
+class JiraConnectionConfig:
+    """Full connection settings for a Jira project integration."""
+
+    base_url: str
+    username: str
+    api_token: str
+    project_key: str = "SDLC"
+    default_issue_type: str = "Story"
+    default_priority: str = "Medium"
+    api_version: str = "2"
+    auto_labels: list = field(default_factory=lambda: ["dbai-poc"])
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize Jira connection settings to JSON-friendly data."""
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, payload: dict[str, Any]) -> JiraConnectionConfig:
+        """Rehydrate Jira connection settings from a JSON-compatible payload."""
+        return cls(
+            base_url=str(payload["base_url"]),
+            username=str(payload["username"]),
+            api_token=str(payload["api_token"]),
+            project_key=str(payload.get("project_key", "SDLC")),
+            default_issue_type=str(payload.get("default_issue_type", "Story")),
+            default_priority=str(payload.get("default_priority", "Medium")),
+            api_version=str(payload.get("api_version", "2")),
+            auto_labels=list(payload.get("auto_labels", ["dbai-poc"])),
+        )
+
+
+@dataclass(frozen=True)
+class NotificationChannelConfig:
+    """Settings for a single notification channel such as Discord, Teams, or Slack."""
+
+    channel_name: str
+    platform: str
+    webhook_url: str
+    is_enabled: bool = True
+    notify_on_stop: bool = True
+    notify_on_complete: bool = False
+    notify_on_error: bool = True
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize notification channel settings to JSON-friendly data."""
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, payload: dict[str, Any]) -> NotificationChannelConfig:
+        """Rehydrate a notification channel config from a JSON-compatible payload."""
+        return cls(
+            channel_name=str(payload["channel_name"]),
+            platform=str(payload["platform"]),
+            webhook_url=str(payload["webhook_url"]),
+            is_enabled=bool(payload.get("is_enabled", True)),
+            notify_on_stop=bool(payload.get("notify_on_stop", True)),
+            notify_on_complete=bool(payload.get("notify_on_complete", False)),
+            notify_on_error=bool(payload.get("notify_on_error", True)),
+        )
+
+
+@dataclass(frozen=True)
+class RunnerConfig:
+    """Timing and checkpoint settings for the continuous workflow runner."""
+
+    poll_interval_seconds: float = 15.0
+    human_wait_timeout_seconds: float = 0.0
+    max_auto_resume_attempts: int = 0
+    checkpoint_directory: str = ".hitl_checkpoints"
+    environment_label: str = "development"
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize runner timing settings to JSON-friendly data."""
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, payload: dict[str, Any]) -> RunnerConfig:
+        """Rehydrate runner settings from a JSON-compatible payload, using defaults for missing keys."""
+        human_wait_timeout_seconds = float(payload.get("human_wait_timeout_seconds", 0.0))
+        max_auto_resume_attempts = int(payload.get("max_auto_resume_attempts", 0))
+        # Legacy configurations used the default pair 300/3; map to the new default pair 0/0.
+        if (
+            human_wait_timeout_seconds == LEGACY_HUMAN_WAIT_TIMEOUT_SECONDS
+            and max_auto_resume_attempts == LEGACY_MAX_AUTO_RESUME_ATTEMPTS
+        ):
+            human_wait_timeout_seconds = 0.0
+            max_auto_resume_attempts = 0
+        return cls(
+            poll_interval_seconds=float(payload.get("poll_interval_seconds", 15.0)),
+            human_wait_timeout_seconds=human_wait_timeout_seconds,
+            max_auto_resume_attempts=max_auto_resume_attempts,
+            checkpoint_directory=str(payload.get("checkpoint_directory", ".hitl_checkpoints")),
+            environment_label=str(payload.get("environment_label", "development")),
+        )
+
+
+_DEFAULT_DOR_LLM_PROMPT: str = (
+    "You are a strict Definition of Ready (DoR) validator for software work intake. "
+    "Judge whether the ticket genuinely satisfies each DoR criterion based on MEANING, "
+    "not on the presence of specific keywords — a clearly stated business outcome counts "
+    "as Business Value even if the word 'ROI' is absent. Respond with ONLY a JSON object "
+    "that conforms to this schema, with no prose and no markdown code fences:\n{schema}"
+)
+
+_DEFAULT_GAP_QUESTION_PROMPT: str = (
+    "You are a senior business analyst reviewing a software development intake ticket.\n\n"
+    "Ticket Title: {title}\n"
+    "Ticket Description: {description}\n\n"
+    "The Definition of Ready check found these criteria are NOT yet satisfied:\n"
+    "{criteria_list}\n\n"
+    "Write up to {count} specific clarification questions for the Product Owner.\n"
+    "Each question must:\n"
+    "- Directly reference details from this specific ticket (not be generic)\n"
+    "- Target one of the unsatisfied criteria listed above\n"
+    "- Be answerable in 1-3 sentences by the person who requested the work\n"
+    "- Give the development team enough information to begin implementation once answered\n\n"
+    "Return a numbered list only — no preamble, no explanation, nothing else:\n"
+    "1. [question]\n"
+    "2. [question]\n"
+)
+
+
+@dataclass(frozen=True)
+class ValidationKeywordConfig:
+    """Keyword lists, thresholds, and LLM prompts used by the DoR validator.
+
+    The two prompt fields are the actual system instructions given to the AI during
+    validation and gap-question generation. Operators can customise them in the admin
+    console (Workflow Editor → Gap Analysis Templates) to reflect their own DoR
+    standards without touching code.
+    """
+
+    business_value_keywords: list = field(
+        default_factory=lambda: ["business value", "roi", "impact", "revenue", "cost", "savings"]
+    )
+    user_persona_keywords: list = field(
+        default_factory=lambda: ["as a ", "as an ", "persona", "stakeholder"]
+    )
+    acceptance_criteria_keywords: list = field(
+        default_factory=lambda: ["acceptance criteria", "shall", "must", "given", "when", "then"]
+    )
+    min_words_for_llm: int = 20
+    max_gap_questions: int = 4
+    # LLM system prompts — editable in the admin console.
+    # {schema} is substituted at runtime with the JSON response schema.
+    dor_llm_prompt: str = _DEFAULT_DOR_LLM_PROMPT
+    # {title}, {description}, {criteria_list}, {count} are substituted at runtime.
+    gap_question_prompt: str = _DEFAULT_GAP_QUESTION_PROMPT
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize validation keyword settings to JSON-friendly data."""
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, payload: dict[str, Any]) -> ValidationKeywordConfig:
+        """Rehydrate validation settings from a JSON-compatible payload, using defaults for missing keys."""
+        return cls(
+            business_value_keywords=list(
+                payload.get("business_value_keywords", ["business value", "roi", "impact"])
+            ),
+            user_persona_keywords=list(
+                payload.get("user_persona_keywords", ["as a ", "as an ", "persona", "stakeholder"])
+            ),
+            acceptance_criteria_keywords=list(
+                payload.get(
+                    "acceptance_criteria_keywords",
+                    ["acceptance criteria", "shall", "must", "given", "when", "then"],
+                )
+            ),
+            min_words_for_llm=int(payload.get("min_words_for_llm", 20)),
+            max_gap_questions=int(payload.get("max_gap_questions", 4)),
+            dor_llm_prompt=str(payload.get("dor_llm_prompt", _DEFAULT_DOR_LLM_PROMPT)),
+            gap_question_prompt=str(payload.get("gap_question_prompt", _DEFAULT_GAP_QUESTION_PROMPT)),
+        )
+
+
+@dataclass(frozen=True)
+class ConversationPolicyConfig:
+    """Human-conversation policy that controls escalation and closure behavior for PO clarifications."""
+
+    primary_channel_platform: str = "discord"
+    response_sla_minutes: int = 60
+    escalation_sla_minutes: int = 240
+    is_auto_reject_enabled: bool = True
+    is_reopen_allowed: bool = True
+    multi_response_policy: str = "first_response_wins"
+    plain_language_guidance: str = (
+        "Ask one clear question at a time in plain language and wait for the Product Owner response."
+    )
+    # Optional dedicated escalation channel — when set, SLA tier-1 and auto-reject events
+    # are also posted here (e.g. a #sla-alerts Discord webhook). Falls back to the env var
+    # DISCORD_ESCALATION_WEBHOOK_URL when empty so operators can configure it either way.
+    escalation_channel_webhook_url: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize conversation-policy settings to JSON-friendly data."""
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, payload: dict[str, Any]) -> ConversationPolicyConfig:
+        """Rehydrate conversation-policy settings from a JSON-compatible payload."""
+        return cls(
+            primary_channel_platform=str(payload.get("primary_channel_platform", "discord")),
+            response_sla_minutes=int(payload.get("response_sla_minutes", 60)),
+            escalation_sla_minutes=int(payload.get("escalation_sla_minutes", 240)),
+            is_auto_reject_enabled=bool(payload.get("is_auto_reject_enabled", True)),
+            is_reopen_allowed=bool(payload.get("is_reopen_allowed", True)),
+            multi_response_policy=str(payload.get("multi_response_policy", "first_response_wins")),
+            plain_language_guidance=str(
+                payload.get(
+                    "plain_language_guidance",
+                    "Ask one clear question at a time in plain language and wait for the Product Owner response.",
+                )
+            ),
+            escalation_channel_webhook_url=str(payload.get("escalation_channel_webhook_url", "")),
+        )
+
+
+@dataclass(frozen=True)
+class AIRuntimeConfig:
+    """Runtime controls that define how the workflow invokes AI and integration adapters."""
+
+    integration_mode: str = "mcp"
+    ai_provider: str = "anthropic"
+    model_name: str = "claude-sonnet-4.5"
+    credential_reference: str = ""
+    system_prompt: str = "Validate readiness, ask clarifying questions, and keep explanations business-friendly."
+    temperature: float = 0.2
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize AI runtime settings to JSON-friendly data."""
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, payload: dict[str, Any]) -> AIRuntimeConfig:
+        """Rehydrate AI runtime settings from a JSON-compatible payload."""
+        return cls(
+            integration_mode=str(payload.get("integration_mode", "mcp")),
+            ai_provider=str(payload.get("ai_provider", "anthropic")),
+            model_name=str(payload.get("model_name", "claude-sonnet-4.5")),
+            credential_reference=str(payload.get("credential_reference", "")),
+            system_prompt=str(
+                payload.get(
+                    "system_prompt",
+                    "Validate readiness, ask clarifying questions, and keep explanations business-friendly.",
+                )
+            ),
+            temperature=float(payload.get("temperature", 0.2)),
+        )
+
+
+@dataclass(frozen=True)
+class RuntimeExperienceConfig:
+    """PO-facing runtime bundle for conversation policy and AI invocation defaults."""
+
+    is_enabled: bool = True
+    conversation_policy: ConversationPolicyConfig = field(default_factory=ConversationPolicyConfig)
+    ai_runtime: AIRuntimeConfig = field(default_factory=AIRuntimeConfig)
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize runtime experience settings to JSON-friendly data."""
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, payload: dict[str, Any]) -> RuntimeExperienceConfig:
+        """Rehydrate runtime experience settings from a JSON-compatible payload."""
+        return cls(
+            is_enabled=bool(payload.get("is_enabled", True)),
+            conversation_policy=ConversationPolicyConfig.from_dict(payload.get("conversation_policy") or {}),
+            ai_runtime=AIRuntimeConfig.from_dict(payload.get("ai_runtime") or {}),
+        )
+
+
+@dataclass(frozen=True)
+class WorkflowBlueprintConfig:
+    """Workflow Builder structure for selecting and ordering the fixed MVP workflow step catalog."""
+
+    pipeline_steps: list[str] = field(default_factory=list)
+    is_not_ready_path_enabled: bool = True
+    ready_path_steps: list[str] = field(default_factory=list)
+    not_ready_path_steps: list[str] = field(default_factory=list)
+
+    @classmethod
+    def default(cls) -> WorkflowBlueprintConfig:
+        """Return the default workflow blueprint matching existing intake/validation/gap/Jira flow behavior."""
+        return cls(
+            pipeline_steps=[
+                WORKFLOW_STEP_INTAKE,
+                WORKFLOW_STEP_VALIDATION,
+                WORKFLOW_STEP_GAP_ANALYSIS,
+                WORKFLOW_STEP_HITL_PAUSE,
+                WORKFLOW_STEP_JIRA_CREATE,
+                WORKFLOW_STEP_SERVICENOW_WRITEBACK,
+            ],
+            is_not_ready_path_enabled=True,
+            ready_path_steps=[WORKFLOW_STEP_JIRA_CREATE, WORKFLOW_STEP_SERVICENOW_WRITEBACK],
+            not_ready_path_steps=[WORKFLOW_STEP_GAP_ANALYSIS, WORKFLOW_STEP_HITL_PAUSE],
+        )
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize the workflow blueprint to JSON-friendly data."""
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, payload: dict[str, Any]) -> WorkflowBlueprintConfig:
+        """Rehydrate workflow blueprint settings from a JSON-compatible payload."""
+        if not payload:
+            return cls.default()
+        return cls(
+            pipeline_steps=list(payload.get("pipeline_steps", cls.default().pipeline_steps)),
+            is_not_ready_path_enabled=bool(
+                payload.get("is_not_ready_path_enabled", cls.default().is_not_ready_path_enabled)
+            ),
+            ready_path_steps=list(payload.get("ready_path_steps", cls.default().ready_path_steps)),
+            not_ready_path_steps=list(payload.get("not_ready_path_steps", cls.default().not_ready_path_steps)),
+        )
+
+
+# ── Field mapping configuration ────────────────────────────────────────────────
+# These dataclasses describe how ticket fields are read from ServiceNow and written to Jira
+# and back. Operators configure this in the admin console's Field Mapping screen; the runner
+# reads the stored config at startup and applies it during intake and writeback.
+
+
+@dataclass(frozen=True)
+class JiraFieldMappingEntry:
+    """One mapping from a workflow value to a specific Jira field."""
+
+    jira_field_key: str        # e.g. "summary", "customfield_10137"
+    source: str                # "ticket_title", "ticket_description", "acceptance_criteria",
+    #                            "snow_ticket_number", "po_responses"
+    label: str = ""            # human-readable label for the admin console UI
+    enabled: bool = True
+
+
+@dataclass(frozen=True)
+class SnowReadFieldEntry:
+    """One mapping from a ServiceNow source field to a normalized workflow field."""
+
+    snow_field_name: str       # e.g. "short_description", "description", "u_business_value"
+    maps_to: str               # "ticket_title", "ticket_description", "custom"
+    label: str = ""
+    enabled: bool = True
+
+
+@dataclass(frozen=True)
+class SnowWriteBackFieldEntry:
+    """One mapping from a workflow value back to a ServiceNow field on DOR writeback."""
+
+    snow_field_name: str       # e.g. "u_jira_key", "comments"
+    value_source: str          # "jira_issue_id", "jira_issue_url", "jira_comment"
+    label: str = ""
+    enabled: bool = True
+
+
+@dataclass(frozen=True)
+class FieldMappingConfig:
+    """Field-mapping configuration controlling how data flows between ServiceNow and Jira."""
+
+    jira_fields: tuple = field(default_factory=tuple)
+    snow_read_fields: tuple = field(default_factory=tuple)
+    snow_write_fields: tuple = field(default_factory=tuple)
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize field-mapping settings to JSON-friendly data."""
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> FieldMappingConfig:
+        """Rehydrate field-mapping settings from a JSON-compatible payload."""
+        return cls(
+            jira_fields=tuple(JiraFieldMappingEntry(**entry) for entry in data.get("jira_fields", [])),
+            snow_read_fields=tuple(SnowReadFieldEntry(**entry) for entry in data.get("snow_read_fields", [])),
+            snow_write_fields=tuple(SnowWriteBackFieldEntry(**entry) for entry in data.get("snow_write_fields", [])),
+        )
+
+    @classmethod
+    def default(cls) -> FieldMappingConfig:
+        """Return a sensible default mapping that mirrors the existing hardcoded field behavior."""
+        return cls(
+            jira_fields=(
+                JiraFieldMappingEntry("summary", "ticket_title", "Summary", True),
+                JiraFieldMappingEntry("description", "ticket_description", "Description", True),
+                JiraFieldMappingEntry("customfield_10137", "acceptance_criteria", "Acceptance Criteria", True),
+            ),
+            snow_read_fields=(
+                SnowReadFieldEntry("short_description", "ticket_title", "Short Description", True),
+                SnowReadFieldEntry("description", "ticket_description", "Description", True),
+            ),
+            snow_write_fields=(
+                SnowWriteBackFieldEntry("comments", "jira_comment", "Comments", True),
+            ),
+        )
+
+
+@dataclass(frozen=True)
+class AdminConsoleConfig:
+    """
+    Top-level config object combining all sub-configs for the workflow.
+
+    This is the single source of truth for a deployment's connection settings,
+    runner tuning, and notification routing — stored as one bundle so the entire
+    configuration can be version-controlled, audited, and swapped atomically.
+    """
+
+    config_id: str
+    config_name: str
+    is_active: bool = True
+    servicenow: Optional[ServiceNowConnectionConfig] = None
+    jira: Optional[JiraConnectionConfig] = None
+    langfuse: Optional[LangfuseConfig] = None
+    runner: RunnerConfig = field(default_factory=RunnerConfig)
+    validation: ValidationKeywordConfig = field(default_factory=ValidationKeywordConfig)
+    runtime: RuntimeExperienceConfig = field(default_factory=RuntimeExperienceConfig)
+    workflow_blueprint: WorkflowBlueprintConfig = field(default_factory=WorkflowBlueprintConfig.default)
+    # Typed as plain list so JSON round-trips remain simple; elements are NotificationChannelConfig.
+    notification_channels: list = field(default_factory=list)
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize the full admin config to a JSON-friendly dictionary."""
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, payload: dict[str, Any]) -> AdminConsoleConfig:
+        """Rehydrate a full admin config from a JSON-compatible payload."""
+        servicenow_data = payload.get("servicenow")
+        jira_data = payload.get("jira")
+        langfuse_data = payload.get("langfuse")
+        servicenow = ServiceNowConnectionConfig.from_dict(servicenow_data) if servicenow_data else None
+        jira = JiraConnectionConfig.from_dict(jira_data) if jira_data else None
+        langfuse = LangfuseConfig.from_dict(langfuse_data) if langfuse_data else None
+        runner = RunnerConfig.from_dict(payload.get("runner") or {})
+        validation = ValidationKeywordConfig.from_dict(payload.get("validation") or {})
+        runtime = RuntimeExperienceConfig.from_dict(payload.get("runtime") or {})
+        workflow_blueprint = WorkflowBlueprintConfig.from_dict(payload.get("workflow_blueprint") or {})
+        channels = [
+            NotificationChannelConfig.from_dict(channel_data)
+            for channel_data in payload.get("notification_channels", [])
+        ]
+        return cls(
+            config_id=str(payload["config_id"]),
+            config_name=str(payload["config_name"]),
+            is_active=bool(payload.get("is_active", True)),
+            servicenow=servicenow,
+            jira=jira,
+            langfuse=langfuse,
+            runner=runner,
+            validation=validation,
+            runtime=runtime,
+            workflow_blueprint=workflow_blueprint,
+            notification_channels=channels,
+        )

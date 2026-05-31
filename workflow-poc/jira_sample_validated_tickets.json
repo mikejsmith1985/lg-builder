@@ -1,0 +1,35 @@
+{
+  "validated_tickets": [
+    {
+      "normalized_data": {
+        "title": "Shipment notification delivery resiliency",
+        "description": "As a support specialist, I need shipment notification retries so that customers receive status updates on time."
+      },
+      "validation_result": {
+        "is_ready": true,
+        "business_value_found": true,
+        "user_persona_identified": true,
+        "acceptance_criteria_explicit": true,
+        "system_constraints_identified": true,
+        "missing_criteria": [],
+        "justification": "This feature reduces escalation volume and improves customer trust."
+      }
+    },
+    {
+      "normalized_data": {
+        "title": "Audit log export for partner operations",
+        "description": "As a partner operations analyst, I need monthly audit log exports to support compliance reviews."
+      },
+      "validation_result": {
+        "is_ready": true,
+        "business_value_found": true,
+        "user_persona_identified": true,
+        "acceptance_criteria_explicit": true,
+        "system_constraints_identified": true,
+        "missing_criteria": [],
+        "justification": "This request supports operational governance and external audit readiness."
+      },
+      "po_responses": "Regional compliance requires exports to include tenant IDs and run before month-end close."
+    }
+  ]
+}

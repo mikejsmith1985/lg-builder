@@ -1,0 +1,2279 @@
+"""
+FastAPI application for the workflow admin console web UI.
+
+Provides the REST control-plane API used by the admin console frontend to manage
+workflow definitions, watchers, notification routes, and stop events.
+Run with: uvicorn admin_console_api:app --reload
+"""
+
+from __future__ import annotations
+
+import base64
+import dataclasses
+import json
+import logging
+import os
+import re
+import urllib.error
+import urllib.parse
+import urllib.request
+from contextlib import asynccontextmanager
+from datetime import datetime, timezone
+from typing import Annotated
+
+from fastapi import Depends, FastAPI, HTTPException, Query
+from fastapi.middleware.cors import CORSMiddleware
+
+from admin_console_api_models import (
+    AIConnectionTestRequest,
+    AIConnectionTestResponse,
+    AIModelsRequest,
+    AIModelsResponse,
+    AIRuntimeResponse,
+    ApprovalRequest,
+    ConnectionTestResponse,
+    ConversationPolicyResponse,
+    FieldMappingConfigRequest,
+    FieldMappingConfigResponse,
+    FullConfigResponse,
+    JiraConfigRequest,
+    JiraConfigResponse,
+    JiraFieldMappingEntryModel,
+    NotificationChannelRequest,
+    NotificationChannelResponse,
+    RouteRequest,
+    RouteResponse,
+    RuntimeExperienceRequest,
+    RuntimeExperienceResponse,
+    RunnerConfigRequest,
+    RunnerConfigResponse,
+    RuntimeStatusResponse,
+    ExecutionLogEntryResponse,
+    LangfuseConfigRequest,
+    LangfuseConfigResponse,
+    ServiceNowConfigRequest,
+    ServiceNowConfigResponse,
+    ServiceNowFieldOptionResponse,
+    SnowReadFieldEntryModel,
+    SnowWriteBackFieldEntryModel,
+    StatusResponse,
+    StopEventResponse,
+    LiveScenarioCreateResponse,
+    ValidationConfigRequest,
+    ValidationConfigResponse,
+    WorkflowBlueprintConfigRequest,
+    WorkflowBlueprintConfigResponse,
+    WatcherRequest,
+    WatcherResponse,
+    WorkflowRequest,
+    WorkflowResponse,
+)
+from admin_console_models import (
+    AdminConsoleConfig,
+    ALLOWED_WORKFLOW_STEP_IDS,
+    FieldMappingConfig,
+    JiraFieldMappingEntry,
+    LangfuseConfig,
+    SnowReadFieldEntry,
+    SnowWriteBackFieldEntry,
+    JiraConnectionConfig,
+    NotificationChannelConfig,
+    RuntimeExperienceConfig,
+    RunnerConfig,
+    ServiceNowConnectionConfig,
+    ValidationKeywordConfig,
+    WORKFLOW_STEP_GAP_ANALYSIS,
+    WORKFLOW_STEP_HITL_PAUSE,
+    WORKFLOW_STEP_INTAKE,
+    WORKFLOW_STEP_JIRA_CREATE,
+    WORKFLOW_STEP_SERVICENOW_WRITEBACK,
+    WORKFLOW_STEP_VALIDATION,
+    WorkflowBlueprintConfig,
+    WorkflowDefinition,
+    WorkflowExecutionLogEntry,
+    WorkflowNotificationRouteDefinition,
+    WorkflowResponseAction,
+    WorkflowStopEvent,
+    WorkflowStopResponse,
+    WorkflowWatcherDefinition,
+)
+from admin_console_store import AdminConsoleStore, resolve_default_database_path
+
+# ── Constants ──────────────────────────────────────────────────────────────────
+
+# Vite dev server origin added automatically so local frontend development works out of the box.
+CORS_DEV_ORIGIN = "http://localhost:5173"
+
+# Sentinel strings for stop-event status filtering — avoids magic string comparisons in endpoints.
+STOP_STATUS_PENDING = "pending"
+STOP_STATUS_RESOLVED = "resolved"
+VALID_STOP_STATUS_VALUES = frozenset({STOP_STATUS_PENDING, STOP_STATUS_RESOLVED})
+
+# Returned in place of any password or token field — credentials must never appear in API responses.
+MASKED_SECRET_SENTINEL = "***"
+
+# Stable ID used for the default full configuration bundle that is auto-created on first use.
+DEFAULT_FULL_CONFIG_ID = "default"
+DEFAULT_FULL_CONFIG_NAME = "Default Workflow Configuration"
+
+# Short timeout for connectivity test pings — we only need to know if the host is reachable.
+CONNECTIVITY_TEST_TIMEOUT_SECONDS = 5
+SERVICENOW_FIELD_DISCOVERY_LIMIT = 200
+LIVE_TEST_SCENARIO_READY_PATH = "ready_path"
+LIVE_TEST_SCENARIO_HITL_PATH = "hitl_path"
+SUPPORTED_LIVE_TEST_SCENARIOS = frozenset({LIVE_TEST_SCENARIO_READY_PATH, LIVE_TEST_SCENARIO_HITL_PATH})
+
+logger = logging.getLogger(__name__)
+logging.basicConfig(level=logging.INFO)
+
+# ── Store lifecycle ────────────────────────────────────────────────────────────
+
+# Module-level store reference populated during application startup.
+# Opening a fresh SQLite connection per operation makes this safe to share across requests.
+_console_store: AdminConsoleStore | None = None
+
+
+@asynccontextmanager
+async def _application_lifespan(fastapi_app: FastAPI):
+    """
+    Initialize the admin console store at startup and release it at shutdown.
+
+    Using the lifespan hook (not deprecated @app.on_event) is the FastAPI-recommended
+    pattern since version 0.93 for managing startup side-effects.
+    """
+    global _console_store
+    database_path = resolve_default_database_path()
+    _console_store = AdminConsoleStore(database_path=database_path)
+    logger.info("Admin console store initialized at %s", database_path)
+    # Pre-populate ServiceNow and Jira settings from environment secrets so the console works on a
+    # cold start of the ephemeral-database deployment instead of showing empty, unusable forms.
+    try:
+        _seed_servicenow_config_from_environment(_console_store)
+    except Exception as seed_error:
+        logger.warning("Could not seed ServiceNow config from environment: %s", seed_error)
+    try:
+        _seed_jira_config_from_environment(_console_store)
+    except Exception as seed_error:
+        logger.warning("Could not seed Jira config from environment: %s", seed_error)
+    try:
+        _seed_langfuse_config_from_environment(_console_store)
+    except Exception as seed_error:
+        logger.warning("Could not seed Langfuse config from environment: %s", seed_error)
+    yield
+    logger.info("Admin console API shutting down")
+
+
+def _get_console_store() -> AdminConsoleStore:
+    """
+    FastAPI dependency that provides the shared admin console store.
+
+    The global reference is set by the lifespan hook.  A RuntimeError here means
+    the lifespan did not run — a deployment misconfiguration, not a user error.
+    """
+    if _console_store is None:
+        raise RuntimeError("Admin console store is not initialized — lifespan hook may not have run.")
+    return _console_store
+
+
+# Type alias keeps endpoint signatures readable while preserving full dependency injection.
+StoreDep = Annotated[AdminConsoleStore, Depends(_get_console_store)]
+
+# ── Application setup ──────────────────────────────────────────────────────────
+
+# Support comma-separated env var for production deployments with multiple allowed origins.
+_cors_origins = os.environ.get("CORS_ALLOWED_ORIGINS", CORS_DEV_ORIGIN).split(",")
+
+app = FastAPI(
+    title="Admin Console API",
+    version="1.0.0",
+    description="Control-plane REST API for the workflow admin console.",
+    lifespan=_application_lifespan,
+)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=_cors_origins,
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+# ── Domain → response conversion helpers ──────────────────────────────────────
+
+
+def _workflow_to_response(workflow_definition: WorkflowDefinition) -> WorkflowResponse:
+    """Convert a domain WorkflowDefinition to its API response shape."""
+    serialized = workflow_definition.to_dict()
+    return WorkflowResponse(
+        workflow_name=serialized["workflow_name"],
+        description=serialized["description"],
+        is_active=serialized["is_active"],
+        version=serialized["version"],
+        created_at=serialized["created_at"],
+        updated_at=serialized["updated_at"],
+        rule_set=serialized["rule_set"],
+        watchers=serialized.get("watchers", []),
+        notification_routes=serialized.get("notification_routes", []),
+    )
+
+
+def _watcher_to_response(watcher_definition: WorkflowWatcherDefinition) -> WatcherResponse:
+    """Convert a domain WorkflowWatcherDefinition to its API response shape."""
+    return WatcherResponse(
+        watcher_name=watcher_definition.watcher_name,
+        source_system=watcher_definition.source_system,
+        trigger_mode=watcher_definition.trigger_mode,
+        trigger_query=watcher_definition.trigger_query,
+        is_enabled=watcher_definition.is_enabled,
+        poll_interval_seconds=watcher_definition.poll_interval_seconds,
+        metadata=dict(watcher_definition.metadata),
+    )
+
+
+def _route_to_response(route_definition: WorkflowNotificationRouteDefinition) -> RouteResponse:
+    """Convert a domain WorkflowNotificationRouteDefinition to its API response shape."""
+    return RouteResponse(
+        route_name=route_definition.route_name,
+        channel_type=route_definition.channel_type,
+        destination=route_definition.destination,
+        is_enabled=route_definition.is_enabled,
+        metadata=dict(route_definition.metadata),
+    )
+
+
+def _stop_event_to_response(stop_event: WorkflowStopEvent) -> StopEventResponse:
+    """Convert a domain WorkflowStopEvent to its API response shape with a derived status string."""
+    resolved_action: str | None = None
+    resolved_at: str | None = None
+    if not stop_event.requires_response:
+        resolved_action = str(stop_event.payload.get("approval_status") or WorkflowResponseAction.APPROVE.value)
+        resolved_at = str(stop_event.payload.get("approval_updated_at") or stop_event.created_at)
+    return StopEventResponse(
+        stop_event_id=stop_event.stop_event_id,
+        workflow_name=stop_event.workflow_name,
+        stop_reason=stop_event.stop_reason,
+        stop_summary=stop_event.stop_summary,
+        checkpoint_id=stop_event.checkpoint_id,
+        requires_response=stop_event.requires_response,
+        # Derive a human-readable status so UIs don't have to interpret requires_response booleans.
+        status=STOP_STATUS_PENDING if stop_event.requires_response else STOP_STATUS_RESOLVED,
+        resolved_action=resolved_action,
+        created_at=stop_event.created_at,
+        resolved_at=resolved_at,
+        payload=dict(stop_event.payload),
+    )
+
+
+# ── Request → domain conversion helper ────────────────────────────────────────
+
+
+def _workflow_request_to_definition(
+    workflow_request: WorkflowRequest,
+    version: int = 1,
+    created_at: str | None = None,
+) -> WorkflowDefinition:
+    """
+    Convert a WorkflowRequest Pydantic model to the domain WorkflowDefinition dataclass.
+
+    Delegates to WorkflowDefinition.from_dict so that nested deserialization and
+    default-value logic stays in the domain models layer, not scattered across the API.
+    """
+    now_iso = datetime.now(timezone.utc).isoformat()
+    raw_payload = {
+        "workflow_name": workflow_request.workflow_name,
+        "description": workflow_request.description,
+        "is_active": workflow_request.is_active,
+        "rule_set": workflow_request.rule_set,
+        "watchers": workflow_request.watchers,
+        "notification_routes": workflow_request.notification_routes,
+        "version": version,
+        "created_at": created_at or now_iso,
+        "updated_at": now_iso,
+    }
+    return WorkflowDefinition.from_dict(raw_payload)
+
+
+# ── Full-config domain → response conversion helpers ──────────────────────────
+
+
+def _servicenow_to_response(config: ServiceNowConnectionConfig) -> ServiceNowConfigResponse:
+    """Convert ServiceNow domain config to API response, masking the password and webhook secret."""
+    return ServiceNowConfigResponse(
+        instance_url=config.instance_url,
+        username=config.username,
+        password=MASKED_SECRET_SENTINEL,
+        table_name=config.table_name,
+        poll_query_filter=config.poll_query_filter,
+        poll_ticket_limit=config.poll_ticket_limit,
+        request_timeout_seconds=config.request_timeout_seconds,
+        field_title=config.field_title,
+        field_description=config.field_description,
+        field_requester_role=config.field_requester_role,
+        writeback_ready_comment=config.writeback_ready_comment,
+        writeback_ready_state=config.writeback_ready_state,
+        webhook_secret=MASKED_SECRET_SENTINEL if config.webhook_secret else "",
+    )
+
+
+def _jira_to_response(config: JiraConnectionConfig) -> JiraConfigResponse:
+    """Convert Jira domain config to API response, masking the API token."""
+    return JiraConfigResponse(
+        base_url=config.base_url,
+        username=config.username,
+        api_token=MASKED_SECRET_SENTINEL,
+        project_key=config.project_key,
+        default_issue_type=config.default_issue_type,
+        default_priority=config.default_priority,
+        api_version=config.api_version,
+        auto_labels=list(config.auto_labels),
+    )
+
+
+def _runner_to_response(config: RunnerConfig) -> RunnerConfigResponse:
+    """Convert runner domain config to its API response shape."""
+    return RunnerConfigResponse(
+        poll_interval_seconds=config.poll_interval_seconds,
+        human_wait_timeout_seconds=config.human_wait_timeout_seconds,
+        max_auto_resume_attempts=config.max_auto_resume_attempts,
+        checkpoint_directory=config.checkpoint_directory,
+        environment_label=config.environment_label,
+    )
+
+
+def _validation_to_response(config: ValidationKeywordConfig) -> ValidationConfigResponse:
+    """Convert validation domain config to its API response shape."""
+    return ValidationConfigResponse(
+        business_value_keywords=list(config.business_value_keywords),
+        user_persona_keywords=list(config.user_persona_keywords),
+        acceptance_criteria_keywords=list(config.acceptance_criteria_keywords),
+        min_words_for_llm=config.min_words_for_llm,
+        max_gap_questions=config.max_gap_questions,
+        dor_llm_prompt=config.dor_llm_prompt,
+        gap_question_prompt=config.gap_question_prompt,
+    )
+
+
+def _workflow_blueprint_to_response(config: WorkflowBlueprintConfig) -> WorkflowBlueprintConfigResponse:
+    """Convert workflow blueprint domain config to its API response shape."""
+    return WorkflowBlueprintConfigResponse(
+        pipeline_steps=list(config.pipeline_steps),
+        is_not_ready_path_enabled=config.is_not_ready_path_enabled,
+        ready_path_steps=list(config.ready_path_steps),
+        not_ready_path_steps=list(config.not_ready_path_steps),
+    )
+
+
+def _channel_to_response(config: NotificationChannelConfig) -> NotificationChannelResponse:
+    """Convert a notification channel domain config to its API response shape."""
+    return NotificationChannelResponse(
+        channel_name=config.channel_name,
+        platform=config.platform,
+        webhook_url=config.webhook_url,
+        is_enabled=config.is_enabled,
+        notify_on_stop=config.notify_on_stop,
+        notify_on_complete=config.notify_on_complete,
+        notify_on_error=config.notify_on_error,
+    )
+
+
+def _runtime_to_response(config: RuntimeExperienceConfig) -> RuntimeExperienceResponse:
+    """Convert PO-facing runtime settings to API response models."""
+    return RuntimeExperienceResponse(
+        is_enabled=config.is_enabled,
+        conversation_policy=ConversationPolicyResponse(
+            primary_channel_platform=config.conversation_policy.primary_channel_platform,
+            response_sla_minutes=config.conversation_policy.response_sla_minutes,
+            escalation_sla_minutes=config.conversation_policy.escalation_sla_minutes,
+            is_auto_reject_enabled=config.conversation_policy.is_auto_reject_enabled,
+            is_reopen_allowed=config.conversation_policy.is_reopen_allowed,
+            multi_response_policy=config.conversation_policy.multi_response_policy,
+            plain_language_guidance=config.conversation_policy.plain_language_guidance,
+        ),
+        ai_runtime=AIRuntimeResponse(
+            integration_mode=config.ai_runtime.integration_mode,
+            ai_provider=config.ai_runtime.ai_provider,
+            model_name=config.ai_runtime.model_name,
+            # Return the sentinel so the raw key is never sent over the wire.
+            credential_reference=(
+                _STORED_KEY_SENTINEL
+                if config.ai_runtime.credential_reference.startswith(_STORED_RAW_KEY_PREFIX)
+                else config.ai_runtime.credential_reference
+            ),
+            system_prompt=config.ai_runtime.system_prompt,
+            temperature=config.ai_runtime.temperature,
+        ),
+    )
+
+
+def _full_config_to_response(config: AdminConsoleConfig) -> FullConfigResponse:
+    """Convert a full AdminConsoleConfig domain object to its API response shape."""
+    return FullConfigResponse(
+        config_id=config.config_id,
+        config_name=config.config_name,
+        is_active=config.is_active,
+        servicenow=_servicenow_to_response(config.servicenow) if config.servicenow else None,
+        jira=_jira_to_response(config.jira) if config.jira else None,
+        runner=_runner_to_response(config.runner),
+        validation=_validation_to_response(config.validation),
+        runtime=_runtime_to_response(config.runtime),
+        workflow_blueprint=_workflow_blueprint_to_response(config.workflow_blueprint),
+        notification_channels=[_channel_to_response(ch) for ch in config.notification_channels],
+    )
+
+
+def _build_runtime_status_message(
+    is_runtime_configured: bool,
+    has_notification_route_for_primary_channel: bool,
+    integration_mode: str,
+    primary_channel_platform: str,
+) -> str:
+    """Create a plain-language runtime readiness summary for Product Owner users."""
+    if not is_runtime_configured:
+        return "Runtime controls are disabled. Enable runtime settings to run AI-assisted clarification workflows."
+    if not has_notification_route_for_primary_channel:
+        return (
+            f"Runtime is set to use {primary_channel_platform}, but no enabled notification channel matches it yet."
+        )
+    if integration_mode == "mcp":
+        return "Runtime is ready. AI requests will use MCP integrations and send clarifications through the selected channel."
+    return "Runtime is ready. AI requests will use direct REST integrations and send clarifications through the selected channel."
+
+
+# ── Full-config store helpers ──────────────────────────────────────────────────
+
+
+def _get_or_create_default_full_config(store: AdminConsoleStore) -> AdminConsoleConfig:
+    """
+    Return the active full config, auto-creating a bare default if none exists yet.
+
+    This ensures every PUT endpoint has a config bundle to update without requiring
+    operators to explicitly initialise the config before making their first change.
+    """
+    existing_config = store.get_active_config()
+    if existing_config is not None:
+        return existing_config
+    default_config = AdminConsoleConfig(
+        config_id=DEFAULT_FULL_CONFIG_ID,
+        config_name=DEFAULT_FULL_CONFIG_NAME,
+    )
+    store.upsert_full_config(default_config)
+    return default_config
+
+
+def _seed_servicenow_config_from_environment(store: AdminConsoleStore) -> None:
+    """Seed the ServiceNow connection config from environment secrets when none is configured.
+
+    The cloud deployment uses an ephemeral database, so ServiceNow settings an operator would
+    normally enter in the UI do not survive a cold start — leaving the console with an empty form
+    and failing field-label loads. When the active config has no ServiceNow credentials but the
+    runtime environment provides them, this seeds the config so the console works on every cold
+    start. Prefers the dev-admin credentials. No-op when already configured or when the
+    environment has no credentials.
+    """
+    active_config = store.get_active_config()
+    if (
+        active_config is not None
+        and active_config.servicenow is not None
+        and active_config.servicenow.username.strip()
+    ):
+        return  # already configured (operator-entered this session, or a persisted database)
+
+    # Prefer the clean instance base URL and the admin credentials; fall back to the service account.
+    instance_url = (os.getenv("SERVICE_NOW_INSTANCE_URL") or os.getenv("SNOW_DEV_ADMIN_URL") or "").strip()
+    username = (os.getenv("SNOW_DEV_ADMIN_USERNAME") or os.getenv("SERVICE_NOW_USERNAME") or "").strip()
+    password = (os.getenv("SNOW_DEV_ADMIN_PASSWORD") or os.getenv("SERVICE_NOW_PASSWORD") or "").strip()
+    if not (instance_url and username and password):
+        return  # nothing to seed
+
+    base_config = active_config or AdminConsoleConfig(
+        config_id=DEFAULT_FULL_CONFIG_ID, config_name=DEFAULT_FULL_CONFIG_NAME
+    )
+    seeded_servicenow = ServiceNowConnectionConfig(
+        instance_url=instance_url, username=username, password=password
+    )
+    store.upsert_full_config(dataclasses.replace(base_config, servicenow=seeded_servicenow))
+    logger.info(
+        "Seeded ServiceNow connection config from environment (instance=%s, username=%s).",
+        instance_url,
+        username,
+    )
+
+
+def _seed_jira_config_from_environment(store: AdminConsoleStore) -> None:
+    """Seed the Jira connection config from environment secrets when none is configured.
+
+    Like the ServiceNow seed, this lets the ephemeral-database deployment work on a cold start:
+    without it the Jira settings an operator enters in the UI are lost on restart and the workflow
+    cannot create issues. No-op when already configured or when the environment lacks credentials.
+    """
+    active_config = store.get_active_config()
+    if (
+        active_config is not None
+        and active_config.jira is not None
+        and active_config.jira.api_token.strip()
+    ):
+        return  # already configured (operator-entered this session, or a persisted database)
+
+    base_url = (os.getenv("JIRA_BASE_URL") or "").strip()
+    username = (os.getenv("JIRA_USERNAME") or "").strip()
+    api_token = (os.getenv("JIRA_API_TOKEN") or "").strip()
+    if not (base_url and username and api_token):
+        return  # nothing to seed
+
+    base_config = active_config or AdminConsoleConfig(
+        config_id=DEFAULT_FULL_CONFIG_ID, config_name=DEFAULT_FULL_CONFIG_NAME
+    )
+    # Only override the project key when the environment supplies one; otherwise keep the model default.
+    project_key = (os.getenv("JIRA_PROJECT_KEY") or "").strip()
+    jira_connection_kwargs = {"base_url": base_url, "username": username, "api_token": api_token}
+    if project_key:
+        jira_connection_kwargs["project_key"] = project_key
+    seeded_jira = JiraConnectionConfig(**jira_connection_kwargs)
+    store.upsert_full_config(dataclasses.replace(base_config, jira=seeded_jira))
+    logger.info(
+        "Seeded Jira connection config from environment (base_url=%s, username=%s, project_key=%s).",
+        base_url,
+        username,
+        project_key or "SDLC (default)",
+    )
+
+
+def _seed_langfuse_config_from_environment(store: AdminConsoleStore) -> None:
+    """Seed Langfuse observability credentials from environment secrets on cold start.
+
+    Reads LANGFUSE_PUBLIC_KEY, LANGFUSE_SECRET_KEY, and optionally LANGFUSE_HOST.
+    No-op when already configured or when credentials are absent from the environment.
+    """
+    from observability import LANGFUSE_PUBLIC_KEY_ENV_NAME, LANGFUSE_SECRET_KEY_ENV_NAME, LANGFUSE_HOST_ENV_NAME, LANGFUSE_DEFAULT_HOST
+    active_config = store.get_active_config()
+    if (
+        active_config is not None
+        and active_config.langfuse is not None
+        and active_config.langfuse.secret_key.strip()
+    ):
+        return  # already configured
+
+    public_key = (os.getenv(LANGFUSE_PUBLIC_KEY_ENV_NAME) or "").strip()
+    secret_key = (os.getenv(LANGFUSE_SECRET_KEY_ENV_NAME) or "").strip()
+    if not (public_key and secret_key):
+        return  # nothing to seed
+
+    host = (os.getenv(LANGFUSE_HOST_ENV_NAME) or LANGFUSE_DEFAULT_HOST).strip()
+    base_config = active_config or AdminConsoleConfig(
+        config_id=DEFAULT_FULL_CONFIG_ID, config_name=DEFAULT_FULL_CONFIG_NAME
+    )
+    seeded = LangfuseConfig(is_enabled=True, public_key=public_key, secret_key=secret_key, host=host)
+    store.upsert_full_config(dataclasses.replace(base_config, langfuse=seeded))
+    logger.info("Seeded Langfuse config from environment (host=%s).", host)
+
+
+def _validate_no_duplicates(step_ids: list[str], field_name: str) -> None:
+    """Ensure a workflow step list does not contain duplicate step IDs."""
+    if len(set(step_ids)) != len(step_ids):
+        raise ValueError(f"{field_name} cannot contain duplicate step IDs.")
+
+
+def _has_ordered_step_sequence(step_ids: list[str], first_step_id: str, second_step_id: str) -> bool:
+    """Return True when both step IDs exist and first appears earlier than second."""
+    if first_step_id not in step_ids or second_step_id not in step_ids:
+        return False
+    return step_ids.index(first_step_id) < step_ids.index(second_step_id)
+
+
+def _validate_workflow_blueprint_payload(workflow_blueprint: WorkflowBlueprintConfigRequest) -> None:
+    """Validate Workflow Builder input against strict MVP step and branching rules."""
+    pipeline_steps = list(workflow_blueprint.pipeline_steps)
+    ready_path_steps = list(workflow_blueprint.ready_path_steps)
+    not_ready_path_steps = list(workflow_blueprint.not_ready_path_steps)
+    allowed_step_ids = set(ALLOWED_WORKFLOW_STEP_IDS)
+
+    for field_name, step_list in (
+        ("pipeline_steps", pipeline_steps),
+        ("ready_path_steps", ready_path_steps),
+        ("not_ready_path_steps", not_ready_path_steps),
+    ):
+        unknown_steps = [step_id for step_id in step_list if step_id not in allowed_step_ids]
+        if unknown_steps:
+            raise ValueError(f"{field_name} contains unknown step IDs: {', '.join(unknown_steps)}.")
+        _validate_no_duplicates(step_list, field_name)
+
+    if WORKFLOW_STEP_INTAKE not in pipeline_steps or WORKFLOW_STEP_VALIDATION not in pipeline_steps:
+        raise ValueError("pipeline_steps must include required locked steps: intake and validation.")
+
+    if len(pipeline_steps) < 2 or pipeline_steps[0] != WORKFLOW_STEP_INTAKE or pipeline_steps[1] != WORKFLOW_STEP_VALIDATION:
+        raise ValueError("pipeline_steps must start with intake then validation in locked order.")
+
+    pipeline_step_set = set(pipeline_steps)
+    if not set(ready_path_steps).issubset(pipeline_step_set):
+        raise ValueError("ready_path_steps must be a subset of pipeline_steps.")
+    if not set(not_ready_path_steps).issubset(pipeline_step_set):
+        raise ValueError("not_ready_path_steps must be a subset of pipeline_steps.")
+    if WORKFLOW_STEP_INTAKE in ready_path_steps or WORKFLOW_STEP_VALIDATION in ready_path_steps:
+        raise ValueError("ready_path_steps cannot include locked intake or validation steps.")
+    if WORKFLOW_STEP_INTAKE in not_ready_path_steps or WORKFLOW_STEP_VALIDATION in not_ready_path_steps:
+        raise ValueError("not_ready_path_steps cannot include locked intake or validation steps.")
+
+    is_ready_completion_path_valid = _has_ordered_step_sequence(
+        ready_path_steps, WORKFLOW_STEP_JIRA_CREATE, WORKFLOW_STEP_SERVICENOW_WRITEBACK
+    )
+    if not is_ready_completion_path_valid:
+        raise ValueError("ready_path_steps must include jira_create before servicenow_writeback.")
+
+    if workflow_blueprint.is_not_ready_path_enabled:
+        if not _has_ordered_step_sequence(
+            not_ready_path_steps, WORKFLOW_STEP_GAP_ANALYSIS, WORKFLOW_STEP_HITL_PAUSE
+        ):
+            raise ValueError("not_ready_path_steps must include gap_analysis before hitl_pause when Not Ready path is enabled.")
+        if not_ready_path_steps[-1] != WORKFLOW_STEP_HITL_PAUSE:
+            raise ValueError("not_ready_path_steps must end with hitl_pause so the workflow can wait for Product Owner input.")
+    elif not_ready_path_steps:
+        raise ValueError("not_ready_path_steps must be empty when is_not_ready_path_enabled is false.")
+
+
+# ── Connectivity test helper ───────────────────────────────────────────────────
+
+
+def _ping_url(
+    target_url: str, timeout_seconds: int = CONNECTIVITY_TEST_TIMEOUT_SECONDS
+) -> tuple[bool, str, int | None]:
+    """
+    Attempt a lightweight HTTP GET to target_url to verify network reachability.
+
+    HTTP error responses (4xx / 5xx) count as reachable — they prove the server is up
+    and likely needs authentication.  Only a complete connection failure means unreachable.
+    Returns (is_reachable, status_message, http_status_code).
+    """
+    try:
+        with urllib.request.urlopen(target_url, timeout=timeout_seconds) as http_response:
+            return True, f"Connected successfully (HTTP {http_response.status}).", http_response.status
+    except urllib.error.HTTPError as http_error:
+        return True, f"Server reachable (HTTP {http_error.code}).", http_error.code
+    except Exception as connectivity_error:
+        return False, f"Connection failed: {type(connectivity_error).__name__}: {connectivity_error}", None
+
+
+# ── AI provider connection test helpers ───────────────────────────────────────
+
+# Version-qualifier suffixes that providers append to their model names (e.g. "preview",
+# "beta") that do NOT indicate a different model tier.  Any segment NOT in this set and
+# NOT purely numeric is treated as a tier indicator (e.g. "mini", "flash", "turbo") and
+# causes the model-match check to fail.
+_ALLOWED_VERSION_SUFFIX_SEGMENTS: frozenset[str] = frozenset(
+    {"preview", "exp", "experimental", "latest", "stable", "beta", "rc"}
+)
+
+# Allowlisted env var names for each supported provider.  This prevents a crafted
+# credential_reference value from exfiltrating unrelated secrets from the environment.
+_PROVIDER_CREDENTIAL_ENV_VAR: dict[str, str] = {
+    "anthropic": "ANTHROPIC_API_KEY",
+    "openai": "OPENAI_API_KEY",
+    "gemini": "GEMINI_API_KEY",
+}
+
+# Prefix used when a raw API key is stored obfuscated (base64) in SQLite so it is
+# never persisted in plaintext and never surfaced in logs.
+_STORED_RAW_KEY_PREFIX: str = "RAW_KEY:"
+
+# Sentinel returned to the frontend when a raw key is stored.  The frontend sends
+# this value back on save to signal "preserve the existing key unchanged".
+_STORED_KEY_SENTINEL: str = "__KEY_STORED__"
+
+# Timeout used for all AI provider test requests — long enough for cold starts but
+# short enough that the UI does not appear frozen.
+_AI_TEST_TIMEOUT_SECONDS: int = 20
+
+
+def _models_match(configured_model: str, actual_model: str) -> bool:
+    """Return True if actual_model is the same model tier as configured_model.
+
+    Providers often append date stamps or qualifier labels to the name they return
+    (e.g. "claude-sonnet-4-5-20251101" for "claude-sonnet-4.5"), so those are
+    allowed.  Genuine tier changes such as "gpt-4.1" → "gpt-4.1-mini" are blocked
+    because "mini" is not in the allowed qualifier list.
+    """
+    configured_normalized = configured_model.lower().replace(".", "-")
+    actual_normalized = actual_model.lower().replace(".", "-")
+
+    if configured_normalized == actual_normalized:
+        return True
+
+    # The actual model must start with the configured name followed immediately by a hyphen.
+    if not actual_normalized.startswith(configured_normalized + "-"):
+        return False
+
+    suffix = actual_normalized[len(configured_normalized) + 1:]
+    # Every hyphen-separated segment in the suffix must be a date component (all digits)
+    # or a known non-tier qualifier word.
+    return all(
+        segment.isdigit() or segment in _ALLOWED_VERSION_SUFFIX_SEGMENTS
+        for segment in suffix.split("-")
+        if segment
+    )
+
+
+def _obfuscate_raw_api_key(raw_key: str) -> str:
+    """Encode a raw API key so it is not stored in plaintext in SQLite."""
+    return _STORED_RAW_KEY_PREFIX + base64.b64encode(raw_key.encode()).decode()
+
+
+def _deobfuscate_stored_api_key(stored_value: str) -> str:
+    """Decode a previously obfuscated API key back to its raw form."""
+    encoded_part = stored_value[len(_STORED_RAW_KEY_PREFIX):]
+    return base64.b64decode(encoded_part.encode()).decode()
+
+
+def _resolve_ai_api_key(provider_key: str, credential_reference: str) -> str:
+    """Resolve the API key for provider_key.
+
+    Priority order:
+    1. RAW_KEY:<base64> — a raw key stored obfuscated in the database; decoded directly.
+    2. FORGE_VAULT:<var> or allowlisted env var name — reads from the runtime environment.
+    3. Falls back to the provider-default env var (e.g. GEMINI_API_KEY).
+    """
+    if credential_reference.startswith(_STORED_RAW_KEY_PREFIX):
+        return _deobfuscate_stored_api_key(credential_reference)
+
+    allowlisted_env_var = _PROVIDER_CREDENTIAL_ENV_VAR[provider_key]
+
+    if credential_reference:
+        referenced_var = credential_reference.split(":")[-1].strip()
+        # Only honour the reference if it maps to the correct provider key.
+        if referenced_var == allowlisted_env_var:
+            resolved_value = os.getenv(referenced_var) or ""
+            if resolved_value:
+                return resolved_value
+
+    return os.getenv(allowlisted_env_var) or ""
+
+
+def _test_anthropic_connection(
+    model_name: str, api_key: str
+) -> tuple[bool, bool, str | None, str, int | None]:
+    """Send a minimal one-token prompt to the Anthropic Messages API.
+
+    Returns (is_reachable, is_model_match, actual_model, status_message, http_status_code).
+    Uses max_tokens=1 to keep token cost as close to zero as possible.
+    """
+    request_body = json.dumps({
+        "model": model_name,
+        "max_tokens": 1,
+        "messages": [{"role": "user", "content": "hi"}],
+    }).encode("utf-8")
+    http_request = urllib.request.Request(
+        "https://api.anthropic.com/v1/messages",
+        data=request_body,
+        method="POST",
+        headers={
+            "content-type": "application/json",
+            "x-api-key": api_key,
+            "anthropic-version": "2023-06-01",
+        },
+    )
+    try:
+        with urllib.request.urlopen(http_request, timeout=_AI_TEST_TIMEOUT_SECONDS) as response:
+            response_body = json.loads(response.read().decode("utf-8"))
+            actual_model = response_body.get("model", "")
+            is_match = _models_match(model_name, actual_model)
+            message = (
+                f"Connected. Model confirmed: {actual_model}."
+                if is_match
+                else (
+                    f"Connected but wrong model — requested '{model_name}', "
+                    f"provider used '{actual_model}'."
+                )
+            )
+            return True, is_match, actual_model, message, response.status
+    except urllib.error.HTTPError as http_error:
+        error_body = http_error.read().decode("utf-8", errors="replace")
+        try:
+            error_detail = json.loads(error_body).get("error", {}).get("message", error_body)
+        except Exception:
+            error_detail = error_body[:300]
+        return (
+            False, False, None,
+            f"Anthropic API error (HTTP {http_error.code}): {error_detail}",
+            http_error.code,
+        )
+    except Exception as connection_error:
+        return False, False, None, f"Connection failed: {connection_error}", None
+
+
+def _test_openai_connection(
+    model_name: str, api_key: str
+) -> tuple[bool, bool, str | None, str, int | None]:
+    """Send a minimal one-token prompt to the OpenAI Chat Completions API.
+
+    Returns (is_reachable, is_model_match, actual_model, status_message, http_status_code).
+    """
+    request_body = json.dumps({
+        "model": model_name,
+        "messages": [{"role": "user", "content": "hi"}],
+        "max_tokens": 1,
+    }).encode("utf-8")
+    http_request = urllib.request.Request(
+        "https://api.openai.com/v1/chat/completions",
+        data=request_body,
+        method="POST",
+        headers={
+            "content-type": "application/json",
+            "authorization": f"Bearer {api_key}",
+        },
+    )
+    try:
+        with urllib.request.urlopen(http_request, timeout=_AI_TEST_TIMEOUT_SECONDS) as response:
+            response_body = json.loads(response.read().decode("utf-8"))
+            actual_model = response_body.get("model", "")
+            is_match = _models_match(model_name, actual_model)
+            message = (
+                f"Connected. Model confirmed: {actual_model}."
+                if is_match
+                else (
+                    f"Connected but wrong model — requested '{model_name}', "
+                    f"provider used '{actual_model}'."
+                )
+            )
+            return True, is_match, actual_model, message, response.status
+    except urllib.error.HTTPError as http_error:
+        error_body = http_error.read().decode("utf-8", errors="replace")
+        try:
+            error_detail = json.loads(error_body).get("error", {}).get("message", error_body)
+        except Exception:
+            error_detail = error_body[:300]
+        return (
+            False, False, None,
+            f"OpenAI API error (HTTP {http_error.code}): {error_detail}",
+            http_error.code,
+        )
+    except Exception as connection_error:
+        return False, False, None, f"Connection failed: {connection_error}", None
+
+
+def _test_gemini_connection(
+    model_name: str, api_key: str
+) -> tuple[bool, bool, str | None, str, int | None]:
+    """Send a minimal one-token prompt to the Google Gemini generateContent API.
+
+    The API key is passed via the x-goog-api-key header rather than a URL query
+    parameter so it never appears in log lines or exception traces.
+    Returns (is_reachable, is_model_match, actual_model, status_message, http_status_code).
+    """
+    url = (
+        "https://generativelanguage.googleapis.com/v1beta/models/"
+        f"{urllib.parse.quote(model_name, safe='')}:generateContent"
+    )
+    request_body = json.dumps({
+        "contents": [{"role": "user", "parts": [{"text": "hi"}]}],
+        "generationConfig": {"maxOutputTokens": 1},
+    }).encode("utf-8")
+    http_request = urllib.request.Request(
+        url,
+        data=request_body,
+        method="POST",
+        headers={
+            "content-type": "application/json",
+            "x-goog-api-key": api_key,
+        },
+    )
+    try:
+        with urllib.request.urlopen(http_request, timeout=_AI_TEST_TIMEOUT_SECONDS) as response:
+            response_body = json.loads(response.read().decode("utf-8"))
+            # modelVersion is the canonical field; fall back to usageMetadata if absent.
+            actual_model = response_body.get("modelVersion") or ""
+            if not actual_model:
+                return (
+                    True, False, None,
+                    "Connected, but Gemini did not return a model version in the response — "
+                    "model identity could not be confirmed.",
+                    response.status,
+                )
+            is_match = _models_match(model_name, actual_model)
+            message = (
+                f"Connected. Model confirmed: {actual_model}."
+                if is_match
+                else (
+                    f"Connected but wrong model — requested '{model_name}', "
+                    f"provider used '{actual_model}'."
+                )
+            )
+            return True, is_match, actual_model, message, response.status
+    except urllib.error.HTTPError as http_error:
+        error_body = http_error.read().decode("utf-8", errors="replace")
+        try:
+            error_detail = json.loads(error_body).get("error", {}).get("message", error_body)
+        except Exception:
+            error_detail = error_body[:300]
+        return (
+            False, False, None,
+            f"Gemini API error (HTTP {http_error.code}): {error_detail}",
+            http_error.code,
+        )
+    except Exception as connection_error:
+        return False, False, None, f"Connection failed: {connection_error}", None
+
+
+def _test_ai_provider_connection(
+    ai_provider: str,
+    model_name: str,
+    credential_reference: str,
+) -> tuple[bool, bool, str | None, str, int | None]:
+    """Resolve the API key and dispatch to the provider-specific test helper.
+
+    Returns (is_reachable, is_model_match, actual_model_used, status_message, http_status_code).
+    Keeps token usage to one output token to minimise cost.
+    """
+    provider_key = ai_provider.strip().lower()
+
+    if provider_key not in _PROVIDER_CREDENTIAL_ENV_VAR:
+        return (
+            False, False, None,
+            f"Unsupported provider '{ai_provider}'. Supported values: anthropic, openai, gemini.",
+            None,
+        )
+
+    api_key = _resolve_ai_api_key(provider_key, credential_reference)
+    if not api_key:
+        allowlisted_env_var = _PROVIDER_CREDENTIAL_ENV_VAR[provider_key]
+        return (
+            False, False, None,
+            f"No API key found. Enter your API key directly in the API Token field "
+            f"or set the {allowlisted_env_var} environment variable.",
+            None,
+        )
+
+    try:
+        if provider_key == "anthropic":
+            return _test_anthropic_connection(model_name, api_key)
+        elif provider_key == "openai":
+            return _test_openai_connection(model_name, api_key)
+        else:
+            return _test_gemini_connection(model_name, api_key)
+    except Exception as unexpected_error:
+        return False, False, None, f"Unexpected error during test: {unexpected_error}", None
+
+
+# ── AI provider model discovery helpers ───────────────────────────────────────
+
+
+def _format_provider_http_error(provider_label: str, http_error: urllib.error.HTTPError) -> str:
+    """Render a provider HTTPError into a single human-readable line for the UI.
+
+    Surfaces the provider's own error message when present so operators see why a
+    key was rejected rather than a generic failure.
+    """
+    error_body = http_error.read().decode("utf-8", errors="replace")
+    try:
+        error_detail = json.loads(error_body).get("error", {}).get("message", error_body)
+    except Exception:
+        error_detail = error_body[:300]
+    return f"{provider_label} API error (HTTP {http_error.code}): {error_detail}"
+
+
+def _http_get_json(url: str, headers: dict[str, str]) -> Any:
+    """Issue a GET request to a provider listing endpoint and return the decoded JSON body.
+
+    Centralises the urllib boilerplate so each provider helper stays focused on
+    shaping its own response payload.
+    """
+    http_request = urllib.request.Request(url, method="GET", headers=headers)
+    with urllib.request.urlopen(http_request, timeout=_AI_TEST_TIMEOUT_SECONDS) as response:
+        return json.loads(response.read().decode("utf-8"))
+
+
+def _is_openai_chat_model(model_id: str) -> bool:
+    """Return True when an OpenAI model id belongs to a chat or reasoning family.
+
+    OpenAI's catalogue mixes embedding, audio, image, and moderation models in with
+    chat models; only conversational families belong in a runtime model dropdown.
+    """
+    normalized_id = model_id.lower()
+    if normalized_id.startswith(("gpt", "chatgpt")):
+        return True
+    # Reasoning models use a bare letter+digit prefix such as o1, o3, or o4.
+    return bool(re.match(r"o\d", normalized_id))
+
+
+def _fetch_anthropic_models(api_key: str) -> tuple[list[str], str | None]:
+    """List available models from the Anthropic GET /v1/models endpoint.
+
+    Returns (model_ids, error_message); model_ids is empty whenever error_message is set.
+    """
+    try:
+        response_body = _http_get_json(
+            "https://api.anthropic.com/v1/models?limit=1000",
+            {"x-api-key": api_key, "anthropic-version": "2023-06-01"},
+        )
+    except urllib.error.HTTPError as http_error:
+        return [], _format_provider_http_error("Anthropic", http_error)
+    except Exception as connection_error:
+        return [], f"Connection failed: {connection_error}"
+    model_ids = [item.get("id", "") for item in response_body.get("data", []) if item.get("id")]
+    return model_ids, None
+
+
+def _fetch_openai_models(api_key: str) -> tuple[list[str], str | None]:
+    """List chat/reasoning models from the OpenAI GET /v1/models endpoint.
+
+    Returns (model_ids, error_message); model_ids is empty whenever error_message is set.
+    """
+    try:
+        response_body = _http_get_json(
+            "https://api.openai.com/v1/models",
+            {"authorization": f"Bearer {api_key}"},
+        )
+    except urllib.error.HTTPError as http_error:
+        return [], _format_provider_http_error("OpenAI", http_error)
+    except Exception as connection_error:
+        return [], f"Connection failed: {connection_error}"
+    model_ids = [
+        item["id"]
+        for item in response_body.get("data", [])
+        if item.get("id") and _is_openai_chat_model(item["id"])
+    ]
+    return model_ids, None
+
+
+def _fetch_gemini_models(api_key: str) -> tuple[list[str], str | None]:
+    """List generateContent-capable models from the Gemini GET /v1beta/models endpoint.
+
+    The API key is passed via the x-goog-api-key header rather than a URL query
+    parameter so it never appears in log lines or exception traces.
+    Returns (model_ids, error_message); model_ids is empty whenever error_message is set.
+    """
+    try:
+        response_body = _http_get_json(
+            "https://generativelanguage.googleapis.com/v1beta/models?pageSize=1000",
+            {"x-goog-api-key": api_key},
+        )
+    except urllib.error.HTTPError as http_error:
+        return [], _format_provider_http_error("Gemini", http_error)
+    except Exception as connection_error:
+        return [], f"Connection failed: {connection_error}"
+    model_ids: list[str] = []
+    for item in response_body.get("models", []):
+        # Only models that can answer a chat-style prompt belong in the runtime dropdown.
+        if "generateContent" not in item.get("supportedGenerationMethods", []):
+            continue
+        resource_name = item.get("name", "")
+        # Gemini prefixes every resource with "models/"; strip it for a clean dropdown value.
+        model_ids.append(
+            resource_name[len("models/"):] if resource_name.startswith("models/") else resource_name
+        )
+    return model_ids, None
+
+
+def _fetch_ai_provider_models(ai_provider: str, credential_reference: str) -> tuple[list[str], str | None]:
+    """Resolve the API key and dispatch to the provider-specific model-listing helper.
+
+    Returns (model_ids, error_message); model_ids is empty whenever error_message is set,
+    so the UI can choose between rendering options and surfacing a clear failure reason.
+    """
+    provider_key = ai_provider.strip().lower()
+
+    if provider_key not in _PROVIDER_CREDENTIAL_ENV_VAR:
+        return [], (
+            f"Unsupported provider '{ai_provider}'. Supported values: anthropic, openai, gemini."
+        )
+
+    api_key = _resolve_ai_api_key(provider_key, credential_reference)
+    if not api_key:
+        allowlisted_env_var = _PROVIDER_CREDENTIAL_ENV_VAR[provider_key]
+        return [], (
+            f"No API key found. Enter your API key directly in the API Token field "
+            f"or set the {allowlisted_env_var} environment variable."
+        )
+
+    try:
+        if provider_key == "anthropic":
+            return _fetch_anthropic_models(api_key)
+        elif provider_key == "openai":
+            return _fetch_openai_models(api_key)
+        else:
+            return _fetch_gemini_models(api_key)
+    except Exception as unexpected_error:
+        return [], f"Unexpected error while listing models: {unexpected_error}"
+
+
+def _normalize_servicenow_instance_base_url(instance_url: str) -> str:
+    """Normalize a ServiceNow instance URL to an API-ready base URL."""
+    parsed_instance_url = urllib.parse.urlparse(instance_url.strip())
+    if not parsed_instance_url.scheme or not parsed_instance_url.netloc:
+        raise ValueError("ServiceNow instance URL must include scheme and host (for example https://your-instance.service-now.com).")
+    return f"{parsed_instance_url.scheme}://{parsed_instance_url.netloc}"
+
+
+def _build_servicenow_request_headers(username: str, password: str) -> dict[str, str]:
+    """Build JSON + basic-auth headers for ServiceNow REST API calls."""
+    encoded_credentials = base64.b64encode(f"{username}:{password}".encode("utf-8")).decode("ascii")
+    return {
+        "Accept": "application/json",
+        "Authorization": f"Basic {encoded_credentials}",
+        "Content-Type": "application/json",
+    }
+
+
+def _fetch_servicenow_table_fields(servicenow_config: ServiceNowConfig) -> list[ServiceNowFieldOptionResponse]:
+    """Fetch table fields so UI can show labels while storing real API field names."""
+    normalized_base_url = _normalize_servicenow_instance_base_url(servicenow_config.instance_url)
+    metadata_url = (
+        f"{normalized_base_url}/api/now/table/sys_dictionary"
+        f"?sysparm_query=name={urllib.parse.quote_plus(servicenow_config.table_name)}"
+        f"&sysparm_fields=element,column_label"
+        f"&sysparm_limit={SERVICENOW_FIELD_DISCOVERY_LIMIT}"
+    )
+    field_options_by_name: dict[str, ServiceNowFieldOptionResponse] = {}
+    metadata_request = urllib.request.Request(
+        metadata_url,
+        headers=_build_servicenow_request_headers(servicenow_config.username, servicenow_config.password),
+        method="GET",
+    )
+    try:
+        with urllib.request.urlopen(metadata_request, timeout=CONNECTIVITY_TEST_TIMEOUT_SECONDS) as metadata_response:
+            raw_payload = json.loads(metadata_response.read().decode("utf-8"))
+    except urllib.error.HTTPError as metadata_error:
+        error_message = metadata_error.read().decode("utf-8", errors="ignore")
+        raise RuntimeError(f"ServiceNow field lookup failed (HTTP {metadata_error.code}): {error_message}")
+    except Exception as metadata_exception:
+        raise RuntimeError(f"ServiceNow field lookup failed: {metadata_exception}")
+
+    raw_results = raw_payload.get("result")
+    if not isinstance(raw_results, list):
+        raise RuntimeError("ServiceNow field lookup response did not include a result list.")
+
+    for raw_result in raw_results:
+        if not isinstance(raw_result, dict):
+            continue
+        field_name = str(raw_result.get("element") or "").strip()
+        if not field_name:
+            continue
+        field_label = str(raw_result.get("column_label") or field_name).strip()
+        if field_name not in field_options_by_name:
+            field_options_by_name[field_name] = ServiceNowFieldOptionResponse(
+                field_name=field_name,
+                field_label=field_label or field_name,
+            )
+
+    if not field_options_by_name:
+        raise RuntimeError(
+            f"No fields were returned for table '{servicenow_config.table_name}'. "
+            "Verify table name and ServiceNow API permissions."
+        )
+
+    return sorted(field_options_by_name.values(), key=lambda field_option: field_option.field_label.lower())
+
+
+def _build_live_scenario_ticket_payload(servicenow_config: ServiceNowConfig, scenario_name: str) -> dict[str, str]:
+    """Build ServiceNow incident payload for deterministic PO-UAT scenarios."""
+    title_field_name = servicenow_config.field_title.strip()
+    description_field_name = servicenow_config.field_description.strip()
+    requester_role_field_name = servicenow_config.field_requester_role.strip()
+
+    if scenario_name == LIVE_TEST_SCENARIO_READY_PATH:
+        incident_title = "PO-UAT Ready Scenario: automated acceptance should pass"
+        incident_description = (
+            "As a Product Owner, I want ServiceNow incident intake automation so that customer trust is protected by reducing triage time.\n"
+            "Business value: Protect customer trust by reducing incident triage time.\n"
+            "Acceptance criteria: create test coverage, publish rollback plan, and confirm audit logging.\n"
+            "System constraints: workflow depends on ServiceNow API dependency limits, must respect rate limit and SLA boundaries, and must enforce encryption with RBAC compliance controls."
+        )
+        requester_role_value = "Product Owner"
+    else:
+        incident_title = "Enable Slack approval flow for manager expense sign-off"
+        incident_description = (
+            "Managers are currently required to log into the finance portal to approve employee expense reports. "
+            "We want to route pending approvals to a Slack DM so managers can approve or reject without leaving Slack. "
+            "The integration needs to pull expense data from Workday and post a summary card to the manager's Slack. "
+            "Target rollout is the North America team in Q3."
+        )
+        requester_role_value = "Business Stakeholder"
+
+    has_description_field_mapping = bool(description_field_name)
+    title_field_value = incident_title
+    if not has_description_field_mapping and scenario_name == LIVE_TEST_SCENARIO_READY_PATH:
+        # Some ServiceNow environments do not expose a writable description field.
+        # In that case, fold essential DOR-ready details into the title so the
+        # ready-path scenario still carries enough validation context.
+        title_field_value = (
+            "PO-UAT Ready Scenario: as a Product Owner, protect customer trust; acceptance criteria include test coverage, rollback, and audit logging; system depends on ServiceNow API rate limit, SLA, encryption, and RBAC compliance."
+        )
+
+    incident_payload: dict[str, str] = {
+        title_field_name: title_field_value,
+        requester_role_field_name: requester_role_value,
+    }
+    if has_description_field_mapping:
+        incident_payload[description_field_name] = incident_description
+    return incident_payload
+
+
+def _create_servicenow_incident_record(
+    servicenow_config: ServiceNowConfig, scenario_name: str
+) -> LiveScenarioCreateResponse:
+    """Create a ServiceNow incident that exercises either ready-path or HITL-path workflow behavior."""
+    normalized_base_url = _normalize_servicenow_instance_base_url(servicenow_config.instance_url)
+    incident_url = f"{normalized_base_url}/api/now/table/{urllib.parse.quote(servicenow_config.table_name)}"
+    incident_payload = _build_live_scenario_ticket_payload(servicenow_config, scenario_name)
+    incident_request = urllib.request.Request(
+        incident_url,
+        data=json.dumps(incident_payload).encode("utf-8"),
+        headers=_build_servicenow_request_headers(servicenow_config.username, servicenow_config.password),
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(incident_request, timeout=CONNECTIVITY_TEST_TIMEOUT_SECONDS) as incident_response:
+            raw_payload = json.loads(incident_response.read().decode("utf-8"))
+    except urllib.error.HTTPError as incident_http_error:
+        error_payload = incident_http_error.read().decode("utf-8", errors="ignore")
+        raise RuntimeError(
+            f"ServiceNow incident creation failed (HTTP {incident_http_error.code}): {error_payload}"
+        )
+    except Exception as incident_exception:
+        raise RuntimeError(f"ServiceNow incident creation failed: {incident_exception}")
+
+    created_record = raw_payload.get("result") if isinstance(raw_payload, dict) else None
+    if not isinstance(created_record, dict):
+        raise RuntimeError("ServiceNow incident creation response did not include a result object.")
+    incident_number = str(created_record.get("number") or "").strip()
+    incident_sys_id = str(created_record.get("sys_id") or "").strip()
+    if not incident_number or not incident_sys_id:
+        raise RuntimeError("ServiceNow incident creation response is missing number/sys_id fields.")
+
+    expected_behavior = (
+        "This ticket should pass validation and continue without Product Owner intervention."
+        if scenario_name == LIVE_TEST_SCENARIO_READY_PATH
+        else "This ticket should trigger a Product Owner clarification question on the configured route."
+    )
+    return LiveScenarioCreateResponse(
+        scenario_name=scenario_name,
+        incident_number=incident_number,
+        incident_sys_id=incident_sys_id,
+        expected_behavior=expected_behavior,
+    )
+
+
+# ── Workflow endpoints ─────────────────────────────────────────────────────────
+
+
+@app.get("/api/workflows", response_model=list[WorkflowResponse])
+async def list_workflows(store: StoreDep) -> list[WorkflowResponse]:
+    """List all configured workflow definitions."""
+    logger.info("GET /api/workflows")
+    return [_workflow_to_response(workflow_def) for workflow_def in store.list_workflow_definitions()]
+
+
+@app.post("/api/workflows", response_model=WorkflowResponse, status_code=201)
+async def create_workflow(workflow_request: WorkflowRequest, store: StoreDep) -> WorkflowResponse:
+    """
+    Create a new workflow definition.
+
+    Returns 400 if a workflow with the same name already exists (use PUT to update),
+    or if the rule_set payload cannot be deserialized into a valid WorkflowRuleSetDefinition.
+    """
+    logger.info("POST /api/workflows — name=%s", workflow_request.workflow_name)
+    if store.get_workflow_definition(workflow_request.workflow_name) is not None:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Workflow '{workflow_request.workflow_name}' already exists. Use PUT to update.",
+        )
+    try:
+        workflow_definition = _workflow_request_to_definition(workflow_request)
+    except (KeyError, ValueError, TypeError) as deserialization_error:
+        raise HTTPException(status_code=400, detail=str(deserialization_error))
+    store.upsert_workflow_definition(workflow_definition)
+    return _workflow_to_response(workflow_definition)
+
+
+@app.put("/api/workflows/{workflow_id}", response_model=WorkflowResponse)
+async def update_workflow(
+    workflow_id: str, workflow_request: WorkflowRequest, store: StoreDep
+) -> WorkflowResponse:
+    """
+    Replace an existing workflow definition.
+
+    The version number is automatically incremented on each successful update so
+    external systems can detect configuration drift without comparing full payloads.
+    Returns 404 if the workflow does not exist.
+    """
+    logger.info("PUT /api/workflows/%s", workflow_id)
+    existing_workflow = store.get_workflow_definition(workflow_id)
+    if existing_workflow is None:
+        raise HTTPException(status_code=404, detail=f"Workflow '{workflow_id}' not found.")
+    try:
+        updated_definition = _workflow_request_to_definition(
+            workflow_request,
+            version=existing_workflow.version + 1,
+            # Preserve the original creation timestamp so audit trails are not broken.
+            created_at=existing_workflow.created_at,
+        )
+    except (KeyError, ValueError, TypeError) as deserialization_error:
+        raise HTTPException(status_code=400, detail=str(deserialization_error))
+    store.upsert_workflow_definition(updated_definition)
+    return _workflow_to_response(updated_definition)
+
+
+@app.delete("/api/workflows/{workflow_id}", status_code=204)
+async def delete_workflow(workflow_id: str, store: StoreDep) -> None:
+    """Delete a workflow definition by name. Returns 404 if it does not exist."""
+    logger.info("DELETE /api/workflows/%s", workflow_id)
+    was_deleted = store.delete_workflow_definition(workflow_id)
+    if not was_deleted:
+        raise HTTPException(status_code=404, detail=f"Workflow '{workflow_id}' not found.")
+
+
+# ── Watcher endpoints ──────────────────────────────────────────────────────────
+
+
+@app.get("/api/watchers", response_model=list[WatcherResponse])
+async def list_watchers(store: StoreDep) -> list[WatcherResponse]:
+    """List all registered workflow watchers."""
+    logger.info("GET /api/watchers")
+    return [_watcher_to_response(watcher_def) for watcher_def in store.list_watchers()]
+
+
+@app.post("/api/watchers", response_model=WatcherResponse, status_code=201)
+async def create_watcher(watcher_request: WatcherRequest, store: StoreDep) -> WatcherResponse:
+    """Register a new workflow watcher."""
+    logger.info("POST /api/watchers — name=%s", watcher_request.watcher_name)
+    watcher_definition = WorkflowWatcherDefinition(
+        watcher_name=watcher_request.watcher_name,
+        source_system=watcher_request.source_system,
+        trigger_mode=watcher_request.trigger_mode,
+        trigger_query=watcher_request.trigger_query,
+        is_enabled=watcher_request.is_enabled,
+        poll_interval_seconds=watcher_request.poll_interval_seconds,
+        metadata=watcher_request.metadata,
+    )
+    store.upsert_watcher(watcher_definition)
+    return _watcher_to_response(watcher_definition)
+
+
+@app.delete("/api/watchers/{watcher_id}", status_code=204)
+async def delete_watcher(watcher_id: str, store: StoreDep) -> None:
+    """Remove a watcher by name. Returns 404 if it does not exist."""
+    logger.info("DELETE /api/watchers/%s", watcher_id)
+    was_deleted = store.delete_watcher(watcher_id)
+    if not was_deleted:
+        raise HTTPException(status_code=404, detail=f"Watcher '{watcher_id}' not found.")
+
+
+# ── Notification route endpoints ───────────────────────────────────────────────
+
+
+@app.get("/api/routes", response_model=list[RouteResponse])
+async def list_routes(store: StoreDep) -> list[RouteResponse]:
+    """List all configured notification routes."""
+    logger.info("GET /api/routes")
+    return [_route_to_response(route_def) for route_def in store.list_notification_routes()]
+
+
+@app.post("/api/routes", response_model=RouteResponse, status_code=201)
+async def create_route(route_request: RouteRequest, store: StoreDep) -> RouteResponse:
+    """Register a new notification route."""
+    logger.info("POST /api/routes — name=%s", route_request.route_name)
+    route_definition = WorkflowNotificationRouteDefinition(
+        route_name=route_request.route_name,
+        channel_type=route_request.channel_type,
+        destination=route_request.destination,
+        is_enabled=route_request.is_enabled,
+        metadata=route_request.metadata,
+    )
+    store.upsert_notification_route(route_definition)
+    return _route_to_response(route_definition)
+
+
+@app.delete("/api/routes/{route_id}", status_code=204)
+async def delete_route(route_id: str, store: StoreDep) -> None:
+    """Remove a notification route by name. Returns 404 if it does not exist."""
+    logger.info("DELETE /api/routes/%s", route_id)
+    was_deleted = store.delete_notification_route(route_id)
+    if not was_deleted:
+        raise HTTPException(status_code=404, detail=f"Route '{route_id}' not found.")
+
+
+# ── Execution log endpoints ────────────────────────────────────────────────────
+
+
+@app.get("/api/execution-log", response_model=list[ExecutionLogEntryResponse])
+async def list_execution_log(
+    store: StoreDep,
+    ticket_id: str | None = Query(None, description="Filter by ServiceNow ticket ID."),
+    checkpoint_id: str | None = Query(None, description="Filter by HITL checkpoint ID."),
+    limit: int = Query(500, ge=1, le=2000, description="Maximum entries to return."),
+) -> list[ExecutionLogEntryResponse]:
+    """Return workflow execution log entries, newest-first.
+
+    Captures every significant event during a workflow run: DoR validation results,
+    HITL checkpoints, Discord replies received, LLM classifications, checkpoint
+    resolutions, and workflow completions.  Use ticket_id to scope to one ticket.
+    """
+    logger.info("GET /api/execution-log — ticket_id=%s checkpoint_id=%s limit=%d", ticket_id, checkpoint_id, limit)
+    entries = store.list_execution_log_entries(ticket_id=ticket_id, checkpoint_id=checkpoint_id, limit=limit)
+    return [
+        ExecutionLogEntryResponse(
+            log_id=entry.log_id,
+            ticket_id=entry.ticket_id,
+            checkpoint_id=entry.checkpoint_id,
+            level=entry.level,
+            event_type=entry.event_type,
+            message=entry.message,
+            actor=entry.actor,
+            detail=entry.detail,
+            created_at=entry.created_at,
+        )
+        for entry in entries
+    ]
+
+
+# ── Stop event endpoints ───────────────────────────────────────────────────────
+
+
+@app.get("/api/stops", response_model=list[StopEventResponse])
+async def list_stop_events(
+    store: StoreDep,
+    status: str | None = Query(
+        None, description="Filter by 'pending' or 'resolved'. Omit to receive all events."
+    ),
+) -> list[StopEventResponse]:
+    """
+    List workflow stop events, optionally filtered by resolution status.
+
+    'pending' returns events still awaiting a human decision.
+    'resolved' returns events that have been approved or rejected.
+    Omit the status parameter to receive all events regardless of state.
+    """
+    logger.info("GET /api/stops — status=%s", status)
+    if status == STOP_STATUS_PENDING:
+        stop_events = store.list_pending_stop_events()
+    elif status == STOP_STATUS_RESOLVED:
+        stop_events = store.list_resolved_stop_events()
+    elif status is None:
+        stop_events = store.list_all_stop_events()
+    else:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Invalid status '{status}'. Valid values: {sorted(VALID_STOP_STATUS_VALUES)}.",
+        )
+    return [_stop_event_to_response(stop_event) for stop_event in stop_events]
+
+
+@app.post("/api/stops/{stop_id}/approve", response_model=StopEventResponse)
+async def approve_stop_event(
+    stop_id: str, approval_request: ApprovalRequest, store: StoreDep
+) -> StopEventResponse:
+    """
+    Approve a paused workflow stop event, signalling the runner that it may continue.
+
+    Returns 404 if the stop event does not exist.
+    Returns 400 if the stop event has already been resolved.
+    """
+    logger.info("POST /api/stops/%s/approve — responder=%s", stop_id, approval_request.responder_id)
+    return _handle_stop_event_decision(
+        stop_id=stop_id,
+        approval_request=approval_request,
+        action=WorkflowResponseAction.APPROVE,
+        store=store,
+    )
+
+
+@app.post("/api/stops/{stop_id}/reject", response_model=StopEventResponse)
+async def reject_stop_event(
+    stop_id: str, approval_request: ApprovalRequest, store: StoreDep
+) -> StopEventResponse:
+    """
+    Reject a paused workflow stop event, signalling the runner that it should not continue.
+
+    Returns 404 if the stop event does not exist.
+    Returns 400 if the stop event has already been resolved.
+    """
+    logger.info("POST /api/stops/%s/reject — responder=%s", stop_id, approval_request.responder_id)
+    return _handle_stop_event_decision(
+        stop_id=stop_id,
+        approval_request=approval_request,
+        action=WorkflowResponseAction.REJECT,
+        store=store,
+    )
+
+
+@app.post("/api/stops/{stop_id}/modify", response_model=StopEventResponse)
+async def modify_stop_event(
+    stop_id: str, approval_request: ApprovalRequest, store: StoreDep
+) -> StopEventResponse:
+    """
+    Mark a paused workflow stop event as modified, signalling the runner to continue with changes requested.
+
+    Returns 404 if the stop event does not exist.
+    Returns 400 if the stop event has already been resolved.
+    """
+    logger.info("POST /api/stops/%s/modify — responder=%s", stop_id, approval_request.responder_id)
+    return _handle_stop_event_decision(
+        stop_id=stop_id,
+        approval_request=approval_request,
+        action=WorkflowResponseAction.MODIFY,
+        store=store,
+    )
+
+
+@app.post("/api/stops/{stop_id}/reopen", response_model=StopEventResponse)
+async def reopen_stop_event(stop_id: str, approval_request: ApprovalRequest, store: StoreDep) -> StopEventResponse:
+    """
+    Reopen a resolved stop event so it can return to pending review.
+
+    Returns 404 if the stop event does not exist.
+    Returns 400 if the event is already pending.
+    """
+    logger.info("POST /api/stops/%s/reopen — responder=%s", stop_id, approval_request.responder_id)
+    existing_stop_event = store.get_stop_event(stop_id)
+    if existing_stop_event is None:
+        raise HTTPException(status_code=404, detail=f"Stop event '{stop_id}' not found.")
+    if existing_stop_event.requires_response:
+        raise HTTPException(status_code=400, detail=f"Stop event '{stop_id}' is already pending.")
+
+    updated_payload = dict(existing_stop_event.payload)
+    updated_payload["approval_status"] = "pending"
+    updated_payload["approval_notes"] = approval_request.notes
+    updated_payload["approval_source"] = "admin_console"
+    updated_payload["approval_responder_name"] = approval_request.responder_id
+    updated_payload["approval_updated_at"] = datetime.now(timezone.utc).isoformat()
+    updated_payload["conversation_status"] = "reopened"
+    updated_payload["escalation_state"] = "reopened"
+    _append_timeline_entry(
+        payload=updated_payload,
+        stage="REOPENED",
+        source="admin_console",
+        actor_name=approval_request.responder_id,
+        notes=approval_request.notes or "Stop event reopened for another review cycle.",
+    )
+    reopened_stop_event = dataclasses.replace(existing_stop_event, payload=updated_payload, requires_response=True)
+    store.record_stop_event(reopened_stop_event)
+    store.reopen_stop_event(stop_id)
+    refreshed_stop_event = store.get_stop_event(stop_id)
+    return _stop_event_to_response(refreshed_stop_event)
+
+
+def _append_timeline_entry(
+    payload: dict[str, Any],
+    stage: str,
+    source: str,
+    actor_name: str,
+    notes: str,
+) -> None:
+    """Append one lifecycle timeline entry to the stop-event payload."""
+    timeline_entries = payload.get("lifecycle_timeline")
+    if not isinstance(timeline_entries, list):
+        timeline_entries = []
+    timeline_entries.append(
+        {
+            "stage": stage,
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "source": source,
+            "actor_name": actor_name,
+            "notes": notes,
+        }
+    )
+    payload["lifecycle_timeline"] = timeline_entries
+
+
+def _handle_stop_event_decision(
+    stop_id: str,
+    approval_request: ApprovalRequest,
+    action: WorkflowResponseAction,
+    store: AdminConsoleStore,
+) -> StopEventResponse:
+    """
+    Shared logic for approve, reject, and modify endpoints.
+
+    Extracted to avoid duplication — the only difference between the two endpoints
+    is the WorkflowResponseAction value. Records the human decision then resolves the event.
+    """
+    existing_stop_event = store.get_stop_event(stop_id)
+    if existing_stop_event is None:
+        raise HTTPException(status_code=404, detail=f"Stop event '{stop_id}' not found.")
+    if not existing_stop_event.requires_response:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Stop event '{stop_id}' has already been resolved.",
+        )
+    stop_response = WorkflowStopResponse(
+        stop_event_id=stop_id,
+        responder_name=approval_request.responder_id,
+        action=action,
+        notes=approval_request.notes,
+    )
+    store.record_stop_response(stop_response)
+    decision_timestamp_iso = datetime.now(timezone.utc).isoformat()
+    updated_payload = dict(existing_stop_event.payload)
+    updated_payload["approval_status"] = action.value
+    updated_payload["approval_notes"] = approval_request.notes
+    updated_payload["approval_source"] = "admin_console"
+    updated_payload["approval_responder_name"] = approval_request.responder_id
+    updated_payload["approval_updated_at"] = decision_timestamp_iso
+    updated_payload["po_response_timestamp"] = decision_timestamp_iso
+    updated_payload["conversation_status"] = action.value
+    updated_payload["escalation_state"] = "resolved"
+    _append_timeline_entry(
+        payload=updated_payload,
+        stage="PO_RESPONDED",
+        source="admin_console",
+        actor_name=approval_request.responder_id,
+        notes=approval_request.notes,
+    )
+    _append_timeline_entry(
+        payload=updated_payload,
+        stage=action.value.upper(),
+        source="admin_console",
+        actor_name=approval_request.responder_id,
+        notes=f"Decision: {action.value}",
+    )
+    enriched_stop_event = dataclasses.replace(existing_stop_event, payload=updated_payload)
+    store.record_stop_event(enriched_stop_event)
+    store.resolve_stop_event(stop_id)
+    resolved_stop_event = store.get_stop_event(stop_id)
+    return _stop_event_to_response(resolved_stop_event)
+
+
+# ── Status endpoint ────────────────────────────────────────────────────────────
+
+
+@app.get("/api/status", response_model=StatusResponse)
+async def get_status(store: StoreDep) -> StatusResponse:
+    """
+    Return a health summary for the admin console dashboard.
+
+    Aggregates counts from all store tables so the frontend can render a quick
+    overview without making four separate API calls.
+    """
+    logger.info("GET /api/status")
+    pending_stop_events = store.list_pending_stop_events()
+    all_watchers = store.list_watchers()
+    all_workflows = store.list_workflow_definitions()
+    all_routes = store.list_notification_routes()
+    active_watcher_count = sum(1 for watcher in all_watchers if watcher.is_enabled)
+    return StatusResponse(
+        pending_stop_events_count=len(pending_stop_events),
+        active_watchers_count=active_watcher_count,
+        total_workflows_count=len(all_workflows),
+        total_routes_count=len(all_routes),
+    )
+
+
+# ── Full configuration endpoints ───────────────────────────────────────────────
+
+
+@app.get("/api/config", response_model=FullConfigResponse)
+async def get_full_config(store: StoreDep) -> FullConfigResponse:
+    """
+    Return the active full workflow configuration.
+
+    Auto-creates and persists a bare default configuration if none exists yet,
+    so the UI always has something to render without a separate initialisation step.
+    """
+    logger.info("GET /api/config")
+    active_config = _get_or_create_default_full_config(store)
+    return _full_config_to_response(active_config)
+
+
+@app.put("/api/config/servicenow", response_model=ServiceNowConfigResponse)
+async def update_servicenow_config(
+    servicenow_request: ServiceNowConfigRequest, store: StoreDep
+) -> ServiceNowConfigResponse:
+    """Save ServiceNow connection and field-mapping settings to the active configuration."""
+    logger.info("PUT /api/config/servicenow — instance=%s", servicenow_request.instance_url)
+    active_config = _get_or_create_default_full_config(store)
+    new_servicenow = ServiceNowConnectionConfig(
+        instance_url=servicenow_request.instance_url,
+        username=servicenow_request.username,
+        password=servicenow_request.password,
+        table_name=servicenow_request.table_name,
+        poll_query_filter=servicenow_request.poll_query_filter,
+        poll_ticket_limit=servicenow_request.poll_ticket_limit,
+        request_timeout_seconds=servicenow_request.request_timeout_seconds,
+        field_title=servicenow_request.field_title,
+        field_description=servicenow_request.field_description,
+        field_requester_role=servicenow_request.field_requester_role,
+        writeback_ready_comment=servicenow_request.writeback_ready_comment,
+        writeback_ready_state=servicenow_request.writeback_ready_state,
+        webhook_secret=servicenow_request.webhook_secret,
+    )
+    updated_config = dataclasses.replace(active_config, servicenow=new_servicenow)
+    store.upsert_full_config(updated_config)
+    return _servicenow_to_response(new_servicenow)
+
+
+@app.get("/api/config/servicenow/fields", response_model=list[ServiceNowFieldOptionResponse])
+async def get_servicenow_field_options(store: StoreDep) -> list[ServiceNowFieldOptionResponse]:
+    """Return ServiceNow field labels for watcher mapping dropdowns in the PO admin UI."""
+    logger.info("GET /api/config/servicenow/fields")
+    active_config = store.get_active_config()
+    if active_config is None or active_config.servicenow is None:
+        raise HTTPException(
+            status_code=400,
+            detail="No ServiceNow configuration found. Save ServiceNow settings first.",
+        )
+    try:
+        return _fetch_servicenow_table_fields(active_config.servicenow)
+    except ValueError as input_validation_error:
+        raise HTTPException(status_code=400, detail=str(input_validation_error))
+    except RuntimeError as lookup_error:
+        raise HTTPException(status_code=502, detail=str(lookup_error))
+
+
+@app.put("/api/config/jira", response_model=JiraConfigResponse)
+async def update_jira_config(
+    jira_request: JiraConfigRequest, store: StoreDep
+) -> JiraConfigResponse:
+    """Save Jira project integration settings to the active configuration."""
+    logger.info("PUT /api/config/jira — base_url=%s", jira_request.base_url)
+    active_config = _get_or_create_default_full_config(store)
+    new_jira = JiraConnectionConfig(
+        base_url=jira_request.base_url,
+        username=jira_request.username,
+        api_token=jira_request.api_token,
+        project_key=jira_request.project_key,
+        default_issue_type=jira_request.default_issue_type,
+        default_priority=jira_request.default_priority,
+        api_version=jira_request.api_version,
+        auto_labels=list(jira_request.auto_labels),
+    )
+    updated_config = dataclasses.replace(active_config, jira=new_jira)
+    store.upsert_full_config(updated_config)
+    return _jira_to_response(new_jira)
+
+
+@app.get("/api/config/langfuse", response_model=LangfuseConfigResponse)
+async def get_langfuse_config(store: StoreDep) -> LangfuseConfigResponse:
+    """Return current Langfuse observability configuration (secret key masked)."""
+    logger.info("GET /api/config/langfuse")
+    active_config = _get_or_create_default_full_config(store)
+    cfg = active_config.langfuse or LangfuseConfig()
+    return _langfuse_to_response(cfg)
+
+
+@app.put("/api/config/langfuse", response_model=LangfuseConfigResponse)
+async def update_langfuse_config(
+    langfuse_request: LangfuseConfigRequest, store: StoreDep
+) -> LangfuseConfigResponse:
+    """Save Langfuse observability credentials to the active configuration."""
+    logger.info("PUT /api/config/langfuse — enabled=%s", langfuse_request.is_enabled)
+    active_config = _get_or_create_default_full_config(store)
+    new_langfuse = LangfuseConfig(
+        is_enabled=langfuse_request.is_enabled,
+        public_key=langfuse_request.public_key,
+        secret_key=langfuse_request.secret_key,
+        host=langfuse_request.host or "https://cloud.langfuse.com",
+    )
+    updated_config = dataclasses.replace(active_config, langfuse=new_langfuse)
+    store.upsert_full_config(updated_config)
+    return _langfuse_to_response(new_langfuse)
+
+
+def _langfuse_to_response(cfg: LangfuseConfig) -> LangfuseConfigResponse:
+    masked_secret = (f"{cfg.secret_key[:4]}{'*' * 8}" if len(cfg.secret_key) > 4 else ("*" * len(cfg.secret_key))) if cfg.secret_key else ""
+    host = cfg.host or "https://cloud.langfuse.com"
+    dashboard_url = host.rstrip("/") + "/project" if cfg.public_key else host
+    return LangfuseConfigResponse(
+        is_enabled=cfg.is_enabled,
+        public_key=cfg.public_key,
+        secret_key=masked_secret,
+        host=host,
+        dashboard_url=dashboard_url,
+    )
+
+
+@app.put("/api/config/runner", response_model=RunnerConfigResponse)
+async def update_runner_config(
+    runner_request: RunnerConfigRequest, store: StoreDep
+) -> RunnerConfigResponse:
+    """Save workflow runner timing and checkpoint settings to the active configuration."""
+    logger.info("PUT /api/config/runner — poll_interval=%.1f", runner_request.poll_interval_seconds)
+    active_config = _get_or_create_default_full_config(store)
+    new_runner = RunnerConfig(
+        poll_interval_seconds=runner_request.poll_interval_seconds,
+        human_wait_timeout_seconds=runner_request.human_wait_timeout_seconds,
+        max_auto_resume_attempts=runner_request.max_auto_resume_attempts,
+        checkpoint_directory=runner_request.checkpoint_directory,
+        environment_label=runner_request.environment_label,
+    )
+    updated_config = dataclasses.replace(active_config, runner=new_runner)
+    store.upsert_full_config(updated_config)
+    return _runner_to_response(new_runner)
+
+
+@app.put("/api/config/validation", response_model=ValidationConfigResponse)
+async def update_validation_config(
+    validation_request: ValidationConfigRequest, store: StoreDep
+) -> ValidationConfigResponse:
+    """Save DOR validation keyword lists and thresholds to the active configuration."""
+    logger.info("PUT /api/config/validation")
+    active_config = _get_or_create_default_full_config(store)
+    from admin_console_models import _DEFAULT_DOR_LLM_PROMPT, _DEFAULT_GAP_QUESTION_PROMPT
+    new_validation = ValidationKeywordConfig(
+        business_value_keywords=list(validation_request.business_value_keywords),
+        user_persona_keywords=list(validation_request.user_persona_keywords),
+        acceptance_criteria_keywords=list(validation_request.acceptance_criteria_keywords),
+        min_words_for_llm=validation_request.min_words_for_llm,
+        max_gap_questions=validation_request.max_gap_questions,
+        dor_llm_prompt=validation_request.dor_llm_prompt or _DEFAULT_DOR_LLM_PROMPT,
+        gap_question_prompt=validation_request.gap_question_prompt or _DEFAULT_GAP_QUESTION_PROMPT,
+    )
+    updated_config = dataclasses.replace(active_config, validation=new_validation)
+    store.upsert_full_config(updated_config)
+    return _validation_to_response(new_validation)
+
+
+@app.put("/api/config/workflow-blueprint", response_model=WorkflowBlueprintConfigResponse)
+async def update_workflow_blueprint_config(
+    workflow_blueprint_request: WorkflowBlueprintConfigRequest, store: StoreDep
+) -> WorkflowBlueprintConfigResponse:
+    """Save no-freeform Workflow Builder structure with strict branch-path validation."""
+    logger.info("PUT /api/config/workflow-blueprint")
+    try:
+        _validate_workflow_blueprint_payload(workflow_blueprint_request)
+    except ValueError as workflow_validation_error:
+        raise HTTPException(status_code=422, detail=str(workflow_validation_error))
+
+    active_config = _get_or_create_default_full_config(store)
+    new_workflow_blueprint = WorkflowBlueprintConfig(
+        pipeline_steps=list(workflow_blueprint_request.pipeline_steps),
+        is_not_ready_path_enabled=workflow_blueprint_request.is_not_ready_path_enabled,
+        ready_path_steps=list(workflow_blueprint_request.ready_path_steps),
+        not_ready_path_steps=list(workflow_blueprint_request.not_ready_path_steps),
+    )
+    updated_config = dataclasses.replace(active_config, workflow_blueprint=new_workflow_blueprint)
+    store.upsert_full_config(updated_config)
+    return _workflow_blueprint_to_response(new_workflow_blueprint)
+
+
+@app.put("/api/config/runtime", response_model=RuntimeExperienceResponse)
+async def update_runtime_config(
+    runtime_request: RuntimeExperienceRequest, store: StoreDep
+) -> RuntimeExperienceResponse:
+    """Save PO-facing runtime settings, including conversation policy and AI runtime defaults."""
+    logger.info("PUT /api/config/runtime — integration_mode=%s", runtime_request.ai_runtime.integration_mode)
+    active_config = _get_or_create_default_full_config(store)
+
+    # Build a mutable dict so we can adjust credential_reference before persisting.
+    runtime_dict = runtime_request.model_dump()
+    incoming_credential = (runtime_dict.get("ai_runtime") or {}).get("credential_reference") or ""
+
+    if incoming_credential == _STORED_KEY_SENTINEL:
+        # Frontend is signalling "keep the existing key" — restore it from the DB.
+        runtime_dict["ai_runtime"]["credential_reference"] = active_config.runtime.ai_runtime.credential_reference
+    elif (
+        incoming_credential
+        and not incoming_credential.startswith(_STORED_RAW_KEY_PREFIX)
+        and not incoming_credential.startswith("FORGE_VAULT:")
+        and incoming_credential not in _PROVIDER_CREDENTIAL_ENV_VAR.values()
+    ):
+        # Raw key typed by the user — obfuscate before writing to SQLite.
+        runtime_dict["ai_runtime"]["credential_reference"] = _obfuscate_raw_api_key(incoming_credential)
+
+    new_runtime = RuntimeExperienceConfig.from_dict(runtime_dict)
+    updated_config = dataclasses.replace(active_config, runtime=new_runtime)
+    store.upsert_full_config(updated_config)
+    return _runtime_to_response(new_runtime)
+
+
+@app.post("/api/test/live-scenarios/{scenario_name}", response_model=LiveScenarioCreateResponse, status_code=201)
+async def create_live_test_scenario_incident(
+    scenario_name: str,
+    store: StoreDep,
+) -> LiveScenarioCreateResponse:
+    """Create a real ServiceNow incident for ready-path or HITL-path runtime validation."""
+    logger.info("POST /api/test/live-scenarios/%s", scenario_name)
+    if scenario_name not in SUPPORTED_LIVE_TEST_SCENARIOS:
+        supported_list = ", ".join(sorted(SUPPORTED_LIVE_TEST_SCENARIOS))
+        raise HTTPException(status_code=400, detail=f"Unsupported scenario '{scenario_name}'. Supported values: {supported_list}.")
+    active_config = store.get_active_config()
+    if active_config is None or active_config.servicenow is None:
+        raise HTTPException(
+            status_code=400,
+            detail="No ServiceNow configuration found. Save ServiceNow settings first.",
+        )
+    try:
+        return _create_servicenow_incident_record(active_config.servicenow, scenario_name)
+    except ValueError as input_validation_error:
+        raise HTTPException(status_code=400, detail=str(input_validation_error))
+    except RuntimeError as creation_error:
+        raise HTTPException(status_code=502, detail=str(creation_error))
+
+
+@app.post("/api/config/channels", response_model=NotificationChannelResponse, status_code=201)
+async def add_notification_channel(
+    channel_request: NotificationChannelRequest, store: StoreDep
+) -> NotificationChannelResponse:
+    """
+    Add a new notification channel to the active configuration.
+
+    Returns 400 if a channel with the same name already exists — use DELETE first to replace.
+    """
+    logger.info(
+        "POST /api/config/channels — name=%s platform=%s",
+        channel_request.channel_name,
+        channel_request.platform,
+    )
+    active_config = _get_or_create_default_full_config(store)
+    is_duplicate = any(
+        ch.channel_name == channel_request.channel_name
+        for ch in active_config.notification_channels
+    )
+    if is_duplicate:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Channel '{channel_request.channel_name}' already exists. Delete it first to replace.",
+        )
+    new_channel = NotificationChannelConfig(
+        channel_name=channel_request.channel_name,
+        platform=channel_request.platform,
+        webhook_url=channel_request.webhook_url,
+        is_enabled=channel_request.is_enabled,
+        notify_on_stop=channel_request.notify_on_stop,
+        notify_on_complete=channel_request.notify_on_complete,
+        notify_on_error=channel_request.notify_on_error,
+    )
+    updated_channels = list(active_config.notification_channels) + [new_channel]
+    updated_config = dataclasses.replace(active_config, notification_channels=updated_channels)
+    store.upsert_full_config(updated_config)
+    return _channel_to_response(new_channel)
+
+
+@app.delete("/api/config/channels/{channel_name}", status_code=204)
+async def remove_notification_channel(channel_name: str, store: StoreDep) -> None:
+    """Remove a notification channel from the active configuration by name. Returns 404 if not found."""
+    logger.info("DELETE /api/config/channels/%s", channel_name)
+    active_config = _get_or_create_default_full_config(store)
+    filtered_channels = [
+        ch for ch in active_config.notification_channels if ch.channel_name != channel_name
+    ]
+    if len(filtered_channels) == len(active_config.notification_channels):
+        raise HTTPException(status_code=404, detail=f"Channel '{channel_name}' not found.")
+    updated_config = dataclasses.replace(active_config, notification_channels=filtered_channels)
+    store.upsert_full_config(updated_config)
+
+
+# ── Connection test endpoints ──────────────────────────────────────────────────
+
+
+@app.post("/api/config/test-servicenow", response_model=ConnectionTestResponse)
+async def test_servicenow_connection(store: StoreDep) -> ConnectionTestResponse:
+    """
+    Ping the configured ServiceNow instance URL to verify network connectivity.
+
+    Returns 400 if ServiceNow settings have not been saved yet.
+    HTTP error codes (e.g. 401 Unauthorized) still count as reachable — the server responded.
+    """
+    logger.info("POST /api/config/test-servicenow")
+    active_config = store.get_active_config()
+    if active_config is None or active_config.servicenow is None:
+        raise HTTPException(
+            status_code=400,
+            detail="No ServiceNow configuration found. Save ServiceNow settings first.",
+        )
+    is_reachable, status_message, http_status_code = _ping_url(active_config.servicenow.instance_url)
+    return ConnectionTestResponse(
+        is_reachable=is_reachable,
+        status_message=status_message,
+        http_status_code=http_status_code,
+    )
+
+
+@app.get("/api/runtime/status", response_model=RuntimeStatusResponse)
+async def get_runtime_status(store: StoreDep) -> RuntimeStatusResponse:
+    """Return plain-language runtime readiness details for the Product Owner runtime dashboard."""
+    logger.info("GET /api/runtime/status")
+    active_config = _get_or_create_default_full_config(store)
+    runtime_config = active_config.runtime
+    primary_channel_platform = runtime_config.conversation_policy.primary_channel_platform
+    has_notification_route_for_primary_channel = any(
+        channel.platform == primary_channel_platform and channel.is_enabled
+        for channel in active_config.notification_channels
+    )
+    is_runtime_configured = runtime_config.is_enabled
+    integration_mode = runtime_config.ai_runtime.integration_mode
+    status_message = _build_runtime_status_message(
+        is_runtime_configured=is_runtime_configured,
+        has_notification_route_for_primary_channel=has_notification_route_for_primary_channel,
+        integration_mode=integration_mode,
+        primary_channel_platform=primary_channel_platform,
+    )
+    return RuntimeStatusResponse(
+        is_runtime_configured=is_runtime_configured,
+        integration_mode=integration_mode,
+        primary_channel_platform=primary_channel_platform,
+        has_notification_route_for_primary_channel=has_notification_route_for_primary_channel,
+        status_message=status_message,
+    )
+
+
+@app.post("/api/config/test-jira", response_model=ConnectionTestResponse)
+async def test_jira_connection(store: StoreDep) -> ConnectionTestResponse:
+    """
+    Ping the configured Jira base URL to verify network connectivity.
+
+    Returns 400 if Jira settings have not been saved yet.
+    HTTP error codes still count as reachable — the server responded.
+    """
+    logger.info("POST /api/config/test-jira")
+    active_config = store.get_active_config()
+    if active_config is None or active_config.jira is None:
+        raise HTTPException(
+            status_code=400,
+            detail="No Jira configuration found. Save Jira settings first.",
+        )
+    is_reachable, status_message, http_status_code = _ping_url(active_config.jira.base_url)
+    return ConnectionTestResponse(
+        is_reachable=is_reachable,
+        status_message=status_message,
+        http_status_code=http_status_code,
+    )
+
+
+@app.post("/api/config/test-notification/{channel_name}", response_model=ConnectionTestResponse)
+async def test_notification_channel(channel_name: str, store: StoreDep) -> ConnectionTestResponse:
+    """
+    Send a test HTTP ping to a configured notification channel webhook URL.
+
+    Returns 400 if no active configuration exists, or 404 if the named channel is not configured.
+    """
+    logger.info("POST /api/config/test-notification/%s", channel_name)
+    active_config = store.get_active_config()
+    if active_config is None:
+        raise HTTPException(status_code=400, detail="No active configuration found.")
+    target_channel = next(
+        (ch for ch in active_config.notification_channels if ch.channel_name == channel_name),
+        None,
+    )
+    if target_channel is None:
+        raise HTTPException(status_code=404, detail=f"Channel '{channel_name}' not found.")
+    is_reachable, status_message, http_status_code = _ping_url(target_channel.webhook_url)
+    return ConnectionTestResponse(
+        is_reachable=is_reachable,
+        status_message=status_message,
+        http_status_code=http_status_code,
+    )
+
+
+@app.post("/api/config/test-ai", response_model=AIConnectionTestResponse)
+async def test_ai_connection(request_body: AIConnectionTestRequest, store: StoreDep) -> AIConnectionTestResponse:
+    """
+    Verify that the given AI provider API key is valid and that the model the provider
+    actually uses matches the one configured.
+
+    Accepts current form state in the request body so callers can test unsaved settings
+    without committing them to the database first.  A successful result requires both
+    is_reachable and is_model_match to be True — connectivity alone is not enough.
+
+    When credential_reference is __KEY_STORED__, the stored key is loaded from the DB
+    so the user can test without re-entering the key after saving.
+    """
+    logger.info(
+        "POST /api/config/test-ai — provider=%s model=%s",
+        request_body.ai_provider,
+        request_body.model_name,
+    )
+
+    # Resolve __KEY_STORED__ sentinel to the actual stored credential before testing.
+    resolved_credential_reference = request_body.credential_reference
+    if request_body.credential_reference == _STORED_KEY_SENTINEL:
+        active_config = store.get_active_config()
+        if active_config is not None:
+            resolved_credential_reference = active_config.runtime.ai_runtime.credential_reference
+
+    is_reachable, is_model_match, actual_model_used, status_message, http_status_code = (
+        _test_ai_provider_connection(
+            ai_provider=request_body.ai_provider,
+            model_name=request_body.model_name,
+            credential_reference=resolved_credential_reference,
+        )
+    )
+    return AIConnectionTestResponse(
+        is_reachable=is_reachable,
+        is_model_match=is_model_match,
+        configured_model=request_body.model_name,
+        actual_model_used=actual_model_used,
+        status_message=status_message,
+        http_status_code=http_status_code,
+    )
+
+
+@app.post("/api/config/ai-models", response_model=AIModelsResponse)
+async def list_ai_models(request_body: AIModelsRequest, store: StoreDep) -> AIModelsResponse:
+    """
+    List the models the configured AI provider exposes for the supplied credential.
+
+    Populates the runtime Model name dropdown with real, currently-valid model ids so
+    operators cannot save a stale or misspelled name that the provider would reject.
+
+    Accepts current form state so the dropdown can refresh against unsaved settings.
+    When credential_reference is __KEY_STORED__, the stored key is loaded from the DB
+    so the dropdown still populates after a refresh without re-entering the key.
+    """
+    logger.info("POST /api/config/ai-models — provider=%s", request_body.ai_provider)
+
+    # Resolve __KEY_STORED__ sentinel to the actual stored credential before listing.
+    resolved_credential_reference = request_body.credential_reference
+    if request_body.credential_reference == _STORED_KEY_SENTINEL:
+        active_config = store.get_active_config()
+        if active_config is not None:
+            resolved_credential_reference = active_config.runtime.ai_runtime.credential_reference
+
+    model_ids, error_message = _fetch_ai_provider_models(
+        ai_provider=request_body.ai_provider,
+        credential_reference=resolved_credential_reference,
+    )
+    return AIModelsResponse(models=model_ids, error_message=error_message)
+
+
+# ── Test Fixture Endpoints (for E2E testing) ──────────────────────────────────
+
+
+@app.post("/api/test/stop-events/seed", status_code=201)
+async def seed_test_stop_events(store: StoreDep) -> dict[str, str]:
+    """
+    Create test stop events for E2E testing.
+    This endpoint is ONLY used during testing and should not be available in production.
+    """
+    logger.info("POST /api/test/stop-events/seed — Creating test data")
+    from admin_console_models import WorkflowStopEvent
+    
+    pending_event = WorkflowStopEvent(
+        workflow_name="E2E Test Workflow",
+        stop_reason="Testing the stop event review workflow end-to-end",
+        stop_summary="This is a test pending event for E2E tests",
+        requires_response=True,
+        payload={
+            "acceptanceCriteria": ["Test AC 1", "Test AC 2", "Test AC 3"],
+            "gapAnalysis": {"hasCriticalGaps": False, "questions": []},
+            "poQuestions": [],
+            "poResponses": None,
+            "approvalResponderName": None,
+            "lifecycle": [
+                {
+                    "stage": "CREATED",
+                    "timestamp": datetime.now(timezone.utc).isoformat(),
+                    "source": "test-setup",
+                    "actorName": "Test Setup",
+                    "notes": "Test event created for E2E validation",
+                }
+            ],
+        },
+    )
+    store.record_stop_event(pending_event)
+    return {"id": pending_event.stop_event_id, "status": "created"}
+
+
+@app.delete("/api/test/stop-events/all", status_code=204)
+async def clear_test_stop_events(store: StoreDep) -> None:
+    """
+    Clear all stop events from the store.
+    This endpoint is ONLY used during testing and should not be available in production.
+    """
+    logger.info("DELETE /api/test/stop-events/all — Clearing test data")
+    deleted_count = store.delete_all_stop_events()
+    logger.info("Cleared %d stop event(s).", deleted_count)
+
+
+# ── Field mapping configuration endpoints ─────────────────────────────────────
+
+
+@app.get("/api/config/field-mappings", response_model=FieldMappingConfigResponse)
+async def get_field_mapping_config(store: StoreDep) -> FieldMappingConfigResponse:
+    """Return the current field mapping configuration, using defaults when none is stored."""
+    logger.info("GET /api/config/field-mappings")
+    mapping_config = store.get_field_mapping_config()
+    return FieldMappingConfigResponse(
+        jira_fields=[
+            JiraFieldMappingEntryModel(
+                jira_field_key=entry.jira_field_key,
+                source=entry.source,
+                label=entry.label,
+                enabled=entry.enabled,
+            )
+            for entry in mapping_config.jira_fields
+        ],
+        snow_read_fields=[
+            SnowReadFieldEntryModel(
+                snow_field_name=entry.snow_field_name,
+                maps_to=entry.maps_to,
+                label=entry.label,
+                enabled=entry.enabled,
+            )
+            for entry in mapping_config.snow_read_fields
+        ],
+        snow_write_fields=[
+            SnowWriteBackFieldEntryModel(
+                snow_field_name=entry.snow_field_name,
+                value_source=entry.value_source,
+                label=entry.label,
+                enabled=entry.enabled,
+            )
+            for entry in mapping_config.snow_write_fields
+        ],
+    )
+
+
+@app.put("/api/config/field-mappings", response_model=FieldMappingConfigResponse)
+async def put_field_mapping_config(
+    request_body: FieldMappingConfigRequest,
+    store: StoreDep,
+) -> FieldMappingConfigResponse:
+    """Save the field mapping configuration and return the stored result."""
+    logger.info("PUT /api/config/field-mappings")
+    new_config = FieldMappingConfig(
+        jira_fields=tuple(
+            JiraFieldMappingEntry(
+                jira_field_key=entry.jira_field_key,
+                source=entry.source,
+                label=entry.label,
+                enabled=entry.enabled,
+            )
+            for entry in request_body.jira_fields
+        ),
+        snow_read_fields=tuple(
+            SnowReadFieldEntry(
+                snow_field_name=entry.snow_field_name,
+                maps_to=entry.maps_to,
+                label=entry.label,
+                enabled=entry.enabled,
+            )
+            for entry in request_body.snow_read_fields
+        ),
+        snow_write_fields=tuple(
+            SnowWriteBackFieldEntry(
+                snow_field_name=entry.snow_field_name,
+                value_source=entry.value_source,
+                label=entry.label,
+                enabled=entry.enabled,
+            )
+            for entry in request_body.snow_write_fields
+        ),
+    )
+    store.upsert_field_mapping_config(new_config)
+    logger.info("Field mapping configuration updated.")
+    return FieldMappingConfigResponse(
+        jira_fields=[
+            JiraFieldMappingEntryModel(
+                jira_field_key=entry.jira_field_key,
+                source=entry.source,
+                label=entry.label,
+                enabled=entry.enabled,
+            )
+            for entry in new_config.jira_fields
+        ],
+        snow_read_fields=[
+            SnowReadFieldEntryModel(
+                snow_field_name=entry.snow_field_name,
+                maps_to=entry.maps_to,
+                label=entry.label,
+                enabled=entry.enabled,
+            )
+            for entry in new_config.snow_read_fields
+        ],
+        snow_write_fields=[
+            SnowWriteBackFieldEntryModel(
+                snow_field_name=entry.snow_field_name,
+                value_source=entry.value_source,
+                label=entry.label,
+                enabled=entry.enabled,
+            )
+            for entry in new_config.snow_write_fields
+        ],
+    )

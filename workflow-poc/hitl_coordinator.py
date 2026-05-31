@@ -8,8 +8,21 @@ decisions where AI judgment alone is insufficient.
 import json
 import os
 from datetime import datetime
-from typing import Dict, Any, Optional, List
+import logging
+from typing import Any, Dict, List, Optional, Protocol
 from dataclasses import dataclass, field
+
+from admin_console_models import WorkflowStopEvent
+from admin_console_store import AdminConsoleStore
+
+logger = logging.getLogger(__name__)
+
+
+class HITLNotificationAdapter(Protocol):
+    """Adapter contract for emitting notifications when a workflow pauses."""
+
+    def notify_checkpoint_created(self, checkpoint: "WorkflowCheckpoint") -> None:
+        """Publish a checkpoint notification without blocking workflow progress."""
 
 
 @dataclass
@@ -47,17 +60,27 @@ class HITLCoordinator:
     4. Resumes with human-approved modifications
     """
 
-    def __init__(self, checkpoint_directory: str = ".hitl_checkpoints"):
+    def __init__(
+        self,
+        checkpoint_directory: str = ".hitl_checkpoints",
+        notification_adapter: HITLNotificationAdapter | None = None,
+        admin_console_store: AdminConsoleStore | None = None,
+    ):
         """
         Initialize HITL coordinator with checkpoint storage.
-        
+
         Args:
             checkpoint_directory: Directory to store workflow checkpoints for recovery
+            notification_adapter: Adapter for sending checkpoint notifications (Discord, Teams, etc.)
+            admin_console_store: Store for recording stop events so the admin console execution
+                log shows HITL pauses immediately, not after the first bridge poll.
         """
         self.checkpoint_directory = checkpoint_directory
         self.current_checkpoint: Optional[WorkflowCheckpoint] = None
         self.pending_human_input: Dict[str, HITLRequest] = {}
-        
+        self.notification_adapter = notification_adapter
+        self.admin_console_store = admin_console_store
+
         # Create checkpoint directory if it doesn't exist
         os.makedirs(checkpoint_directory, exist_ok=True)
 
@@ -95,7 +118,9 @@ class HITLCoordinator:
         
         self.current_checkpoint = checkpoint
         self._save_checkpoint_to_disk(checkpoint)
-        
+        self._record_stop_event(checkpoint)
+        self._notify_checkpoint_created(checkpoint)
+
         print(f"\n✓ Checkpoint created: {checkpoint_id}")
         return checkpoint
 
@@ -230,6 +255,70 @@ class HITLCoordinator:
         
         with open(filepath, 'w') as f:
             json.dump(checkpoint_data, f, indent=2)
+
+    def _record_stop_event(self, checkpoint: WorkflowCheckpoint) -> None:
+        """Write a stop event to the admin console store immediately at checkpoint creation.
+
+        Recording here — not deferred to the first bridge poll — ensures the admin console
+        execution log shows the HITL pause as soon as the checkpoint fires rather than only
+        after the Discord bridge has polled at least once.
+        """
+        if self.admin_console_store is None or not checkpoint.requires_human_approval:
+            return
+        try:
+            checkpoint_state: dict[str, Any] = {}
+            try:
+                checkpoint_state = json.loads(checkpoint.task_output)
+            except (json.JSONDecodeError, TypeError):
+                pass
+
+            ticket_id = str(checkpoint_state.get("ticket_id") or checkpoint.task_name).strip()
+            raw_title = str(checkpoint_state.get("raw_title") or "").strip()
+            workflow_name = f"{ticket_id} — {raw_title}" if raw_title else ticket_id
+
+            stop_event = WorkflowStopEvent(
+                workflow_name=workflow_name,
+                stop_reason="hitl_checkpoint",
+                stop_summary=(
+                    f"Workflow paused for Product Owner input. Checkpoint: {checkpoint.checkpoint_id}"
+                ),
+                checkpoint_id=checkpoint.checkpoint_id,
+                stop_event_id=checkpoint.checkpoint_id,
+                payload={
+                    "approval_status": "pending",
+                    "ticket_id": ticket_id,
+                    "raw_title": raw_title,
+                    "po_questions": checkpoint_state.get("po_questions", []),
+                    "task_name": checkpoint.task_name,
+                    "agent_role": checkpoint.agent_role,
+                },
+            )
+            self.admin_console_store.record_stop_event(stop_event)
+            logger.info(
+                "Recorded admin console stop event for HITL checkpoint %s (ticket: %s).",
+                checkpoint.checkpoint_id,
+                ticket_id,
+            )
+        except Exception as store_error:
+            logger.warning(
+                "Failed to record admin console stop event for checkpoint %s: %s",
+                checkpoint.checkpoint_id,
+                store_error,
+            )
+
+    def _notify_checkpoint_created(self, checkpoint: WorkflowCheckpoint) -> None:
+        """Emit a checkpoint notification without letting adapter failures interrupt the workflow."""
+        if self.notification_adapter is None or not checkpoint.requires_human_approval:
+            return
+
+        try:
+            self.notification_adapter.notify_checkpoint_created(checkpoint)
+        except Exception as notification_error:
+            logger.warning(
+                "HITL notification delivery failed for checkpoint %s: %s",
+                checkpoint.checkpoint_id,
+                notification_error,
+            )
 
     def _save_hitl_request_to_disk(self, hitl_request: HITLRequest) -> None:
         """Save human request to disk for audit trail"""

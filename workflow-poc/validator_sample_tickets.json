@@ -1,0 +1,16 @@
+{
+  "ready_tickets": [
+    {
+      "ticket_id": "INC0019210",
+      "raw_title": "Enable shipment notification API retry handling",
+      "raw_description": "Business value: reduce delayed shipment escalations by 30% and improve customer trust. User persona: as a customer support specialist, I need outbound shipment notifications to retry automatically so customers receive status updates on time. Acceptance criteria: 1) failed API calls retry up to 3 times with exponential backoff; 2) failed retries create an operational alert within 2 minutes; 3) successful retries are visible in the support dashboard. System constraints: depends on the carrier events API, must respect 100 requests per minute, and must log customer identifiers using existing encryption controls."
+    }
+  ],
+  "not_ready_tickets": [
+    {
+      "ticket_id": "INC0019227",
+      "raw_title": "CRM sync enhancement",
+      "raw_description": "Please improve the CRM sync integration because users report issues and we should fix this API process as soon as possible."
+    }
+  ]
+}

@@ -1,0 +1,928 @@
+// API client — centralizes all HTTP communication with the FastAPI backend.
+// Mock data fallbacks are only used for pages that are not being rebuilt (workflows, stop events).
+// All config endpoints call the real API and surface errors rather than hiding them.
+import axios from 'axios';
+import type {
+  Workflow,
+  StopEvent,
+  StopEventPayload,
+  GapAnalysisResult,
+  GapQuestion,
+  ApprovalPayload,
+  CreateWorkflowPayload,
+  ServiceNowConfig,
+  JiraConfig,
+  RunnerConfig,
+  ValidationConfig,
+  WorkflowBlueprintConfig,
+  NotificationChannel,
+  AdminConsoleConfig,
+  ConversationPolicyConfig,
+  AIRuntimeConfig,
+  RuntimeExperienceConfig,
+  RuntimeStatus,
+  LifecycleTimelineEntry,
+  ServiceNowFieldOption,
+  LiveScenarioResult,
+  AiConnectionTestResult,
+  LangfuseConfig,
+} from '../types';
+
+// ── Constants ──────────────────────────────────────────────────────────────
+
+const API_BASE_URL = '/api';
+const REQUEST_TIMEOUT_MS = 10_000;
+type ConnectionTestResult = { success: boolean; message: string };
+
+function extractApiDetailMessage(rawDetail: unknown): string | null {
+  if (typeof rawDetail === 'string' && rawDetail.trim().length > 0) {
+    return rawDetail;
+  }
+  if (Array.isArray(rawDetail) && rawDetail.length > 0) {
+    const firstDetail = rawDetail[0] as Record<string, unknown>;
+    if (typeof firstDetail?.msg === 'string' && firstDetail.msg.trim().length > 0) {
+      return firstDetail.msg;
+    }
+  }
+  return null;
+}
+
+// ── Mock data (used only for pages that are not being rebuilt) ────────────
+
+const MOCK_WORKFLOWS: Workflow[] = [
+  {
+    id: 'wf-001',
+    name: 'Incident Triage Workflow',
+    validationRules: ['priority must be set', 'assignee must be defined'],
+    gapQuestions: ['What is the business impact?', 'Is this a recurring issue?'],
+    createdAt: new Date(Date.now() - 86400000 * 3).toISOString(),
+    updatedAt: new Date(Date.now() - 86400000).toISOString(),
+  },
+  {
+    id: 'wf-002',
+    name: 'Change Request Review',
+    validationRules: ['approver must be set', 'risk assessment required'],
+    gapQuestions: ['What systems are affected?'],
+    createdAt: new Date(Date.now() - 86400000 * 7).toISOString(),
+    updatedAt: new Date(Date.now() - 86400000 * 2).toISOString(),
+  },
+];
+
+const MOCK_STOP_EVENTS: StopEvent[] = [
+  {
+    id: 'se-001',
+    workflowId: 'wf-001',
+    workflowName: 'Incident Triage Workflow',
+    reason: 'Missing required field: business impact assessment',
+    summary: 'Questions were sent to Discord for the Product Owner to answer.',
+    checkpointId: 'checkpoint-se-001',
+    createdAt: new Date(Date.now() - 7200000).toISOString(),
+    status: 'pending',
+    resolvedAt: null,
+    resolvedAction: null,
+    resolutionNotes: null,
+    responderEmail: null,
+    payload: {
+      workflowStatus: 'WAITING_PO_INPUT',
+      gapAnalysis: {
+        hasGaps: true,
+        summary: 'Business impact and ownership still need clarification.',
+        questions: [
+          {
+            questionText: 'What is the business impact?',
+            relatedCriterion: 'Business Value',
+            priority: 1,
+          },
+        ],
+      },
+      poQuestions: ['What is the business impact?'],
+      poResponses: null,
+      poResponseTimestamp: null,
+      ticketId: 'wf-001',
+    },
+  },
+  {
+    id: 'se-002',
+    workflowId: 'wf-002',
+    workflowName: 'Change Request Review',
+    reason: 'Approver not assigned to ticket',
+    summary: 'Discord reply captured the missing approver details.',
+    checkpointId: 'checkpoint-se-002',
+    createdAt: new Date(Date.now() - 86400000).toISOString(),
+    status: 'approved',
+    resolvedAt: new Date(Date.now() - 82800000).toISOString(),
+    resolvedAction: 'approved',
+    resolutionNotes: 'Approver added manually, workflow unblocked.',
+    responderEmail: 'manager@company.com',
+    payload: {
+      workflowStatus: 'COMPLETED',
+      poQuestions: ['Who is the approver?'],
+      poResponses: 'Approver added manually, workflow unblocked.',
+      poResponseTimestamp: new Date(Date.now() - 82800000).toISOString(),
+      approvalSource: 'discord',
+      approvalNotes: 'Approver added manually, workflow unblocked.',
+      approvalResponderName: 'manager@company.com',
+      approvalMessageId: 'discord-message-se-002',
+      ticketId: 'wf-002',
+    },
+  },
+  {
+    id: 'se-003',
+    workflowId: 'wf-001',
+    workflowName: 'Incident Triage Workflow',
+    reason: 'SLA threshold exceeded without escalation',
+    summary: 'The workflow paused for a Product Owner answer in Discord.',
+    checkpointId: 'checkpoint-se-003',
+    createdAt: new Date(Date.now() - 1800000).toISOString(),
+    status: 'pending',
+    resolvedAt: null,
+    resolvedAction: null,
+    resolutionNotes: null,
+    responderEmail: null,
+    payload: {
+      workflowStatus: 'WAITING_PO_INPUT',
+      gapAnalysis: {
+        hasGaps: true,
+        summary: 'SLA expectations still need a business owner answer.',
+        questions: [
+          {
+            questionText: 'What is the expected SLA threshold?',
+            relatedCriterion: 'System Constraints',
+            priority: 1,
+          },
+        ],
+      },
+      poQuestions: ['What is the expected SLA threshold?'],
+      poResponses: null,
+      poResponseTimestamp: null,
+      ticketId: 'wf-001',
+    },
+  },
+];
+
+// ── Axios instance ────────────────────────────────────────────────────────
+
+const httpClient = axios.create({
+  baseURL: API_BASE_URL,
+  timeout: REQUEST_TIMEOUT_MS,
+  headers: { 'Content-Type': 'application/json' },
+});
+
+// ── Error normalizer ──────────────────────────────────────────────────────
+
+/** Converts axios errors into user-friendly messages for display in the UI */
+function buildUserFriendlyErrorMessage(error: unknown): string {
+  if (axios.isAxiosError(error)) {
+    if (error.code === 'ECONNREFUSED' || error.code === 'ERR_NETWORK') {
+      return 'Cannot reach the server. Please check your connection.';
+    }
+    if (error.response?.status === 404) {
+      return 'The requested item was not found.';
+    }
+    if (error.response?.status === 422) {
+      return extractApiDetailMessage(error.response?.data?.detail) ?? 'Invalid data submitted. Please check your input.';
+    }
+    if (error.response?.status && error.response.status >= 500) {
+      return 'A server error occurred. Please try again later.';
+    }
+    return error.response?.data?.detail ?? error.message;
+  }
+  return 'An unexpected error occurred.';
+}
+
+/** Wraps an API call to return mock data on network failure, ensuring
+ *  the UI remains functional during offline development */
+async function callWithMockFallback<T>(
+  apiCall: () => Promise<T>,
+  mockData: T,
+): Promise<T> {
+  try {
+    return await apiCall();
+  } catch (error) {
+    if (axios.isAxiosError(error) && (!error.response || error.code === 'ERR_NETWORK')) {
+      // Backend unreachable — use mock data so development can continue
+      console.warn('[api/client] Backend unreachable, using mock data');
+      return mockData;
+    }
+    throw new Error(buildUserFriendlyErrorMessage(error));
+  }
+}
+
+// ── Workflow API ──────────────────────────────────────────────────────────
+
+/** Retrieves all configured workflows from the backend */
+export async function getWorkflows(): Promise<Workflow[]> {
+  return callWithMockFallback(
+    async () => {
+      const response = await httpClient.get<Workflow[]>('/workflows');
+      return response.data;
+    },
+    MOCK_WORKFLOWS,
+  );
+}
+
+/** Creates a new workflow with the provided configuration */
+export async function createWorkflow(payload: CreateWorkflowPayload): Promise<Workflow> {
+  const response = await httpClient.post<Workflow>('/workflows', payload);
+  return response.data;
+}
+
+/** Permanently deletes a workflow by ID */
+export async function deleteWorkflow(workflowId: string): Promise<void> {
+  await httpClient.delete(`/workflows/${workflowId}`);
+}
+
+// ── Stop Events API ───────────────────────────────────────────────────────
+
+/** Retrieves all stop events (workflow pauses requiring human review) */
+export async function getStopEvents(): Promise<StopEvent[]> {
+  return callWithMockFallback(
+    async () => {
+      const response = await httpClient.get<Record<string, unknown>[]>('/stops');
+      return response.data.map(mapStopEventFromApi);
+    },
+    MOCK_STOP_EVENTS,
+  );
+}
+
+/** Submits a review decision (approve, modify, or reject) for a pending stop event */
+export async function submitStopEventDecision(
+  stopEventId: string,
+  payload: ApprovalPayload,
+): Promise<StopEvent> {
+  const endpointByAction: Record<ApprovalPayload['action'], string> = {
+    approve: `/stops/${stopEventId}/approve`,
+    reject: `/stops/${stopEventId}/reject`,
+    modify: `/stops/${stopEventId}/modify`,
+  };
+  const endpoint = endpointByAction[payload.action];
+  const response = await httpClient.post<Record<string, unknown>>(endpoint, {
+    responder_id: payload.responderId,
+    notes: payload.comments,
+  });
+  return mapStopEventFromApi(response.data);
+}
+
+/** Reopens a resolved stop event so it returns to pending review. */
+export async function reopenStopEventDecision(
+  stopEventId: string,
+  responderId: string,
+  notes: string,
+): Promise<StopEvent> {
+  const response = await httpClient.post<Record<string, unknown>>(`/stops/${stopEventId}/reopen`, {
+    responder_id: responderId,
+    notes,
+  });
+  return mapStopEventFromApi(response.data);
+}
+
+// ── Config API — snake_case ↔ camelCase mappers ───────────────────────────
+// The FastAPI backend uses snake_case field names; the TypeScript frontend uses camelCase.
+// Each mapper converts between the two representations.
+
+/** Maps a ServiceNow config from the API's snake_case shape to our TypeScript interface */
+function mapServiceNowFromApi(raw: Record<string, unknown>): ServiceNowConfig {
+  return {
+    instanceUrl: String(raw['instance_url'] ?? ''),
+    username: String(raw['username'] ?? ''),
+    password: String(raw['password'] ?? ''),
+    tableName: String(raw['table_name'] ?? 'incident'),
+    pollQueryFilter: String(raw['poll_query_filter'] ?? 'active=true'),
+    pollTicketLimit: Number(raw['poll_ticket_limit'] ?? 10),
+    requestTimeoutSeconds: Number(raw['request_timeout_seconds'] ?? 20),
+    fieldTitle: String(raw['field_title'] ?? 'short_description'),
+    fieldDescription: String(raw['field_description'] ?? 'description'),
+    fieldRequesterRole: String(raw['field_requester_role'] ?? 'u_requester_role'),
+    writebackReadyComment: String(raw['writeback_ready_comment'] ?? ''),
+    writebackReadyState: String(raw['writeback_ready_state'] ?? '2'),
+    webhookSecret: String(raw['webhook_secret'] ?? ''),
+  };
+}
+
+/** Maps a ServiceNow config from our TypeScript interface to the API's snake_case shape */
+function mapServiceNowToApi(config: ServiceNowConfig): Record<string, unknown> {
+  return {
+    instance_url: config.instanceUrl,
+    username: config.username,
+    password: config.password,
+    table_name: config.tableName,
+    poll_query_filter: config.pollQueryFilter,
+    poll_ticket_limit: config.pollTicketLimit,
+    request_timeout_seconds: config.requestTimeoutSeconds,
+    field_title: config.fieldTitle,
+    field_description: config.fieldDescription,
+    field_requester_role: config.fieldRequesterRole,
+    writeback_ready_comment: config.writebackReadyComment,
+    writeback_ready_state: config.writebackReadyState,
+    webhook_secret: config.webhookSecret,
+  };
+}
+
+/** Maps a Jira config from the API's snake_case shape to our TypeScript interface */
+function mapJiraFromApi(raw: Record<string, unknown>): JiraConfig {
+  return {
+    baseUrl: String(raw['base_url'] ?? ''),
+    username: String(raw['username'] ?? ''),
+    apiToken: String(raw['api_token'] ?? ''),
+    projectKey: String(raw['project_key'] ?? 'SDLC'),
+    defaultIssueType: String(raw['default_issue_type'] ?? 'Story'),
+    defaultPriority: String(raw['default_priority'] ?? 'Medium'),
+    apiVersion: String(raw['api_version'] ?? '2'),
+    autoLabels: Array.isArray(raw['auto_labels']) ? (raw['auto_labels'] as string[]) : [],
+  };
+}
+
+/** Maps a Jira config from our TypeScript interface to the API's snake_case shape */
+function mapJiraToApi(config: JiraConfig): Record<string, unknown> {
+  return {
+    base_url: config.baseUrl,
+    username: config.username,
+    api_token: config.apiToken,
+    project_key: config.projectKey,
+    default_issue_type: config.defaultIssueType,
+    default_priority: config.defaultPriority,
+    api_version: config.apiVersion,
+    auto_labels: config.autoLabels,
+  };
+}
+
+/** Maps a runner config from the API's snake_case shape to our TypeScript interface */
+function mapRunnerFromApi(raw: Record<string, unknown>): RunnerConfig {
+  const resolvedHumanWaitTimeoutSeconds = Number(raw['human_wait_timeout_seconds'] ?? 0);
+  const resolvedMaxAutoResumeAttempts = Number(raw['max_auto_resume_attempts'] ?? 0);
+  const isLegacyRunnerDefaultDetected =
+    resolvedHumanWaitTimeoutSeconds === 300 && resolvedMaxAutoResumeAttempts === 3;
+  return {
+    pollIntervalSeconds: Number(raw['poll_interval_seconds'] ?? 15),
+    // Legacy deployments saved 300/3 as the default pair; map that to the new forever-wait default.
+    humanWaitTimeoutSeconds: isLegacyRunnerDefaultDetected ? 0 : resolvedHumanWaitTimeoutSeconds,
+    maxAutoResumeAttempts: isLegacyRunnerDefaultDetected ? 0 : resolvedMaxAutoResumeAttempts,
+    checkpointDirectory: String(raw['checkpoint_directory'] ?? '.hitl_checkpoints'),
+    environmentLabel: String(raw['environment_label'] ?? 'development'),
+  };
+}
+
+/** Maps a runner config from our TypeScript interface to the API's snake_case shape */
+function mapRunnerToApi(config: RunnerConfig): Record<string, unknown> {
+  return {
+    poll_interval_seconds: config.pollIntervalSeconds,
+    human_wait_timeout_seconds: config.humanWaitTimeoutSeconds,
+    max_auto_resume_attempts: config.maxAutoResumeAttempts,
+    checkpoint_directory: config.checkpointDirectory,
+    environment_label: config.environmentLabel,
+  };
+}
+
+/** Maps a validation config from the API's snake_case shape to our TypeScript interface */
+function mapValidationFromApi(raw: Record<string, unknown>): ValidationConfig {
+  return {
+    businessValueKeywords: Array.isArray(raw['business_value_keywords'])
+      ? (raw['business_value_keywords'] as string[])
+      : [],
+    userPersonaKeywords: Array.isArray(raw['user_persona_keywords'])
+      ? (raw['user_persona_keywords'] as string[])
+      : [],
+    acceptanceCriteriaKeywords: Array.isArray(raw['acceptance_criteria_keywords'])
+      ? (raw['acceptance_criteria_keywords'] as string[])
+      : [],
+    minWordsForLlm: Number(raw['min_words_for_llm'] ?? 20),
+    maxGapQuestions: Number(raw['max_gap_questions'] ?? 4),
+    dorLlmPrompt: String(raw['dor_llm_prompt'] ?? ''),
+    gapQuestionPrompt: String(raw['gap_question_prompt'] ?? ''),
+  };
+}
+
+/** Maps a validation config from our TypeScript interface to the API's snake_case shape */
+function mapValidationToApi(config: ValidationConfig): Record<string, unknown> {
+  return {
+    business_value_keywords: config.businessValueKeywords,
+    user_persona_keywords: config.userPersonaKeywords,
+    acceptance_criteria_keywords: config.acceptanceCriteriaKeywords,
+    min_words_for_llm: config.minWordsForLlm,
+    max_gap_questions: config.maxGapQuestions,
+    dor_llm_prompt: config.dorLlmPrompt,
+    gap_question_prompt: config.gapQuestionPrompt,
+  };
+}
+
+/** Maps workflow blueprint config from API snake_case shape to TypeScript interface */
+function mapWorkflowBlueprintFromApi(raw: Record<string, unknown>): WorkflowBlueprintConfig {
+  return {
+    pipelineSteps: Array.isArray(raw['pipeline_steps'])
+      ? (raw['pipeline_steps'] as WorkflowBlueprintConfig['pipelineSteps'])
+      : ['intake', 'validation', 'gap_analysis', 'hitl_pause', 'jira_create', 'servicenow_writeback'],
+    isNotReadyPathEnabled: Boolean(raw['is_not_ready_path_enabled'] ?? true),
+    readyPathSteps: Array.isArray(raw['ready_path_steps'])
+      ? (raw['ready_path_steps'] as WorkflowBlueprintConfig['readyPathSteps'])
+      : ['jira_create', 'servicenow_writeback'],
+    notReadyPathSteps: Array.isArray(raw['not_ready_path_steps'])
+      ? (raw['not_ready_path_steps'] as WorkflowBlueprintConfig['notReadyPathSteps'])
+      : ['gap_analysis', 'hitl_pause'],
+  };
+}
+
+/** Maps workflow blueprint config from TypeScript interface to API snake_case shape */
+function mapWorkflowBlueprintToApi(config: WorkflowBlueprintConfig): Record<string, unknown> {
+  return {
+    pipeline_steps: config.pipelineSteps,
+    is_not_ready_path_enabled: config.isNotReadyPathEnabled,
+    ready_path_steps: config.readyPathSteps,
+    not_ready_path_steps: config.notReadyPathSteps,
+  };
+}
+
+/** Maps a notification channel from the API's snake_case shape to our TypeScript interface */
+function mapChannelFromApi(raw: Record<string, unknown>): NotificationChannel {
+  return {
+    channelName: String(raw['channel_name'] ?? ''),
+    platform: String(raw['platform'] ?? 'discord') as NotificationChannel['platform'],
+    webhookUrl: String(raw['webhook_url'] ?? ''),
+    isEnabled: Boolean(raw['is_enabled'] ?? true),
+    notifyOnStop: Boolean(raw['notify_on_stop'] ?? true),
+    notifyOnComplete: Boolean(raw['notify_on_complete'] ?? false),
+    notifyOnError: Boolean(raw['notify_on_error'] ?? true),
+  };
+}
+
+/** Maps a notification channel from our TypeScript interface to the API's snake_case shape */
+function mapChannelToApi(channel: NotificationChannel): Record<string, unknown> {
+  return {
+    channel_name: channel.channelName,
+    platform: channel.platform,
+    webhook_url: channel.webhookUrl,
+    is_enabled: channel.isEnabled,
+    notify_on_stop: channel.notifyOnStop,
+    notify_on_complete: channel.notifyOnComplete,
+    notify_on_error: channel.notifyOnError,
+  };
+}
+
+/** Maps a conversation policy from the API's snake_case shape to our TypeScript interface */
+function mapConversationPolicyFromApi(raw: Record<string, unknown>): ConversationPolicyConfig {
+  return {
+    primaryChannelPlatform: String(raw['primary_channel_platform'] ?? 'discord') as ConversationPolicyConfig['primaryChannelPlatform'],
+    responseSlaMinutes: Number(raw['response_sla_minutes'] ?? 60),
+    escalationSlaMinutes: Number(raw['escalation_sla_minutes'] ?? 240),
+    isAutoRejectEnabled: Boolean(raw['is_auto_reject_enabled'] ?? true),
+    isReopenAllowed: Boolean(raw['is_reopen_allowed'] ?? true),
+    multiResponsePolicy: String(raw['multi_response_policy'] ?? 'first_response_wins') as ConversationPolicyConfig['multiResponsePolicy'],
+    plainLanguageGuidance: String(
+      raw['plain_language_guidance'] ??
+      'Ask one clear question at a time in plain language and wait for the Product Owner response.',
+    ),
+  };
+}
+
+/** Maps a conversation policy from our TypeScript interface to the API's snake_case shape */
+function mapConversationPolicyToApi(config: ConversationPolicyConfig): Record<string, unknown> {
+  return {
+    primary_channel_platform: config.primaryChannelPlatform,
+    response_sla_minutes: config.responseSlaMinutes,
+    escalation_sla_minutes: config.escalationSlaMinutes,
+    is_auto_reject_enabled: config.isAutoRejectEnabled,
+    is_reopen_allowed: config.isReopenAllowed,
+    multi_response_policy: config.multiResponsePolicy,
+    plain_language_guidance: config.plainLanguageGuidance,
+  };
+}
+
+/** Maps AI runtime settings from the API's snake_case shape to our TypeScript interface */
+function mapAiRuntimeFromApi(raw: Record<string, unknown>): AIRuntimeConfig {
+  return {
+    integrationMode: String(raw['integration_mode'] ?? 'mcp') as AIRuntimeConfig['integrationMode'],
+    aiProvider: String(raw['ai_provider'] ?? 'anthropic'),
+    modelName: String(raw['model_name'] ?? 'claude-sonnet-4.5'),
+    credentialReference: String(raw['credential_reference'] ?? ''),
+    systemPrompt: String(
+      raw['system_prompt'] ??
+      'Validate readiness, ask clarifying questions, and keep explanations business-friendly.',
+    ),
+    temperature: Number(raw['temperature'] ?? 0.2),
+  };
+}
+
+/** Maps AI runtime settings from our TypeScript interface to the API's snake_case shape */
+function mapAiRuntimeToApi(config: AIRuntimeConfig): Record<string, unknown> {
+  return {
+    integration_mode: config.integrationMode,
+    ai_provider: config.aiProvider,
+    model_name: config.modelName,
+    credential_reference: config.credentialReference,
+    system_prompt: config.systemPrompt,
+    temperature: config.temperature,
+  };
+}
+
+/** Maps runtime settings from the API's snake_case shape to our TypeScript interface */
+function mapRuntimeFromApi(raw: Record<string, unknown>): RuntimeExperienceConfig {
+  return {
+    isEnabled: Boolean(raw['is_enabled'] ?? true),
+    conversationPolicy: mapConversationPolicyFromApi(
+      (raw['conversation_policy'] as Record<string, unknown>) ?? {},
+    ),
+    aiRuntime: mapAiRuntimeFromApi((raw['ai_runtime'] as Record<string, unknown>) ?? {}),
+  };
+}
+
+/** Maps connectivity test responses from API shape to the UI-friendly result shape. */
+function mapConnectionTestFromApi(raw: Record<string, unknown>): ConnectionTestResult {
+  if ('success' in raw || 'message' in raw) {
+    return {
+      success: Boolean(raw['success'] ?? false),
+      message: String(raw['message'] ?? ''),
+    };
+  }
+  return {
+    success: Boolean(raw['is_reachable'] ?? false),
+    message: String(raw['status_message'] ?? ''),
+  };
+}
+
+/** Maps runtime settings from our TypeScript interface to the API's snake_case shape */
+function mapRuntimeToApi(config: RuntimeExperienceConfig): Record<string, unknown> {
+  return {
+    is_enabled: config.isEnabled,
+    conversation_policy: mapConversationPolicyToApi(config.conversationPolicy),
+    ai_runtime: mapAiRuntimeToApi(config.aiRuntime),
+  };
+}
+
+/** Maps a gap question from the API's snake_case shape to our TypeScript interface */
+function mapGapQuestionFromApi(raw: Record<string, unknown>): GapQuestion {
+  return {
+    questionText: String(raw['question_text'] ?? ''),
+    relatedCriterion: String(raw['related_criterion'] ?? ''),
+    priority: Number(raw['priority'] ?? 1),
+  };
+}
+
+/** Maps a gap analysis result from the API's snake_case shape to our TypeScript interface */
+function mapGapAnalysisFromApi(raw: Record<string, unknown>): GapAnalysisResult {
+  return {
+    hasGaps: Boolean(raw['has_gaps'] ?? false),
+    questions: Array.isArray(raw['questions'])
+      ? (raw['questions'] as Record<string, unknown>[]).map(mapGapQuestionFromApi)
+      : [],
+    summary: String(raw['summary'] ?? ''),
+  };
+}
+
+/** Maps one lifecycle timeline entry from the API payload to a typed UI model. */
+function mapLifecycleTimelineEntryFromApi(raw: Record<string, unknown>): LifecycleTimelineEntry {
+  return {
+    stage: String(raw['stage'] ?? ''),
+    timestamp: String(raw['timestamp'] ?? ''),
+    source: raw['source'] != null ? String(raw['source']) : undefined,
+    actorName: raw['actor_name'] != null ? String(raw['actor_name']) : undefined,
+    notes: raw['notes'] != null ? String(raw['notes']) : undefined,
+  };
+}
+
+/** Maps a stop event payload from the API's snake_case shape to our TypeScript interface */
+function mapStopEventPayloadFromApi(raw: Record<string, unknown>): StopEventPayload {
+  const rawGapAnalysis = raw['gap_analysis'] as Record<string, unknown> | undefined;
+  return {
+    workflowStatus: raw['workflow_status'] != null ? String(raw['workflow_status']) : undefined,
+    gapAnalysis: rawGapAnalysis ? mapGapAnalysisFromApi(rawGapAnalysis) : undefined,
+    poQuestions: Array.isArray(raw['po_questions']) ? (raw['po_questions'] as string[]).map(String) : [],
+    poResponses: raw['po_responses'] != null ? String(raw['po_responses']) : null,
+    poResponseTimestamp: raw['po_response_timestamp'] != null ? String(raw['po_response_timestamp']) : null,
+    poQuestionSentAt: raw['po_question_sent_at'] != null ? String(raw['po_question_sent_at']) : null,
+    approvalSource: raw['approval_source'] != null ? String(raw['approval_source']) : undefined,
+    approvalNotes: raw['approval_notes'] != null ? String(raw['approval_notes']) : undefined,
+    approvalResponderName:
+      raw['approval_responder_name'] != null ? String(raw['approval_responder_name']) : undefined,
+    approvalMessageId: raw['approval_message_id'] != null ? String(raw['approval_message_id']) : undefined,
+    ticketId: raw['ticket_id'] != null ? String(raw['ticket_id']) : undefined,
+    conversationStatus: raw['conversation_status'] != null ? String(raw['conversation_status']) : undefined,
+    escalationState: raw['escalation_state'] != null ? String(raw['escalation_state']) : undefined,
+    lifecycleTimeline: Array.isArray(raw['lifecycle_timeline'])
+      ? (raw['lifecycle_timeline'] as Record<string, unknown>[]).map(mapLifecycleTimelineEntryFromApi)
+      : [],
+  };
+}
+
+/**
+ * Normalizes backend WorkflowResponseAction enum values to past-tense UI display values.
+ * The Python enum stores 'reject'/'approve'/'modify' but the UI uses 'rejected'/'approved'/'modified'.
+ */
+function normalizeApprovalStatus(rawStatus: string): string {
+  switch (rawStatus) {
+    case 'reject': return 'rejected';
+    case 'approve': return 'approved';
+    case 'modify': return 'modified';
+    default: return rawStatus;
+  }
+}
+
+/** Maps a stop event from the API's snake_case shape to our TypeScript interface */
+function mapStopEventFromApi(raw: Record<string, unknown>): StopEvent {
+  const rawPayload = (raw['payload'] as Record<string, unknown>) ?? {};
+  const mappedPayload = mapStopEventPayloadFromApi(rawPayload);
+  const resolvedActionFromApi = raw['resolved_action'] != null ? String(raw['resolved_action']) : null;
+  const approvalStatus = normalizeApprovalStatus(
+    String(resolvedActionFromApi ?? rawPayload['approval_status'] ?? ''),
+  );
+  const isResolved = Boolean(raw['requires_response'] === false || raw['status'] === 'resolved');
+  const status: StopEvent['status'] = !isResolved
+    ? 'pending'
+    : approvalStatus === 'rejected'
+      ? 'rejected'
+      : approvalStatus === 'modified'
+        ? 'modified'
+        : 'approved';
+  const resolvedAction: StopEvent['resolvedAction'] = !isResolved
+    ? null
+    : status === 'rejected'
+      ? 'rejected'
+      : status === 'modified'
+        ? 'modified'
+        : 'approved';
+
+  return {
+    id: String(raw['stop_event_id'] ?? ''),
+    workflowId: String(rawPayload['ticket_id'] ?? raw['checkpoint_id'] ?? ''),
+    workflowName: String(raw['workflow_name'] ?? ''),
+    reason: String(raw['stop_reason'] ?? ''),
+    summary: String(raw['stop_summary'] ?? ''),
+    checkpointId: raw['checkpoint_id'] != null ? String(raw['checkpoint_id']) : null,
+    createdAt: String(raw['created_at'] ?? ''),
+    status,
+    resolvedAt: raw['resolved_at'] != null ? String(raw['resolved_at']) : mappedPayload.poResponseTimestamp,
+    resolvedAction,
+    resolutionNotes: mappedPayload.approvalNotes ?? mappedPayload.poResponses,
+    responderEmail: mappedPayload.approvalResponderName ?? null,
+    payload: mappedPayload,
+  };
+}
+
+// ── Config API ────────────────────────────────────────────────────────────
+
+/** Retrieves the full admin console configuration, including all sub-sections */
+export async function getAdminConfig(): Promise<AdminConsoleConfig> {
+  const response = await httpClient.get<Record<string, unknown>>('/config');
+  const raw = response.data;
+
+  return {
+    configId: String(raw['config_id'] ?? ''),
+    configName: String(raw['config_name'] ?? 'Default Config'),
+    isActive: Boolean(raw['is_active'] ?? true),
+    servicenow: raw['servicenow']
+      ? mapServiceNowFromApi(raw['servicenow'] as Record<string, unknown>)
+      : undefined,
+    jira: raw['jira']
+      ? mapJiraFromApi(raw['jira'] as Record<string, unknown>)
+      : undefined,
+    runner: mapRunnerFromApi(
+      (raw['runner'] as Record<string, unknown>) ?? {}
+    ),
+    validation: mapValidationFromApi(
+      (raw['validation'] as Record<string, unknown>) ?? {}
+    ),
+    runtime: mapRuntimeFromApi((raw['runtime'] as Record<string, unknown>) ?? {}),
+    workflowBlueprint: mapWorkflowBlueprintFromApi(
+      (raw['workflow_blueprint'] as Record<string, unknown>) ?? {},
+    ),
+    notificationChannels: Array.isArray(raw['notification_channels'])
+      ? (raw['notification_channels'] as Record<string, unknown>[]).map(mapChannelFromApi)
+      : [],
+  };
+}
+
+/** Saves the ServiceNow connection settings and returns the updated config */
+export async function saveServiceNowConfig(config: ServiceNowConfig): Promise<ServiceNowConfig> {
+  const response = await httpClient.put<Record<string, unknown>>(
+    '/config/servicenow',
+    mapServiceNowToApi(config),
+  );
+  return mapServiceNowFromApi(response.data);
+}
+
+/** Retrieves ServiceNow field labels for dropdown-based field mapping in the UI */
+export async function getServiceNowFieldOptions(): Promise<ServiceNowFieldOption[]> {
+  const response = await httpClient.get<Array<Record<string, unknown>>>('/config/servicenow/fields');
+  return response.data.map((rawFieldOption) => ({
+    fieldName: String(rawFieldOption['field_name'] ?? ''),
+    fieldLabel: String(rawFieldOption['field_label'] ?? ''),
+  }));
+}
+
+/** Saves the Jira connection settings and returns the updated config */
+export async function saveJiraConfig(config: JiraConfig): Promise<JiraConfig> {
+  const response = await httpClient.put<Record<string, unknown>>(
+    '/config/jira',
+    mapJiraToApi(config),
+  );
+  return mapJiraFromApi(response.data);
+}
+
+/** Saves the workflow runner settings and returns the updated config */
+export async function saveRunnerConfig(config: RunnerConfig): Promise<RunnerConfig> {
+  const response = await httpClient.put<Record<string, unknown>>(
+    '/config/runner',
+    mapRunnerToApi(config),
+  );
+  return mapRunnerFromApi(response.data);
+}
+
+/** Saves the validation keyword lists and thresholds, returns the updated config */
+export async function saveValidationConfig(config: ValidationConfig): Promise<ValidationConfig> {
+  const response = await httpClient.put<Record<string, unknown>>(
+    '/config/validation',
+    mapValidationToApi(config),
+  );
+  return mapValidationFromApi(response.data);
+}
+
+/** Saves Workflow Builder blueprint settings and returns validated saved config */
+export async function saveWorkflowBlueprintConfig(
+  config: WorkflowBlueprintConfig,
+): Promise<WorkflowBlueprintConfig> {
+  try {
+    const response = await httpClient.put<Record<string, unknown>>(
+      '/config/workflow-blueprint',
+      mapWorkflowBlueprintToApi(config),
+    );
+    return mapWorkflowBlueprintFromApi(response.data);
+  } catch (error) {
+    throw new Error(buildUserFriendlyErrorMessage(error));
+  }
+}
+
+/** Saves PO-facing runtime settings and returns the updated runtime configuration */
+export async function saveRuntimeConfig(config: RuntimeExperienceConfig): Promise<RuntimeExperienceConfig> {
+  const response = await httpClient.put<Record<string, unknown>>(
+    '/config/runtime',
+    mapRuntimeToApi(config),
+  );
+  return mapRuntimeFromApi(response.data);
+}
+
+/** Retrieves Langfuse observability config (secret key masked) */
+export async function getLangfuseConfig(): Promise<LangfuseConfig> {
+  const response = await httpClient.get<Record<string, unknown>>('/config/langfuse');
+  return mapLangfuseFromApi(response.data);
+}
+
+/** Saves Langfuse observability credentials */
+export async function saveLangfuseConfig(config: LangfuseConfig): Promise<LangfuseConfig> {
+  const response = await httpClient.put<Record<string, unknown>>('/config/langfuse', {
+    is_enabled: config.isEnabled,
+    public_key: config.publicKey,
+    secret_key: config.secretKey,
+    host: config.host,
+  });
+  return mapLangfuseFromApi(response.data);
+}
+
+function mapLangfuseFromApi(raw: Record<string, unknown>): LangfuseConfig {
+  return {
+    isEnabled: Boolean(raw['is_enabled'] ?? false),
+    publicKey: String(raw['public_key'] ?? ''),
+    secretKey: String(raw['secret_key'] ?? ''),
+    host: String(raw['host'] ?? 'https://cloud.langfuse.com'),
+    dashboardUrl: String(raw['dashboard_url'] ?? 'https://cloud.langfuse.com'),
+  };
+}
+
+/** Retrieves a PO-friendly runtime readiness summary for the Runtime page */
+export async function getRuntimeStatus(): Promise<RuntimeStatus> {
+  const response = await httpClient.get<Record<string, unknown>>('/runtime/status');
+  const raw = response.data;
+  return {
+    isRuntimeConfigured: Boolean(raw['is_runtime_configured'] ?? false),
+    integrationMode: String(raw['integration_mode'] ?? 'mcp'),
+    primaryChannelPlatform: String(raw['primary_channel_platform'] ?? 'discord'),
+    hasNotificationRouteForPrimaryChannel: Boolean(raw['has_notification_route_for_primary_channel'] ?? false),
+    statusMessage: String(raw['status_message'] ?? ''),
+  };
+}
+
+/** Adds a new notification channel and returns the created channel */
+export async function addNotificationChannel(channel: NotificationChannel): Promise<NotificationChannel> {
+  const response = await httpClient.post<Record<string, unknown>>(
+    '/config/channels',
+    mapChannelToApi(channel),
+  );
+  return mapChannelFromApi(response.data);
+}
+
+/** Removes a notification channel by its display name */
+export async function deleteNotificationChannel(channelName: string): Promise<void> {
+  await httpClient.delete(`/config/channels/${encodeURIComponent(channelName)}`);
+}
+
+/** Tests the ServiceNow connection using the currently saved credentials */
+export async function testServiceNowConnection(): Promise<ConnectionTestResult> {
+  const response = await httpClient.post<Record<string, unknown>>(
+    '/config/test-servicenow',
+  );
+  return mapConnectionTestFromApi(response.data);
+}
+
+/** Tests the Jira connection using the currently saved credentials */
+export async function testJiraConnection(): Promise<ConnectionTestResult> {
+  const response = await httpClient.post<Record<string, unknown>>(
+    '/config/test-jira',
+  );
+  return mapConnectionTestFromApi(response.data);
+}
+
+/** Sends a test message to the named notification channel */
+export async function testNotificationChannel(
+  channelName: string,
+): Promise<ConnectionTestResult> {
+  const response = await httpClient.post<Record<string, unknown>>(
+    `/config/test-notification/${encodeURIComponent(channelName)}`,
+  );
+  return mapConnectionTestFromApi(response.data);
+}
+
+/** Maps an AI connection test response from the API's snake_case shape to the typed UI result. */
+function mapAiConnectionTestFromApi(raw: Record<string, unknown>): AiConnectionTestResult {
+  return {
+    isReachable: Boolean(raw['is_reachable'] ?? false),
+    isModelMatch: Boolean(raw['is_model_match'] ?? false),
+    configuredModel: String(raw['configured_model'] ?? ''),
+    actualModelUsed: raw['actual_model_used'] != null ? String(raw['actual_model_used']) : null,
+    statusMessage: String(raw['status_message'] ?? ''),
+  };
+}
+
+/**
+ * Sends a one-token test prompt to the configured AI provider and verifies the model
+ * identity returned in the response matches the configured model name.
+ *
+ * Accepts current form values so unsaved settings can be validated before saving.
+ * A truly successful result requires both isReachable and isModelMatch to be true.
+ */
+export async function testAiConnection(
+  aiProvider: string,
+  modelName: string,
+  credentialReference: string,
+): Promise<AiConnectionTestResult> {
+  const response = await httpClient.post<Record<string, unknown>>('/config/test-ai', {
+    ai_provider: aiProvider,
+    model_name: modelName,
+    credential_reference: credentialReference,
+  });
+  return mapAiConnectionTestFromApi(response.data);
+}
+
+/** Creates a real ServiceNow incident for the requested live runtime scenario */
+export async function createLiveScenarioIncident(
+  scenarioName: LiveScenarioResult['scenarioName'],
+): Promise<LiveScenarioResult> {
+  const response = await httpClient.post<Record<string, unknown>>(
+    `/test/live-scenarios/${encodeURIComponent(scenarioName)}`,
+  );
+  const raw = response.data;
+  return {
+    scenarioName: String(raw['scenario_name'] ?? scenarioName) as LiveScenarioResult['scenarioName'],
+    incidentNumber: String(raw['incident_number'] ?? ''),
+    incidentSysId: String(raw['incident_sys_id'] ?? ''),
+    expectedBehavior: String(raw['expected_behavior'] ?? ''),
+  };
+}
+
+// ── AI Model Discovery API ───────────────────────────────────────────────
+
+/** Models the provider exposes, plus any reason the list could not be populated. */
+export interface AvailableModelsResult {
+  models: string[];
+  errorMessage: string | null;
+}
+
+/**
+ * Fetches the models a given AI provider exposes for the supplied credential.
+ *
+ * Returns both the model list and an error message so the caller can explain an
+ * empty dropdown (bad key, unsupported provider, unreachable backend) rather than
+ * silently showing "no models available".
+ */
+export async function getAvailableModels(
+  aiProvider: string,
+  credentialReference: string,
+): Promise<AvailableModelsResult> {
+  try {
+    const response = await httpClient.post<{ models?: string[]; error_message?: string | null }>(
+      '/config/ai-models',
+      {
+        ai_provider: aiProvider,
+        credential_reference: credentialReference,
+      },
+    );
+    return {
+      models: Array.isArray(response.data.models) ? response.data.models : [],
+      errorMessage: response.data.error_message ?? null,
+    };
+  } catch (error) {
+    // Surface the failure instead of hiding it so the dropdown can explain itself.
+    const message = error instanceof Error ? error.message : 'Failed to load models from the provider.';
+    return { models: [], errorMessage: message };
+  }
+}
+
+// ── Notification Routes API ───────────────────────────────────────────────
+
+// (Legacy route functions removed — replaced by config channel API above)

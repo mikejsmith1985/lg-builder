@@ -16,7 +16,7 @@ The repository follows a clear document hierarchy:
 - **IMPLEMENTATION.md** - Phased rollout plan (Phases 1-4)
 - **ROI.md** - Cost analysis, benefits, and success metrics
 - **AI-WORKFLOW.md** - Research links and workflow documentation
-- **/workflow-poc** - Proof of concept implementation using CrewAI
+- **/workflow-poc** - Workflow runner + admin console backend (LangGraph orchestration; the original CrewAI POC was removed)
 - **/diagrams** - Architecture diagrams (planned, not yet created)
 
 ## Key Concepts

@@ -1,0 +1,176 @@
+// Shared application shell — provides the sidebar navigation and top header
+// used by every page in the admin console.
+import React, { useState } from 'react';
+import { NavLink, useLocation } from 'react-router-dom';
+import { useTheme } from '../contexts/ThemeContext';
+
+// ── Constants ──────────────────────────────────────────────────────────────
+
+const NAV_LINKS = [
+  { to: '/', label: 'Dashboard', icon: '◈' },
+  { to: '/rules', label: 'Rules', icon: '⚙' },
+  { to: '/watchers', label: 'Watchers', icon: '⬡' },
+  { to: '/routes', label: 'Routes', icon: '⬢' },
+  { to: '/approvals', label: 'Review Queue', icon: '✦' },
+  { to: '/runtime', label: 'Runtime', icon: '◉' },
+  { to: '/observability', label: 'Observability', icon: '◎' },
+] as const;
+
+// ── Sub-components ────────────────────────────────────────────────────────
+
+interface SidebarNavLinkProps {
+  to: string;
+  label: string;
+  icon: string;
+  onNavigate: () => void;
+}
+
+function SidebarNavLink({ to, label, icon, onNavigate }: SidebarNavLinkProps) {
+  const location = useLocation();
+  const isCurrentPage = to === '/' ? location.pathname === '/' : location.pathname.startsWith(to);
+
+  return (
+    <NavLink
+      to={to}
+      onClick={onNavigate}
+      className={[
+        'flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium transition-all duration-150',
+        isCurrentPage
+          ? 'bg-cyan-500/10 text-cyan-400 border-l-2 border-cyan-400 pl-[10px]'
+          : 'text-gray-500 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-800 hover:text-gray-900 dark:hover:text-gray-100 border-l-2 border-transparent pl-[10px]',
+      ].join(' ')}
+    >
+      <span className="text-base leading-none">{icon}</span>
+      <span>{label}</span>
+    </NavLink>
+  );
+}
+
+// ── Main Layout component ─────────────────────────────────────────────────
+
+interface LayoutProps {
+  children: React.ReactNode;
+}
+
+/** Root layout wrapping every page — renders sidebar nav and top header */
+export default function Layout({ children }: LayoutProps) {
+  const [isMobileSidebarOpen, setIsMobileSidebarOpen] = useState(false);
+  const { theme, toggleTheme } = useTheme();
+
+  function handleCloseSidebar() {
+    setIsMobileSidebarOpen(false);
+  }
+
+  function handleToggleSidebar() {
+    setIsMobileSidebarOpen((prev) => !prev);
+  }
+
+  return (
+    <div className="min-h-screen bg-gray-50 dark:bg-gray-950 flex">
+      {/* ── Mobile sidebar backdrop ── */}
+      {isMobileSidebarOpen && (
+        <div
+          className="fixed inset-0 z-20 bg-black/60 backdrop-blur-sm lg:hidden"
+          onClick={handleCloseSidebar}
+        />
+      )}
+
+      {/* ── Sidebar ── */}
+      <aside
+        className={[
+          'fixed top-0 left-0 h-full w-60 bg-white dark:bg-gray-900 border-r border-gray-200 dark:border-gray-800 z-30',
+          'flex flex-col transition-transform duration-300',
+          'lg:translate-x-0 lg:static lg:z-auto',
+          isMobileSidebarOpen ? 'translate-x-0' : '-translate-x-full',
+        ].join(' ')}
+      >
+        {/* Sidebar header / brand */}
+        <div className="flex items-center gap-3 px-4 py-5 border-b border-gray-200 dark:border-gray-800">
+          <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-cyan-500 to-indigo-600 flex items-center justify-center shadow-lg shadow-cyan-500/20">
+            <span className="text-white text-xs font-bold">W</span>
+          </div>
+          <div>
+            <p className="text-sm font-semibold bg-gradient-to-r from-cyan-600 to-indigo-500 dark:from-cyan-400 dark:to-indigo-400 bg-clip-text text-transparent">
+              Workflow Admin
+            </p>
+            <p className="text-xs text-gray-500">Control Plane</p>
+          </div>
+        </div>
+
+        {/* Navigation links */}
+        <nav className="flex-1 p-3 space-y-0.5">
+          {NAV_LINKS.map((link) => (
+            <SidebarNavLink
+              key={link.to}
+              to={link.to}
+              label={link.label}
+              icon={link.icon}
+              onNavigate={handleCloseSidebar}
+            />
+          ))}
+        </nav>
+
+        {/* Version footer */}
+        <div className="px-4 py-3 border-t border-gray-200 dark:border-gray-800">
+          <p className="text-xs text-gray-400 dark:text-gray-600">DBAI Console v0.1</p>
+        </div>
+      </aside>
+
+      {/* ── Main content area ── */}
+      <div className="flex-1 flex flex-col min-w-0">
+        {/* Top header */}
+        <header className="bg-white/80 dark:bg-gray-900/80 backdrop-blur border-b border-gray-200 dark:border-gray-800 px-4 py-3 flex items-center gap-4 sticky top-0 z-10">
+          {/* Hamburger — only visible on mobile */}
+          <button
+            onClick={handleToggleSidebar}
+            className="lg:hidden p-2 rounded-md text-gray-500 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-800 hover:text-gray-900 dark:hover:text-gray-100 transition-colors"
+            aria-label="Toggle navigation menu"
+          >
+            <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 6h16M4 12h16M4 18h16" />
+            </svg>
+          </button>
+
+          <h1 className="text-sm font-semibold text-gray-700 dark:text-gray-300">Workflow Admin Console</h1>
+
+          {/* Spacer pushes status indicator to the right */}
+          <div className="flex-1" />
+
+          <div className="flex items-center gap-3">
+            {/* Dark / light mode toggle */}
+            <button
+              onClick={toggleTheme}
+              title={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
+              className="p-2 rounded-lg text-gray-500 dark:text-gray-400 hover:text-gray-900 dark:hover:text-gray-100 hover:bg-gray-100 dark:hover:bg-gray-700 transition-colors"
+              aria-label="Toggle dark / light mode"
+            >
+              {theme === 'dark' ? (
+                // Sun — switch to light
+                <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2}
+                    d="M12 3v1m0 16v1m9-9h-1M4 12H3m15.364-6.364l-.707.707M6.343 17.657l-.707.707M17.657 17.657l-.707-.707M6.343 6.343l-.707-.707M12 8a4 4 0 100 8 4 4 0 000-8z" />
+                </svg>
+              ) : (
+                // Moon — switch to dark
+                <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2}
+                    d="M20.354 15.354A9 9 0 018.646 3.646 9.003 9.003 0 0012 21a9.003 9.003 0 008.354-5.646z" />
+                </svg>
+              )}
+            </button>
+
+            <div className="hidden sm:flex items-center gap-2">
+              <span className="w-1.5 h-1.5 bg-emerald-400 rounded-full animate-pulse" />
+              <span className="text-xs text-gray-500">localhost:8000</span>
+            </div>
+          </div>
+        </header>
+
+        {/* Page content */}
+        <main className="flex-1 p-4 sm:p-6 overflow-auto">
+          {children}
+        </main>
+      </div>
+    </div>
+  );
+}

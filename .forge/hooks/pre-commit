@@ -35,7 +35,11 @@ new_source_files=$(git diff --cached --name-only --diff-filter=A 2>/dev/null | g
 if [[ -n "$new_source_files" ]]; then
     while IFS= read -r new_file; do
         # Skip files that are themselves test files
+        # Python uses test_ prefix (test_module.py); other languages use suffixes (_test.go, .test.js)
         if echo "$new_file" | grep -qE '(_test\.go|\.test\.(js|jsx|ts|tsx)|\.spec\.(js|jsx|ts|tsx)|_test\.py|_test\.rs)$'; then
+            continue
+        fi
+        if echo "$new_file" | grep -qE '(^|/)test_[^/]+\.py$'; then
             continue
         fi
         extension="${new_file##*.}"
@@ -44,6 +48,17 @@ if [[ -n "$new_source_files" ]]; then
         if [[ "$extension" == "go" ]]; then
             expected_test="${base_name}_test.go"
             if echo "$staged_files" | grep -qF "$expected_test" || [[ -f "$expected_test" ]]; then
+                has_test=true
+            fi
+        elif [[ "$extension" == "py" ]]; then
+            # Python uses test_ prefix convention (test_module.py) as well as _test.py suffix.
+            # Check both so the gate works regardless of which convention the project uses.
+            file_name=$(basename "$base_name")
+            dir_name=$(dirname "$base_name")
+            prefix_test="${dir_name}/test_${file_name}.py"
+            suffix_test="${base_name}_test.py"
+            if echo "$staged_files" | grep -qF "$prefix_test" || [[ -f "$prefix_test" ]] || \
+               echo "$staged_files" | grep -qF "$suffix_test" || [[ -f "$suffix_test" ]]; then
                 has_test=true
             fi
         else
