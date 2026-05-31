@@ -67,7 +67,7 @@ interface MetricCardProps {
 
 function MetricCard({ title, value, isAlert = false, tip, icon }: MetricCardProps) {
   return (
-    <div className="bg-gray-900 rounded-xl border border-gray-800 p-6 shadow-lg shadow-black/20 hover:border-gray-700 transition-all duration-200">
+    <div className="bg-white dark:bg-gray-900 rounded-xl border border-gray-200 dark:border-gray-800 p-6 shadow-lg shadow-black/20 hover:border-gray-300 dark:hover:border-gray-700 transition-all duration-200">
       <div className="flex items-start justify-between">
         <div className="flex items-center gap-2">
           <span className="text-2xl">{icon}</span>
@@ -96,7 +96,7 @@ function QuickActionButton({ label, onClick }: QuickActionButtonProps) {
   return (
     <button
       onClick={onClick}
-      className="bg-gray-800 hover:bg-gray-700 text-gray-200 border border-gray-700 px-4 py-2.5 rounded-lg text-sm font-medium transition-all duration-150 hover:border-gray-600 hover:scale-[1.01]"
+      className="bg-gray-800 hover:bg-gray-700 text-gray-200 border border-gray-300 dark:border-gray-700 px-4 py-2.5 rounded-lg text-sm font-medium transition-all duration-150 hover:border-gray-600 hover:scale-[1.01]"
     >
       {label}
     </button>
@@ -107,7 +107,7 @@ function QuickActionButton({ label, onClick }: QuickActionButtonProps) {
 
 function SkeletonCard() {
   return (
-    <div className="bg-gray-900 rounded-xl border border-gray-800 p-6 space-y-3 animate-pulse">
+    <div className="bg-white dark:bg-gray-900 rounded-xl border border-gray-200 dark:border-gray-800 p-6 space-y-3 animate-pulse">
       <div className="h-3 bg-gray-800 rounded w-1/2" />
       <div className="h-8 bg-gray-800 rounded w-1/4" />
     </div>
@@ -257,7 +257,7 @@ export default function Dashboard() {
       </div>
 
       {/* Quick Actions */}
-      <div className="bg-gray-900 rounded-xl border border-gray-800 p-6 shadow-lg shadow-black/20">
+      <div className="bg-white dark:bg-gray-900 rounded-xl border border-gray-200 dark:border-gray-800 p-6 shadow-lg shadow-black/20">
         <h2 className="text-xs font-medium text-gray-400 uppercase tracking-wider mb-4">
           Quick Actions
         </h2>
@@ -276,8 +276,8 @@ export default function Dashboard() {
       </div>
 
       {/* Recent Activity */}
-      <div className="bg-gray-900 rounded-xl border border-gray-800 shadow-lg shadow-black/20">
-        <div className="px-6 py-4 border-b border-gray-800">
+      <div className="bg-white dark:bg-gray-900 rounded-xl border border-gray-200 dark:border-gray-800 shadow-lg shadow-black/20">
+        <div className="px-6 py-4 border-b border-gray-200 dark:border-gray-800">
           <h2 className="text-xs font-medium text-gray-400 uppercase tracking-wider">
             Recent Activity
           </h2>
@@ -292,7 +292,7 @@ export default function Dashboard() {
           <div className="overflow-x-auto">
             <table className="w-full">
               <thead>
-                <tr className="border-b border-gray-800">
+                <tr className="border-b border-gray-200 dark:border-gray-800">
                   <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
                     Workflow
                   </th>
@@ -309,7 +309,7 @@ export default function Dashboard() {
               </thead>
               <tbody className="divide-y divide-gray-800/50">
                 {recentStopEvents.map((event) => (
-                  <tr key={event.id} className="hover:bg-gray-800/30 transition-colors">
+                  <tr key={event.id} className="hover:bg-gray-100 dark:hover:bg-gray-100 dark:hover:bg-gray-800/30 transition-colors">
                     <td className="px-6 py-4 whitespace-nowrap text-sm font-medium text-gray-100">
                       {event.workflowName}
                     </td>

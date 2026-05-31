@@ -445,7 +445,7 @@ function WorkflowBuilderTab({
   const pipelineStepOptions = draftConfig.pipelineSteps;
   const canAddPathStep = chooseDefaultPathStep(draftConfig.pipelineSteps) !== null;
 
-  const stepButtonClass = "text-xs px-2.5 py-1 bg-gray-800 border border-gray-700 text-gray-300 rounded-lg hover:bg-gray-700 disabled:opacity-30 transition-colors";
+  const stepButtonClass = "text-xs px-2.5 py-1 bg-gray-800 border border-gray-300 dark:border-gray-700 text-gray-300 rounded-lg hover:bg-gray-700 disabled:opacity-30 transition-colors";
 
   return (
     <div className="space-y-5 max-w-4xl">
@@ -476,7 +476,7 @@ function WorkflowBuilderTab({
       </div>
 
       {/* Guardrails */}
-      <div className="bg-gray-800/30 border border-gray-800 rounded-xl p-4">
+      <div className="bg-gray-50 dark:bg-gray-800/30 border border-gray-200 dark:border-gray-800 rounded-xl p-4">
         <h4 className="text-xs font-medium text-gray-400 uppercase tracking-wider mb-2">Save-time guardrails</h4>
         <ul className="text-xs text-gray-500 space-y-1 list-disc list-inside">
           <li>Intake and Validation stay first and cannot be removed.</li>
@@ -486,7 +486,7 @@ function WorkflowBuilderTab({
       </div>
 
       {/* Pipeline Steps */}
-      <div className="bg-gray-800/30 border border-gray-800 rounded-xl p-5 space-y-4">
+      <div className="bg-gray-50 dark:bg-gray-800/30 border border-gray-200 dark:border-gray-800 rounded-xl p-5 space-y-4">
         <h3 className="text-xs font-medium text-gray-400 uppercase tracking-wider flex items-center">
           Pipeline Steps
           <InfoTip tip="The full list of steps available in the workflow. Intake and Validation are always on. You can turn the others on or off." />
@@ -516,7 +516,7 @@ function WorkflowBuilderTab({
         {selectedOptionalSteps.length > 0 && (
           <div className="space-y-2 mt-2">
             {selectedOptionalSteps.map((stepId, index) => (
-              <div key={stepId} className="flex items-center justify-between border border-gray-700 rounded-lg px-3 py-2 bg-gray-800/50">
+              <div key={stepId} className="flex items-center justify-between border border-gray-300 dark:border-gray-700 rounded-lg px-3 py-2 bg-gray-800/50">
                 <div className="flex items-center gap-2">
                   <span className="text-gray-500 text-xs">{getStepIcon(stepId)}</span>
                   <span className="text-sm text-gray-200">{getStepLabel(stepId)}</span>
@@ -532,7 +532,7 @@ function WorkflowBuilderTab({
       </div>
 
       {/* Ready Path Steps */}
-      <div className="bg-gray-800/30 border border-gray-800 rounded-xl p-5 space-y-3">
+      <div className="bg-gray-50 dark:bg-gray-800/30 border border-gray-200 dark:border-gray-800 rounded-xl p-5 space-y-3">
         <h3 className="text-xs font-medium text-gray-400 uppercase tracking-wider flex items-center">
           Ready Path Steps
           <InfoTip tip="The steps the AI runs when a ticket has all the information it needs and is ready to go to engineering." />
@@ -554,14 +554,14 @@ function WorkflowBuilderTab({
               <button type="button" onClick={() => removePathStep('readyPathSteps', index)} disabled={isSaving || draftConfig.readyPathSteps.length <= 1} className="text-xs px-2.5 py-1 bg-rose-500/10 border border-rose-500/30 text-rose-400 rounded-lg hover:bg-rose-500/20 disabled:opacity-30 transition-colors">Remove</button>
             </div>
           ))}
-          <button type="button" onClick={() => addPathStep('readyPathSteps')} disabled={isSaving || !canAddPathStep} className="text-xs px-3 py-1.5 bg-gray-800 border border-gray-700 text-gray-300 rounded-lg hover:bg-gray-700 disabled:opacity-50 transition-colors">
+          <button type="button" onClick={() => addPathStep('readyPathSteps')} disabled={isSaving || !canAddPathStep} className="text-xs px-3 py-1.5 bg-gray-800 border border-gray-300 dark:border-gray-700 text-gray-300 rounded-lg hover:bg-gray-700 disabled:opacity-50 transition-colors">
             + Add Ready Path Step
           </button>
         </div>
       </div>
 
       {/* Not Ready Path Steps */}
-      <div className="bg-gray-800/30 border border-gray-800 rounded-xl p-5 space-y-3">
+      <div className="bg-gray-50 dark:bg-gray-800/30 border border-gray-200 dark:border-gray-800 rounded-xl p-5 space-y-3">
         <div className="flex items-center gap-4 flex-wrap">
           <h3 className="text-xs font-medium text-gray-400 uppercase tracking-wider flex items-center">
             Not Ready Path Steps
@@ -602,7 +602,7 @@ function WorkflowBuilderTab({
                 <button type="button" onClick={() => removePathStep('notReadyPathSteps', index)} disabled={isSaving || draftConfig.notReadyPathSteps.length <= 1} className="text-xs px-2.5 py-1 bg-rose-500/10 border border-rose-500/30 text-rose-400 rounded-lg hover:bg-rose-500/20 disabled:opacity-30 transition-colors">Remove</button>
               </div>
             ))}
-            <button type="button" onClick={() => addPathStep('notReadyPathSteps')} disabled={isSaving || !canAddPathStep} className="text-xs px-3 py-1.5 bg-gray-800 border border-gray-700 text-gray-300 rounded-lg hover:bg-gray-700 disabled:opacity-50 transition-colors">
+            <button type="button" onClick={() => addPathStep('notReadyPathSteps')} disabled={isSaving || !canAddPathStep} className="text-xs px-3 py-1.5 bg-gray-800 border border-gray-300 dark:border-gray-700 text-gray-300 rounded-lg hover:bg-gray-700 disabled:opacity-50 transition-colors">
               + Add Not Ready Path Step
             </button>
           </div>
@@ -658,22 +658,22 @@ function LegacyWorkflowTable({ workflows, isLoading, onDelete }: LegacyWorkflowT
   };
 
   if (isLoading) {
-    return <div className="h-16 bg-gray-900 border border-gray-800 rounded-xl mt-4 animate-pulse" />;
+    return <div className="h-16 bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded-xl mt-4 animate-pulse" />;
   }
 
   if (workflows.length === 0) {
     return (
-      <div className="mt-4 bg-gray-900 border border-gray-800 rounded-xl py-10 text-center">
+      <div className="mt-4 bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded-xl py-10 text-center">
         <p className="text-sm text-gray-500">No legacy workflows configured.</p>
       </div>
     );
   }
 
   return (
-    <div className="mt-4 bg-gray-900 border border-gray-800 rounded-xl overflow-hidden">
+    <div className="mt-4 bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded-xl overflow-hidden">
       <table className="w-full text-sm">
         <thead>
-          <tr className="border-b border-gray-800">
+          <tr className="border-b border-gray-200 dark:border-gray-800">
             <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Name</th>
             <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Rules</th>
             <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Gap Qs</th>
@@ -683,7 +683,7 @@ function LegacyWorkflowTable({ workflows, isLoading, onDelete }: LegacyWorkflowT
         </thead>
         <tbody className="divide-y divide-gray-800/50">
           {workflows.map((workflow) => (
-            <tr key={workflow.id} className={`hover:bg-gray-800/30 transition-colors ${deletingId === workflow.id ? 'opacity-50' : ''}`}>
+            <tr key={workflow.id} className={`hover:bg-gray-100 dark:hover:bg-gray-100 dark:hover:bg-gray-800/30 transition-colors ${deletingId === workflow.id ? 'opacity-50' : ''}`}>
               <td className="px-4 py-3 font-medium text-gray-200">{workflow.name}</td>
               <td className="px-4 py-3 text-gray-400">{workflow.validationRules.length}</td>
               <td className="px-4 py-3 text-gray-400">{workflow.gapQuestions.length}</td>
@@ -813,7 +813,7 @@ export default function WorkflowEditor() {
       {activeTabId === 'dor' && (
         isLoadingConfig ? (
           <div className="space-y-3">
-            {[1, 2, 3].map((i) => <div key={i} className="h-24 bg-gray-900 border border-gray-800 rounded-xl animate-pulse" />)}
+            {[1, 2, 3].map((i) => <div key={i} className="h-24 bg-white dark:bg-gray-200 dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded-xl animate-pulse" />)}
           </div>
         ) : (
           <DefinitionOfReadyTab
@@ -826,7 +826,7 @@ export default function WorkflowEditor() {
 
       {activeTabId === 'workflow-builder' && (
         isLoadingConfig ? (
-          <div className="h-32 bg-gray-900 border border-gray-800 rounded-xl animate-pulse" />
+          <div className="h-32 bg-white dark:bg-gray-200 dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded-xl animate-pulse" />
         ) : (
           <WorkflowBuilderTab
             initialConfig={workflowBlueprintConfig}

@@ -125,7 +125,7 @@ function DarkSelect({ className, children, ...props }: DarkSelectProps) {
 
 function SectionCard({ title, tip, children }: { title: string; tip?: string; children: React.ReactNode }) {
   return (
-    <section className="bg-gray-800/30 border border-gray-800 rounded-xl p-5 space-y-4">
+    <section className="bg-gray-50 dark:bg-gray-800/30 border border-gray-200 dark:border-gray-800 rounded-xl p-5 space-y-4">
       <h3 className="text-xs font-medium text-gray-400 uppercase tracking-wider flex items-center">
         {title}
         {tip && <InfoTip tip={tip} />}
@@ -333,7 +333,7 @@ function ServiceNowTab({ initialConfig, isSaving, onSave }: ServiceNowTabProps) 
             type="button"
             onClick={loadServiceNowFieldOptions}
             disabled={isSaving || isLoadingFieldOptions}
-            className="bg-gray-800 hover:bg-gray-700 border border-gray-700 text-gray-300 px-3 py-1.5 rounded-lg text-xs font-medium transition-colors disabled:opacity-50"
+            className="bg-gray-800 hover:bg-gray-700 border border-gray-300 dark:border-gray-700 text-gray-300 px-3 py-1.5 rounded-lg text-xs font-medium transition-colors disabled:opacity-50"
           >
             {isLoadingFieldOptions ? 'Loading labels...' : 'Reload field labels'}
           </button>
@@ -440,7 +440,7 @@ function ServiceNowTab({ initialConfig, isSaving, onSave }: ServiceNowTabProps) 
           type="button"
           onClick={handleTestConnection}
           disabled={isTesting || isSaving}
-          className="bg-gray-800 hover:bg-gray-700 border border-gray-700 text-gray-200 px-5 py-2 rounded-lg text-sm font-medium transition-colors disabled:opacity-50"
+          className="bg-gray-800 hover:bg-gray-700 border border-gray-300 dark:border-gray-700 text-gray-200 px-5 py-2 rounded-lg text-sm font-medium transition-colors disabled:opacity-50"
         >
           {isTesting ? 'Testing...' : 'Test Connection'}
         </button>
@@ -650,7 +650,7 @@ function JiraTab({ initialConfig, isSaving, onSave }: JiraTabProps) {
           type="button"
           onClick={handleTestConnection}
           disabled={isTesting || isSaving}
-          className="bg-gray-800 hover:bg-gray-700 border border-gray-700 text-gray-200 px-5 py-2 rounded-lg text-sm font-medium transition-colors disabled:opacity-50"
+          className="bg-gray-800 hover:bg-gray-700 border border-gray-300 dark:border-gray-700 text-gray-200 px-5 py-2 rounded-lg text-sm font-medium transition-colors disabled:opacity-50"
         >
           {isTesting ? 'Testing...' : 'Test Connection'}
         </button>
@@ -696,7 +696,7 @@ function RunnerTab({ initialConfig, isSaving, onSave }: RunnerTabProps) {
 
   return (
     <form onSubmit={handleSubmit} className="space-y-5 max-w-2xl">
-      <div className="bg-gray-800/30 border border-gray-800 rounded-xl p-5">
+      <div className="bg-gray-50 dark:bg-gray-800/30 border border-gray-200 dark:border-gray-800 rounded-xl p-5">
         <h3 className="text-xs font-medium text-gray-400 uppercase tracking-wider flex items-center mb-4">
           Runner Configuration
           <InfoTip tip="Watchers are rules that watch for specific conditions in your tickets and alert you when they happen. These settings control how often and how long they watch." />
@@ -910,7 +910,7 @@ function TestTab() {
 
   return (
     <div className="space-y-5 max-w-3xl">
-      <div className="bg-gray-800/30 border border-gray-800 rounded-xl p-5">
+      <div className="bg-gray-50 dark:bg-gray-800/30 border border-gray-200 dark:border-gray-800 rounded-xl p-5">
         <h3 className="text-xs font-medium text-gray-400 uppercase tracking-wider flex items-center mb-2">
           PO-UAT Live Scenarios
           <InfoTip tip="One-click tests that create real ServiceNow tickets so you can watch the AI process them end-to-end. Great for checking everything works before going live." />
@@ -954,7 +954,7 @@ function TestTab() {
         </div>
       )}
 
-      <div className="bg-gray-800/30 border border-gray-800 rounded-xl p-5">
+      <div className="bg-gray-50 dark:bg-gray-800/30 border border-gray-200 dark:border-gray-800 rounded-xl p-5">
         <div className="mb-3 flex items-center justify-between">
           <div className="flex items-center gap-2">
             <h4 className="text-xs font-medium text-gray-400 uppercase tracking-wider">Execution Log</h4>
@@ -968,7 +968,7 @@ function TestTab() {
               setExecutionLogEntries([]);
               try { window.localStorage.removeItem(EXECUTION_LOG_STORAGE_KEY); } catch { /* ignore */ }
             }}
-            className="bg-gray-800 hover:bg-gray-700 border border-gray-700 text-gray-400 px-2.5 py-1 rounded-lg text-xs font-medium transition-colors"
+            className="bg-gray-800 hover:bg-gray-700 border border-gray-300 dark:border-gray-700 text-gray-400 px-2.5 py-1 rounded-lg text-xs font-medium transition-colors"
             disabled={executionLogEntries.length === 0}
           >
             Clear
@@ -1069,7 +1069,7 @@ export default function WatcherManager() {
       <div className="space-y-4">
         <p className="sr-only">Loading configuration...</p>
         {[1, 2, 3].map((i) => (
-          <div key={i} className="h-20 bg-gray-900 border border-gray-800 rounded-xl animate-pulse" />
+          <div key={i} className="h-20 bg-white dark:bg-gray-200 dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded-xl animate-pulse" />
         ))}
       </div>
     );

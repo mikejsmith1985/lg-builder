@@ -107,9 +107,9 @@ function ReviewPanel({ event, onSubmit, onClose, isSubmitting }: ReviewPanelProp
       />
 
       {/* Panel */}
-      <div className="absolute right-0 top-0 h-full w-full max-w-md bg-gray-900 border-l border-gray-800 shadow-2xl flex flex-col">
+      <div className="absolute right-0 top-0 h-full w-full max-w-md bg-white dark:bg-gray-900 border-l border-gray-200 dark:border-gray-800 shadow-2xl flex flex-col">
         {/* Header */}
-        <div className="px-6 py-4 border-b border-gray-800 flex items-center justify-between">
+        <div className="px-6 py-4 border-b border-gray-200 dark:border-gray-800 flex items-center justify-between">
           <h3 className="text-base font-semibold text-gray-50">Review Stop Event</h3>
           <button
             onClick={onClose}
@@ -121,7 +121,7 @@ function ReviewPanel({ event, onSubmit, onClose, isSubmitting }: ReviewPanelProp
         </div>
 
         {/* Info Section */}
-        <div className="px-6 py-4 bg-gray-800/50 border-b border-gray-800 overflow-y-auto max-h-[55vh]">
+        <div className="px-6 py-4 bg-gray-100/50 dark:bg-gray-800/50 border-b border-gray-200 dark:border-gray-800 overflow-y-auto max-h-[55vh]">
           <div className="space-y-2 text-sm">
             <div className="flex gap-2">
               <span className="text-gray-500 font-medium min-w-[80px]">Workflow:</span>
@@ -170,13 +170,13 @@ function ReviewPanel({ event, onSubmit, onClose, isSubmitting }: ReviewPanelProp
           </div>
 
           {event.payload.lifecycleTimeline && event.payload.lifecycleTimeline.length > 0 && (
-            <div className="mt-4 rounded-lg border border-gray-700 bg-gray-900 p-4">
+            <div className="mt-4 rounded-lg border border-gray-300 dark:border-gray-700 bg-gray-900 p-4">
               <p className="text-xs font-semibold text-gray-300 uppercase tracking-wider mb-2">Lifecycle Timeline</p>
               <ol className="space-y-2">
                 {event.payload.lifecycleTimeline.map((timelineStep, timelineIndex) => (
                   <li
                     key={`${timelineStep.stage}-${timelineStep.timestamp}-${timelineIndex}`}
-                    className="rounded-md border border-gray-800 bg-gray-800/50 px-3 py-2"
+                    className="rounded-md border border-gray-200 dark:border-gray-800 bg-gray-800/50 px-3 py-2"
                   >
                     <p className="text-sm font-medium text-gray-200">{timelineStep.stage}</p>
                     <p className="text-xs text-gray-500">{formatDate(timelineStep.timestamp)}</p>
@@ -309,7 +309,7 @@ function ReviewPanel({ event, onSubmit, onClose, isSubmitting }: ReviewPanelProp
                 type="button"
                 onClick={onClose}
                 disabled={isSubmitting}
-                className="px-4 py-2 bg-gray-800 hover:bg-gray-700 border border-gray-700 rounded-lg text-gray-200 text-sm font-medium transition-colors disabled:opacity-50"
+                className="px-4 py-2 bg-gray-800 hover:bg-gray-700 border border-gray-300 dark:border-gray-700 rounded-lg text-gray-200 text-sm font-medium transition-colors disabled:opacity-50"
               >
                 Cancel
               </button>
@@ -364,7 +364,7 @@ function EventTable({
     <div className="overflow-x-auto">
       <table className="min-w-full">
         <thead>
-          <tr className="border-b border-gray-800">
+          <tr className="border-b border-gray-200 dark:border-gray-800">
             <th className="px-6 py-3 text-left">
               <span className="text-xs font-medium text-gray-500 uppercase tracking-wider flex items-center">
                 ID
@@ -401,7 +401,7 @@ function EventTable({
         </thead>
         <tbody className="divide-y divide-gray-800/50">
           {events.map((event) => (
-            <tr key={event.id} className="hover:bg-gray-800/30 transition-colors">
+            <tr key={event.id} className="hover:bg-gray-100 dark:hover:bg-gray-100 dark:hover:bg-gray-800/30 transition-colors">
               <td className="px-6 py-4 whitespace-nowrap" title={event.id}>
                 <button
                   onClick={() => handleCopyId(event.id)}
@@ -552,7 +552,7 @@ export default function StopEventQueue() {
       {isLoading && (
         <div className="space-y-3">
           {[1, 2, 3].map((i) => (
-            <div key={i} className="h-14 bg-gray-900 border border-gray-800 rounded-xl animate-pulse" />
+            <div key={i} className="h-14 bg-white dark:bg-gray-200 dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded-xl animate-pulse" />
           ))}
         </div>
       )}
@@ -577,7 +577,7 @@ export default function StopEventQueue() {
                 </span>
               )}
             </div>
-            <div className="bg-gray-900 border border-gray-800 rounded-xl shadow-lg shadow-black/20 overflow-hidden">
+            <div className="bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded-xl shadow-lg shadow-black/20 overflow-hidden">
               <EventTable
                 events={pendingEvents}
                 showReviewButton={true}
@@ -592,7 +592,7 @@ export default function StopEventQueue() {
           {hasResolvedEvents && (
             <section>
               <h2 className="text-xs font-medium text-gray-400 uppercase tracking-wider mb-3">Resolved Events</h2>
-              <div className="bg-gray-900 border border-gray-800 rounded-xl shadow-lg shadow-black/20 overflow-hidden">
+              <div className="bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded-xl shadow-lg shadow-black/20 overflow-hidden">
                 <EventTable
                   events={resolvedEvents}
                   showReviewButton={false}

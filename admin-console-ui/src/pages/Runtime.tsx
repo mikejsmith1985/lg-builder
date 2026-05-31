@@ -152,7 +152,7 @@ function TimelineCard({ stopEvent }: TimelineCardProps) {
   const lifecycleTimelineEntries = stopEvent.payload.lifecycleTimeline ?? [];
   if (lifecycleTimelineEntries.length === 0) {
     return (
-      <div className="rounded-xl border border-gray-800 bg-gray-900 p-4">
+      <div className="rounded-xl border border-gray-200 dark:border-gray-800 bg-gray-900 p-4">
         <h3 className="text-sm font-semibold text-gray-200">{stopEvent.workflowName}</h3>
         <p className="mt-2 text-sm text-gray-500">No timeline steps have been captured yet.</p>
       </div>
@@ -160,14 +160,14 @@ function TimelineCard({ stopEvent }: TimelineCardProps) {
   }
 
   return (
-    <div className="rounded-xl border border-gray-800 bg-gray-900 p-4">
+    <div className="rounded-xl border border-gray-200 dark:border-gray-800 bg-gray-900 p-4">
       <h3 className="text-sm font-semibold text-gray-200">{stopEvent.workflowName}</h3>
       <p className="mt-1 text-xs text-gray-500">{stopEvent.reason}</p>
       <ol className="mt-3 space-y-2">
         {lifecycleTimelineEntries.map((entry: LifecycleTimelineEntry, idx: number) => (
           <li
             key={`${entry.stage}-${entry.timestamp}-${idx}`}
-            className="rounded-lg border border-gray-800 bg-gray-800/50 px-3 py-2"
+            className="rounded-lg border border-gray-200 dark:border-gray-800 bg-gray-800/50 px-3 py-2"
           >
             <p className="text-sm font-medium text-gray-200">{entry.stage}</p>
             <p className="text-xs text-gray-500">{new Date(entry.timestamp).toLocaleString()}</p>
@@ -367,7 +367,7 @@ export default function Runtime() {
     return (
       <div className="space-y-4">
         {[1, 2, 3].map((i) => (
-          <div key={i} className="h-16 bg-gray-900 border border-gray-800 rounded-xl animate-pulse" />
+          <div key={i} className="h-16 bg-white dark:bg-gray-200 dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded-xl animate-pulse" />
         ))}
       </div>
     );
@@ -416,7 +416,7 @@ export default function Runtime() {
 
       <form onSubmit={handleSaveRuntimeConfig} className="space-y-6">
         {/* Conversation Policy Section */}
-        <div className="bg-gray-900 rounded-xl border border-gray-800 p-5 shadow-lg shadow-black/20">
+        <div className="bg-white dark:bg-gray-900 rounded-xl border border-gray-200 dark:border-gray-800 p-5 shadow-lg shadow-black/20">
           <div className="mb-4">
             <h2 className="text-xs font-medium text-gray-400 uppercase tracking-wider flex items-center">
               Conversation Policy
@@ -524,7 +524,7 @@ export default function Runtime() {
         </div>
 
         {/* AI Runtime Section */}
-        <div className="bg-gray-900 rounded-xl border border-gray-800 p-5 shadow-lg shadow-black/20">
+        <div className="bg-white dark:bg-gray-900 rounded-xl border border-gray-200 dark:border-gray-800 p-5 shadow-lg shadow-black/20">
           <div className="mb-4">
             <h2 className="text-xs font-medium text-gray-400 uppercase tracking-wider flex items-center">
               AI Runtime
@@ -665,7 +665,7 @@ export default function Runtime() {
                   type="button"
                   onClick={handleTestAiConnection}
                   disabled={isTestingAiConnection || isSaving || (!hasStoredApiKey && !runtimeConfig.aiRuntime.credentialReference)}
-                  className="bg-gray-800 hover:bg-gray-700 border border-gray-700 text-gray-200 px-4 py-2 rounded-lg text-sm font-medium transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+                  className="bg-gray-800 hover:bg-gray-700 border border-gray-300 dark:border-gray-700 text-gray-200 px-4 py-2 rounded-lg text-sm font-medium transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
                 >
                   {isTestingAiConnection ? 'Testing connection...' : 'Test AI Connection'}
                 </button>
@@ -721,7 +721,7 @@ export default function Runtime() {
             type="button"
             disabled={isSaving}
             onClick={() => loadRuntimePageData()}
-            className="bg-gray-800 hover:bg-gray-700 border border-gray-700 text-gray-200 px-5 py-2 rounded-lg text-sm font-medium transition-colors disabled:opacity-50"
+            className="bg-gray-800 hover:bg-gray-700 border border-gray-300 dark:border-gray-700 text-gray-200 px-5 py-2 rounded-lg text-sm font-medium transition-colors disabled:opacity-50"
           >
             Refresh
           </button>
@@ -745,7 +745,7 @@ export default function Runtime() {
               <TimelineCard key={event.id} stopEvent={event} />
             ))
           ) : (
-            <div className="bg-gray-900 border border-gray-800 rounded-xl py-12 text-center">
+            <div className="bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded-xl py-12 text-center">
               <p className="text-sm text-gray-500">No workflow stop events found yet.</p>
             </div>
           )}

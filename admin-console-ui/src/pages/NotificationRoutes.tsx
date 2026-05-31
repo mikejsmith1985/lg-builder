@@ -129,8 +129,8 @@ function ChannelCard({ channel, onDelete, onTest, testResult, isTestingThisChann
   };
 
   return (
-    <div className={`bg-gray-900 border rounded-xl p-4 shadow-lg shadow-black/20 transition-all duration-150 ${
-      channel.isEnabled ? 'border-gray-800 hover:border-gray-700' : 'border-gray-800 opacity-60'
+    <div className={`bg-white dark:bg-gray-900 border rounded-xl p-4 shadow-lg shadow-black/20 transition-all duration-150 ${
+      channel.isEnabled ? 'border-gray-800 hover:border-gray-300 dark:hover:border-gray-700' : 'border-gray-800 opacity-60'
     }`}>
       <div className="flex items-start justify-between mb-3">
         <div>
@@ -141,7 +141,7 @@ function ChannelCard({ channel, onDelete, onTest, testResult, isTestingThisChann
         </div>
         <div className="flex items-center gap-2">
           {!channel.isEnabled && (
-            <span className="px-2 py-0.5 text-xs font-medium bg-gray-800 text-gray-500 rounded-full border border-gray-700">
+            <span className="px-2 py-0.5 text-xs font-medium bg-gray-800 text-gray-500 rounded-full border border-gray-300 dark:border-gray-700">
               Disabled
             </span>
           )}
@@ -168,7 +168,7 @@ function ChannelCard({ channel, onDelete, onTest, testResult, isTestingThisChann
           type="button"
           onClick={() => onTest(channel.channelName)}
           disabled={isTestingThisChannel || isDeleting}
-          className="text-xs bg-gray-800 hover:bg-gray-700 border border-gray-700 text-gray-300 px-3 py-1.5 rounded-lg transition-colors disabled:opacity-50"
+          className="text-xs bg-gray-800 hover:bg-gray-700 border border-gray-300 dark:border-gray-700 text-gray-300 px-3 py-1.5 rounded-lg transition-colors disabled:opacity-50"
         >
           {isTestingThisChannel ? 'Sending...' : 'Send Test'}
         </button>
@@ -236,7 +236,7 @@ function AddChannelForm({ onSubmit, onCancel, isSubmitting }: AddChannelFormProp
   };
 
   return (
-    <div className="bg-gray-900 border border-gray-800 rounded-xl p-6 shadow-lg shadow-black/20">
+    <div className="bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded-xl p-6 shadow-lg shadow-black/20">
       <h3 className="text-sm font-semibold text-gray-100 mb-5">Add Notification Channel</h3>
       <form onSubmit={handleSubmit} className="space-y-5">
         {/* Platform + Name row */}
@@ -349,7 +349,7 @@ function AddChannelForm({ onSubmit, onCancel, isSubmitting }: AddChannelFormProp
             type="button"
             onClick={onCancel}
             disabled={isSubmitting}
-            className="bg-gray-800 hover:bg-gray-700 border border-gray-700 text-gray-200 px-5 py-2 rounded-lg text-sm font-medium transition-colors disabled:opacity-50"
+            className="bg-gray-800 hover:bg-gray-700 border border-gray-300 dark:border-gray-700 text-gray-200 px-5 py-2 rounded-lg text-sm font-medium transition-colors disabled:opacity-50"
           >
             Cancel
           </button>
@@ -460,7 +460,7 @@ export default function NotificationRoutes() {
       <div className="space-y-4">
         <p className="sr-only">Loading notification channels...</p>
         {[1, 2].map((i) => (
-          <div key={i} className="h-32 bg-gray-900 border border-gray-800 rounded-xl animate-pulse" />
+          <div key={i} className="h-32 bg-white dark:bg-gray-200 dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded-xl animate-pulse" />
         ))}
       </div>
     );
@@ -516,7 +516,7 @@ export default function NotificationRoutes() {
       )}
 
       {channels.length === 0 ? (
-        <div className="text-center py-16 bg-gray-900 border border-gray-800 rounded-xl">
+        <div className="text-center py-16 bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded-xl">
           <p className="text-3xl mb-3">📡</p>
           <p className="text-sm font-medium text-gray-300">No notification channels configured</p>
           <p className="text-xs text-gray-500 mt-1">Click "Add Channel" to configure your first webhook</p>
