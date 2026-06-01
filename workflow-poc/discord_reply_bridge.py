@@ -115,6 +115,7 @@ class DiscordReplyBridge:
         admin_console_store: AdminConsoleStore | None = None,
         llm_text_client: TextLlmClient | None = None,
         allow_bot_replies: bool = False,
+        allow_self_replies: bool = False,
     ):
         self.bot_token = bot_token
         self.channel_id = channel_id
@@ -123,6 +124,10 @@ class DiscordReplyBridge:
         self.admin_console_store = admin_console_store
         self.llm_text_client = llm_text_client
         self.allow_bot_replies = allow_bot_replies
+        # Single-bot mode: allow the bridge to process replies posted by the same bot account
+        # (e.g. a SimHITL auto-reply bot sharing the same token).  Loop risk is negligible
+        # because acknowledgment messages never contain a checkpoint ID, so they can't match.
+        self.allow_self_replies = allow_self_replies
         self.reply_source_platform = "discord"
         # Track message IDs already handled as clarifications to avoid re-posting on each poll.
         self._processed_clarification_message_ids: set[str] = set()
@@ -299,12 +304,13 @@ class DiscordReplyBridge:
             is_bot = bool(author_payload.get("bot"))
 
             if is_bot:
-                # Always skip the bridge's own messages — accepting them would create a self-reply loop.
-                if own_bot_user_id and author_id == own_bot_user_id:
+                # In single-bot mode (allow_self_replies) skip the own-user exclusion.
+                # Otherwise, always skip the bridge's own messages to prevent self-reply loops.
+                if not self.allow_self_replies and own_bot_user_id and author_id == own_bot_user_id:
                     continue
-                # In normal operation skip all bot messages; in test mode let other bots through
+                # In normal operation skip all bot messages; in test/sim mode let bots through
                 # only when they are threaded replies (have message_reference set).
-                # Top-level bot posts are always checkpoint notifications, never PO answers.
+                # Top-level bot posts are checkpoint notifications, never PO answers.
                 if not self.allow_bot_replies:
                     continue
                 if not message_payload.get("message_reference"):
@@ -970,11 +976,12 @@ def build_discord_reply_bridge_from_environment() -> DiscordReplyBridge | None:
     (e.g. a CI test bot).  The bridge's own messages are always excluded regardless of
     this flag so there is no risk of a self-reply loop.
     """
-    bot_token = os.getenv("DISCORD_BOT_TOKEN", "").strip()
+    bot_token = (os.getenv("DISCORD_BOT_TOKEN") or os.getenv("DBAI_TESTBOT", "")).strip()
     channel_id = os.getenv("DISCORD_CHANNEL_ID", "").strip()
     if not bot_token or not channel_id:
         return None
     allow_bot_replies = os.getenv("DISCORD_TEST_ALLOW_BOT_REPLIES", "").lower() in ("1", "true", "yes")
+    allow_self_replies = os.getenv("DISCORD_ALLOW_SELF_REPLY", "").lower() in ("1", "true", "yes")
     admin_console_store = _build_admin_console_store_from_environment()
     return DiscordReplyBridge(
         bot_token=bot_token,
@@ -982,6 +989,7 @@ def build_discord_reply_bridge_from_environment() -> DiscordReplyBridge | None:
         admin_console_store=admin_console_store,
         llm_text_client=build_text_llm_client_from_environment(),
         allow_bot_replies=allow_bot_replies,
+        allow_self_replies=allow_self_replies,
     )
 
 
