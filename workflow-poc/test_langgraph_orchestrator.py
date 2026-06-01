@@ -13,7 +13,14 @@ import tempfile
 import pytest
 
 from intake_logic import ServiceNowApiError
-from langgraph_orchestrator import FileStateCheckpointer, LangGraphWorkflowOrchestrator, SQLiteStateCheckpointer, _is_explicit_po_approval
+from langgraph_orchestrator import (
+    FileStateCheckpointer,
+    LangGraphWorkflowOrchestrator,
+    MAX_CLARIFICATION_ROUNDS,
+    SQLiteStateCheckpointer,
+    _is_explicit_po_approval,
+)
+from schemas import WorkflowStatus
 
 
 class StaticAsyncService:
@@ -304,6 +311,87 @@ async def test_orchestrator_interrupts_not_ready_path_and_resumes_with_po_input(
         assert first_execution.route_name == "not_ready_path"
         assert resumed_execution.route_name == "ready_path"
         assert resumed_execution.is_interrupted is False
+
+
+@pytest.mark.asyncio
+async def test_clarification_loop_is_bounded_and_parks_ticket_as_blocked():
+    """GIVEN a ticket whose PO answers never satisfy the DoR WHEN resumed repeatedly THEN the
+    workflow stops re-questioning after MAX_CLARIFICATION_ROUNDS and parks the ticket as BLOCKED
+    instead of looping forever."""
+    with tempfile.TemporaryDirectory() as temporary_directory:
+        # Validator ALWAYS reports not-ready (StaticAsyncService repeats its last response), so
+        # without a loop bound the clarify→re-question cycle would never terminate.
+        perpetually_not_ready_response = {
+            "success": True,
+            "validation_result": {
+                "is_ready": False,
+                "business_value_found": True,
+                "user_persona_identified": True,
+                "acceptance_criteria_explicit": False,
+                "system_constraints_identified": True,
+                "missing_criteria": ["Acceptance Criteria"],
+                "justification": "Still missing acceptance criteria.",
+                "criteria_details": [],
+            },
+        }
+        workflow_orchestrator = LangGraphWorkflowOrchestrator(
+            intake_service=StaticAsyncService(
+                [
+                    {
+                        "success": True,
+                        "normalized_data": {
+                            "title": "Vague request",
+                            "description": "We need a little something for the team.",
+                            "priority": "Medium",
+                            "category": "workflow",
+                            "requester_name": "Test User",
+                            "requester_role": "Business Stakeholder",
+                            "additional_metadata": {},
+                        },
+                        "ticket_id": "INC777",
+                    }
+                ]
+            ),
+            validator_service=StaticAsyncService([perpetually_not_ready_response]),
+            gap_service=StaticAsyncService(
+                [
+                    {
+                        "success": True,
+                        "gap_analysis": {
+                            "has_gaps": True,
+                            "questions": [
+                                {"question_text": "What are the acceptance criteria?", "related_criterion": "Acceptance Criteria", "priority": 1},
+                            ],
+                            "questions_json_array": ["What are the acceptance criteria?"],
+                            "summary": "Missing acceptance criteria",
+                        },
+                    }
+                ]
+            ),
+            jira_service=StaticAsyncService([{"success": True, "jira_content": _build_minimal_jira_content("INC777")}]),
+            state_checkpointer=FileStateCheckpointer(checkpoint_directory=temporary_directory),
+        )
+
+        execution = await workflow_orchestrator.run_workflow(ticket_identifier="INC777")
+        assert execution.is_interrupted is True
+        assert execution.route_name == "not_ready_path"
+
+        # Resume with non-approval answers that never satisfy the DoR. The first
+        # MAX_CLARIFICATION_ROUNDS-1 resumes re-interrupt; the final one must terminate as BLOCKED.
+        for resume_index in range(1, MAX_CLARIFICATION_ROUNDS + 1):
+            execution = await workflow_orchestrator.resume_workflow(
+                run_id=execution.run_id,
+                product_owner_response_text="Here is some more detail but still no testable criteria.",
+            )
+            if resume_index < MAX_CLARIFICATION_ROUNDS:
+                assert execution.is_interrupted is True, f"resume {resume_index} should re-interrupt"
+                assert execution.route_name == "not_ready_path"
+
+        # After the budget is exhausted the loop must terminate, not pause again.
+        assert execution.is_interrupted is False
+        assert execution.route_name == "blocked_path"
+        assert execution.ticket_state.workflow_status == WorkflowStatus.BLOCKED
+        assert execution.ticket_state.clarification_round == MAX_CLARIFICATION_ROUNDS
 
 
 @pytest.mark.parametrize("approval_text", [

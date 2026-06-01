@@ -46,6 +46,7 @@ from __future__ import annotations
 import os
 import re
 import sys
+from typing import Any, Optional
 
 import discord
 
@@ -63,6 +64,19 @@ _INTAKE_CHECKPOINT_PATTERN = re.compile(r"Checkpoint:\s*`(waiting_po_input_[^`]+
 # checkpoint ID prefix so it can pick the correct boss-persona reply.
 _ESCALATION_ALERT_MARKER = "SLA ESCALATION"
 _ESCALATION_CHECKPOINT_PATTERN = re.compile(r"Checkpoint\s+`([^`]+)`", re.IGNORECASE)
+
+# Matches a single numbered question line: "1. text" or "2) text", with optional leading whitespace.
+_NUMBERED_QUESTION_PATTERN = re.compile(r"^\s*\d+[.)]\s+(.+)$", re.MULTILINE)
+
+# Persona instruction injected into every PO-answer prompt.
+_PO_PERSONA_INSTRUCTION = (
+    "You are the Product Owner who requested this work. "
+    "Answer EACH of the following clarifying questions specifically, realistically, "
+    "and self-consistently so the development team can proceed. "
+    "Keep each answer to ONE concise sentence. "
+    "Stay consistent with the original request described above. "
+    "The answer should read like a real PO answering — NOT a generic template."
+)
 
 # Maps a checkpoint ID prefix to the reply-dictionary stage key. Checkpoint IDs are
 # created as "{task_name}_{timestamp}" (e.g. "build_waiting_dev_20260601_064008_514067"),
@@ -83,6 +97,77 @@ def _derive_stage_from_checkpoint_id(checkpoint_id: str) -> str | None:
         if lowered.startswith(prefix):
             return stage_key
     return None
+
+
+# ── PO LLM-answer helpers (pure, unit-testable, no bot runtime required) ─────
+
+
+def extract_po_questions(checkpoint_message_content: str) -> list[str]:
+    """Parse numbered questions from a HITL checkpoint message and return them as plain strings.
+
+    Recognises both "1. question" and "2) question" formats, with optional leading
+    whitespace. Returns an empty list when no numbered lines are found so callers can
+    decide whether to attempt an LLM call without special-casing None.
+    """
+    return _NUMBERED_QUESTION_PATTERN.findall(checkpoint_message_content)
+
+
+def build_po_answer_prompt(
+    checkpoint_message_content: str,
+    questions: list[str],
+) -> str:
+    """Compose a Product-Owner persona prompt that asks the LLM to answer specific questions.
+
+    Embeds the full checkpoint message as ticket context so the model can give
+    self-consistent answers, then appends each question as a numbered item.
+    The instruction cap ("ONE concise sentence") is critical because the text
+    client is capped at ~256 output tokens.
+    """
+    numbered_questions_block = "\n".join(
+        f"{index + 1}. {question}" for index, question in enumerate(questions)
+    )
+    return (
+        f"Original ticket / checkpoint context:\n"
+        f"{checkpoint_message_content}\n\n"
+        f"{_PO_PERSONA_INSTRUCTION}\n\n"
+        f"Questions to answer:\n"
+        f"{numbered_questions_block}"
+    )
+
+
+def compose_po_reply(
+    checkpoint_message_content: str,
+    llm_client: Optional[Any],
+    fallback_reply: str,
+) -> str:
+    """Generate a genuine PO answer using the LLM, falling back to a static reply on any failure.
+
+    Returns the fallback immediately when no client is wired in or when the checkpoint
+    message contains no numbered questions (so the model would have nothing concrete to
+    answer). Any exception thrown by the LLM client is silently swallowed to keep the
+    bot alive — the worst outcome is a scripted static reply, not a crash.
+    """
+    if llm_client is None:
+        return fallback_reply
+
+    extracted_questions = extract_po_questions(checkpoint_message_content)
+    if not extracted_questions:
+        # No questions to answer — static fallback is the most useful response.
+        return fallback_reply
+
+    try:
+        generated_answer = llm_client.generate_text(
+            build_po_answer_prompt(checkpoint_message_content, extracted_questions)
+        )
+        stripped_answer = (generated_answer or "").strip()
+        if stripped_answer:
+            return stripped_answer
+    except Exception:
+        # Any LLM failure (timeout, auth error, empty response) is non-fatal.
+        pass
+
+    return fallback_reply
+
 
 # ── DBAI-TestBot stage replies (primary PO — non-escalation path) ─────────────
 # These responses intentionally sound like a real PO so the LLM classifier
@@ -165,6 +250,7 @@ def _build_discord_client(
     bot_display_name: str,
     testbot_responds: bool,
     is_escalation_role: bool,
+    po_answer_llm_client: Optional[Any] = None,
 ) -> discord.Client:
     """Create and configure a Discord client for the given role.
 
@@ -175,6 +261,9 @@ def _build_discord_client(
         is_escalation_role: True for DBAI-BossBot. Enables recognition of the
             SLA-escalation alert format (which differs from standard checkpoint
             notifications) so the boss persona can respond to escalated checkpoints.
+        po_answer_llm_client: Optional LLM client used to generate genuine answers to
+            the clarifying questions in a waiting_po_input checkpoint. When None, the
+            static fallback string from active_replies is used instead.
     """
     intents = discord.Intents.default()
     intents.message_content = True
@@ -183,12 +272,34 @@ def _build_discord_client(
     async def _reply_for_stage(
         message: discord.Message, stage_name: str, checkpoint_id: str
     ) -> None:
-        """Post the configured persona reply for a resolved stage, or log if none exists."""
+        """Post the configured persona reply for a resolved stage, or log if none exists.
+
+        For the waiting_po_input stage, attempts a genuine LLM-generated answer using
+        compose_po_reply so the simulated PO responds to the actual questions asked.
+        All other stages keep the scripted template reply (decisions, not Q&A).
+        """
         reply_template = active_replies.get(stage_name)
+        if reply_template is None:
+            # The message's Stage token is the checkpoint task_name, which for production
+            # verification ("production_waiting_verify") differs from the reply-dictionary stage
+            # key ("production_verification"). Normalize via the checkpoint-id prefix map so the
+            # correct persona reply is found instead of silently skipping the checkpoint.
+            normalized_stage_name = _derive_stage_from_checkpoint_id(checkpoint_id)
+            if normalized_stage_name and normalized_stage_name != stage_name:
+                reply_template = active_replies.get(normalized_stage_name)
+                if reply_template is not None:
+                    stage_name = normalized_stage_name
         if reply_template is None:
             print(f"[{bot_display_name}] unknown stage '{stage_name}' — no auto-reply configured.")
             return
-        reply_text = reply_template.format(pr_url=f"{sim_pr_url_base}/auto-{checkpoint_id[-8:]}")
+
+        if stage_name == "waiting_po_input":
+            # Use LLM to answer the specific clarifying questions; fall back to static reply on failure.
+            reply_text = compose_po_reply(message.content, po_answer_llm_client, reply_template)
+        else:
+            # Build/PR/production stages are scripted decisions — keep them exactly as configured.
+            reply_text = reply_template.format(pr_url=f"{sim_pr_url_base}/auto-{checkpoint_id[-8:]}")
+
         await message.reply(reply_text)
         print(
             f"[{bot_display_name}] replied to stage '{stage_name}' "
@@ -263,6 +374,8 @@ def _build_discord_client(
 # ── Entry point ───────────────────────────────────────────────────────────────
 
 if __name__ == "__main__":
+    from llm_text_client import build_text_llm_client_from_environment
+
     # POC guard — must never run in production.
     _is_sim_mode = os.getenv("SIM_HITL_MODE", "").lower() in ("true", "1", "yes")
     if not _is_sim_mode:
@@ -320,6 +433,14 @@ if __name__ == "__main__":
 
     _sim_pr_base = os.getenv("SIM_PR_URL_BASE", "https://github.com/sim-hitl/pr")
 
+    # Ensure MODEL_NAME is set so the text client resolves claude-sonnet-4-6 whenever
+    # ANTHROPIC_API_KEY is present without requiring an extra env-var from the operator.
+    os.environ.setdefault("MODEL_NAME", "claude-sonnet-4-6")
+
+    # The testbot needs a live LLM client to generate genuine PO answers; bossbot
+    # uses a scripted escalation-override reply so its client stays None.
+    _po_answer_llm_client = build_text_llm_client_from_environment() if _bot_role == "testbot" else None
+
     # SIM_HITL_TESTBOT_RESPONDS controls the demo path:
     #   true  (default) → DBAI-TestBot answers in poc-chat; no escalation (happy path)
     #   false           → DBAI-TestBot stays silent; SLA fires; DBAI-BossBot handles
@@ -335,5 +456,6 @@ if __name__ == "__main__":
         bot_display_name=_display_name,
         testbot_responds=_testbot_responds,
         is_escalation_role=_is_escalation_role,
+        po_answer_llm_client=_po_answer_llm_client,
     )
     _client.run(_bot_token)

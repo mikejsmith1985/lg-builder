@@ -43,6 +43,36 @@ DEFAULT_GAP_FALLBACK_QUESTION = (
     "to make this request implementation-ready?"
 )
 
+# Appended to the gap-question prompt on a follow-up round so the model treats the request as a
+# CONVERSATION: it sees what was already asked and answered and refines its questions toward the
+# details still genuinely missing, rather than re-asking the same questions the PO already addressed.
+_LLM_GAP_FOLLOWUP_TEMPLATE = (
+    "\nThis is a FOLLOW-UP round in an ongoing clarification conversation.\n"
+    "You already asked the Product Owner these questions:\n"
+    "{prior_questions}\n\n"
+    "The Product Owner responded:\n"
+    "{prior_answers}\n\n"
+    "Do NOT repeat questions the Product Owner has already answered. Ask ONLY about details that "
+    "are STILL genuinely missing or ambiguous after their response. If their response now provides "
+    "everything needed, return an empty list.\n"
+)
+
+
+def _build_gap_followup_context(prior_questions: Sequence[str], prior_answers: str) -> str:
+    """Render the follow-up conversation context, or '' when this is the first round.
+
+    Returns an empty string when there is no prior conversation so first-round prompts stay
+    unchanged; otherwise returns the rendered follow-up instructions for the LLM.
+    """
+    has_prior_conversation = bool(prior_questions) or bool((prior_answers or "").strip())
+    if not has_prior_conversation:
+        return ""
+    rendered_prior_questions = "\n".join(f"- {question}" for question in prior_questions) or "- (none recorded)"
+    return _LLM_GAP_FOLLOWUP_TEMPLATE.format(
+        prior_questions=rendered_prior_questions,
+        prior_answers=(prior_answers or "").strip() or "(no answer recorded)",
+    )
+
 
 @dataclass(frozen=True)
 class GapQuestionTemplate:
@@ -137,8 +167,14 @@ class RequirementsGapQuestionGenerator:
         ticket_title: str,
         ticket_description: str,
         missing_criteria: Sequence[str],
+        prior_questions: Sequence[str] = (),
+        prior_answers: str = "",
     ) -> list[str]:
-        del ticket_title  # Title may inform future ranking but is not required for deterministic prompts.
+        # The deterministic template generator keys purely off the still-missing criteria, so the
+        # follow-up conversation context is accepted (for signature parity with the LLM generator)
+        # but not used here — the criteria already shrink as the description gains PO answers.
+        del ticket_title, prior_questions, prior_answers
+        # Title may inform future ranking but is not required for deterministic prompts.
         normalized_ticket_text = ticket_description.lower()
         clarification_questions: list[str] = []
 
@@ -208,8 +244,14 @@ class LlmGapQuestionGenerator:
         ticket_title: str,
         ticket_description: str,
         missing_criteria: Sequence[str],
+        prior_questions: Sequence[str] = (),
+        prior_answers: str = "",
     ) -> list[str]:
-        """Return LLM-generated questions tailored to this ticket, or template fallback."""
+        """Return LLM-generated questions tailored to this ticket, or template fallback.
+
+        On a follow-up round, prior_questions / prior_answers are woven into the prompt so the
+        model refines its questions toward what is still missing instead of re-asking answered ones.
+        """
         if not missing_criteria:
             return []
 
@@ -220,6 +262,9 @@ class LlmGapQuestionGenerator:
             criteria_list=criteria_list,
             count=self.max_clarification_questions,
         )
+        followup_context = _build_gap_followup_context(prior_questions, prior_answers)
+        if followup_context:
+            prompt = f"{prompt}{followup_context}"
         try:
             raw_response = self.llm_text_client.generate_text(prompt)
             questions = _parse_numbered_question_list(raw_response, self.max_clarification_questions)
@@ -242,5 +287,5 @@ class LlmGapQuestionGenerator:
             )
 
         return self._template_fallback.generate_questions(
-            ticket_title, ticket_description, missing_criteria
+            ticket_title, ticket_description, missing_criteria, prior_questions, prior_answers
         )

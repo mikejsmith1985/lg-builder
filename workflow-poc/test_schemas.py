@@ -35,7 +35,7 @@ class TestWorkflowStatus:
         expected_states = {
             # Intake pipeline states
             "INTAKE", "NORMALIZING", "VALIDATING", "NOT_READY",
-            "WAITING_PO_INPUT", "READY", "CREATING_JIRA", "COMPLETED", "ERROR",
+            "WAITING_PO_INPUT", "READY", "CREATING_JIRA", "COMPLETED", "BLOCKED", "ERROR",
             # Build workflow states (issue #28 Phase 1)
             "ASSIGNED", "AI_PLANNING", "WAITING_DEV", "WAITING_PR_REVIEW", "DEPLOYING",
             # Production workflow states (issue #28 Phase 1)

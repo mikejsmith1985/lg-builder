@@ -301,6 +301,10 @@ class GapAgentService(BaseAgentService):
         ticket_title = request_data.get("ticket_title")
         ticket_description = request_data.get("ticket_description", "")
         missing_criteria = request_data.get("missing_criteria", [])
+        # Conversation context for follow-up rounds: what was already asked and how the PO
+        # responded, so the generator refines instead of repeating questions.
+        prior_questions = request_data.get("prior_questions", [])
+        prior_answers = request_data.get("prior_answers", "") or ""
 
         try:
             logger.info(f"Analyzing gaps for: {ticket_title}")
@@ -309,6 +313,8 @@ class GapAgentService(BaseAgentService):
                 ticket_title=ticket_title,
                 ticket_description=ticket_description,
                 missing_criteria=missing_criteria,
+                prior_questions=prior_questions,
+                prior_answers=prior_answers,
             )
             structured_questions = []
             for question_index, question_text in enumerate(clarification_questions, start=1):

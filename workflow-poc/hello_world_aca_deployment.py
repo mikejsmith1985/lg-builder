@@ -37,10 +37,23 @@ from __future__ import annotations
 
 import logging
 import os
+import shutil
 import subprocess
 from dataclasses import dataclass
 
 logger = logging.getLogger(__name__)
+
+
+def _resolve_azure_cli_executable() -> str:
+    """Return the full path to the Azure CLI launcher, or the bare name as a fallback.
+
+    On Windows the CLI ships as 'az.cmd', which CreateProcess (used by subprocess with
+    shell=False) cannot launch when invoked as bare 'az' — it only finds 'az.exe', so the
+    call fails with FileNotFoundError and the buggy deploy silently never runs. Resolving
+    the real launcher path via shutil.which (which honors PATHEXT and finds az.cmd) makes the
+    invocation work on Windows while remaining correct on POSIX, where it resolves to 'az'.
+    """
+    return shutil.which("az") or "az"
 
 # ── Constants ─────────────────────────────────────────────────────────────────
 
@@ -126,7 +139,7 @@ class HelloWorldACADeploymentService:
         )
 
         az_command = [
-            "az", "containerapp", "update",
+            _resolve_azure_cli_executable(), "containerapp", "update",
             "--name", self._app_name,
             "--resource-group", self._resource_group,
             "--set-env-vars", f"INTRODUCE_BUG={bug_flag}",

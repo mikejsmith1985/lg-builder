@@ -96,6 +96,40 @@ def test_deploy_buggy_build_calls_az_with_introduce_bug_true() -> None:
     assert "INTRODUCE_BUG=true" in called_args
 
 
+def test_deploy_resolves_full_az_executable_path_for_windows_compatibility() -> None:
+    """The deploy command must use the resolved az launcher path (not bare 'az'), so it runs on
+    Windows where 'az' is a .cmd that CreateProcess cannot launch when invoked by bare name."""
+    service = _make_service()
+    mock_result = MagicMock()
+    mock_result.returncode = 0
+    mock_result.stdout = "{}"
+    mock_result.stderr = ""
+    resolved_az_path = r"C:\Program Files\Microsoft SDKs\Azure\CLI2\wbin\az.CMD"
+
+    with patch("hello_world_aca_deployment.shutil.which", return_value=resolved_az_path), \
+         patch("subprocess.run", return_value=mock_result) as mock_run:
+        service.deploy(introduce_bug=True)
+
+    called_args = mock_run.call_args[0][0]
+    assert called_args[0] == resolved_az_path
+    assert called_args[1] == "containerapp"
+
+
+def test_deploy_falls_back_to_bare_az_when_launcher_not_on_path() -> None:
+    """When the az launcher cannot be resolved on PATH, the command falls back to bare 'az'."""
+    service = _make_service()
+    mock_result = MagicMock()
+    mock_result.returncode = 0
+    mock_result.stdout = "{}"
+    mock_result.stderr = ""
+
+    with patch("hello_world_aca_deployment.shutil.which", return_value=None), \
+         patch("subprocess.run", return_value=mock_result) as mock_run:
+        service.deploy(introduce_bug=False)
+
+    assert mock_run.call_args[0][0][0] == "az"
+
+
 def test_deploy_returns_failure_on_nonzero_exit() -> None:
     """Non-zero az CLI exit code surfaces as a failed result, not an exception."""
     service = _make_service()

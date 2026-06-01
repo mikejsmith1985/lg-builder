@@ -184,6 +184,28 @@ def test_discord_checkpoint_message_includes_gap_questions_and_reply_template():
     assert "Reply naturally" in message_text
 
 
+def test_production_verification_checkpoint_uses_structured_parseable_format():
+    """GIVEN the production-verify checkpoint (task_name 'production_waiting_verify') WHEN a Discord
+    message is built THEN it uses the structured 'HITL Checkpoint' format with a parseable Stage token
+    and verification reply instructions — NOT the free-text intake format the SimHITL bots cannot parse."""
+    checkpoint = _FakeCheckpoint(
+        checkpoint_id="production_waiting_verify_20260601_120000_000001",
+        task_name="production_waiting_verify",
+        agent_role="ProductionWorkflowOrchestrator",
+        task_output=json.dumps({}),
+    )
+
+    message_text = admin_console_notifications._build_discord_checkpoint_message(checkpoint)
+
+    assert "HITL Checkpoint" in message_text
+    assert "Stage: `production_waiting_verify`" in message_text
+    assert "Checkpoint: `production_waiting_verify_20260601_120000_000001`" in message_text
+    # Verification-specific reply instructions, and NOT the intake "Workflow paused" / "Reply naturally" text.
+    assert "verified" in message_text
+    assert "issue_found" in message_text
+    assert "Workflow paused" not in message_text
+
+
 def test_build_stop_response_preserves_requested_action():
     """GIVEN a stop response WHEN constructed THEN the requested action is preserved."""
     stop_response = build_stop_response(

@@ -16,6 +16,7 @@ from continuous_live_runner import (
     _apply_runtime_ai_environment_settings,
     _apply_runtime_live_integration_environment_settings,
     _build_hitl_notification_adapter,
+    _build_resume_response_from_checkpoint,
     SQLiteActiveWorkflowRunRegistry,
     SQLiteProcessedTicketRegistry,
     _parse_arguments,
@@ -34,6 +35,36 @@ from admin_console_models import (
     ServiceNowConnectionConfig,
 )
 from admin_console_notifications import ConsoleNotifier, MultiChannelNotifier
+
+
+def test_resume_response_prepends_approved_marker_for_approved_checkpoint():
+    """GIVEN an approved checkpoint whose notes had the approval word stripped WHEN building the
+    resume text THEN it starts with 'Approved.' so the orchestrator honors the explicit approval."""
+    checkpoint_payload = {
+        "approval_status": "approved",
+        "approval_notes": "As a developer I want a hello world CLI that prints Hello, World!",
+    }
+    resume_text = _build_resume_response_from_checkpoint(checkpoint_payload, ["What is the output?"])
+    assert resume_text.startswith("Approved.")
+    assert "hello world CLI" in resume_text
+
+
+def test_resume_response_does_not_mark_modified_checkpoint_as_approved():
+    """GIVEN a modified checkpoint WHEN building the resume text THEN no approval marker is added
+    so the answers feed re-validation rather than being treated as an approval."""
+    checkpoint_payload = {
+        "approval_status": "modified",
+        "approval_notes": "Add an exclamation mark to the greeting.",
+    }
+    resume_text = _build_resume_response_from_checkpoint(checkpoint_payload, ["What is the output?"])
+    assert not resume_text.startswith("Approved.")
+    assert "exclamation mark" in resume_text
+
+
+def test_resume_response_is_none_for_rejected_checkpoint():
+    """GIVEN a rejected checkpoint WHEN building the resume text THEN None is returned."""
+    checkpoint_payload = {"approval_status": "rejected", "approval_notes": "Out of scope."}
+    assert _build_resume_response_from_checkpoint(checkpoint_payload, []) is None
 
 
 @dataclass
@@ -898,6 +929,38 @@ def test_apply_runtime_live_integration_environment_settings_sets_missing_env_fr
         # to avoid polluting later tests (e.g. runtime_env_bootstrap relies on a clean env).
         for environment_name in hydrated_environment_names:
             os.environ.pop(environment_name, None)
+
+
+def test_apply_runtime_live_integration_overrides_stale_project_key_with_store_value(monkeypatch):
+    """GIVEN a stale JIRA_PROJECT_KEY env value WHEN store config has a different project key THEN the
+    admin-console project key wins, so a leftover team.env default cannot misroute issue creation."""
+    monkeypatch.setenv("JIRA_PROJECT_KEY", "SDLC")  # stale value, e.g. propagated from team.env
+    # Pre-set the other Jira env vars so only the project-key precedence is under test.
+    monkeypatch.setenv("JIRA_BASE_URL", "https://preset.atlassian.net")
+    monkeypatch.setenv("JIRA_USERNAME", "preset-user")
+    monkeypatch.setenv("JIRA_API_TOKEN", "preset-token")
+
+    active_config = AdminConsoleConfig(
+        config_id="live-config",
+        config_name="Live Config",
+        jira=JiraConnectionConfig(
+            base_url="https://example.atlassian.net",
+            username="jira-admin",
+            api_token="jira-token",
+            project_key="SBRO",
+        ),
+    )
+
+    try:
+        update_summary = _apply_runtime_live_integration_environment_settings(active_config)
+        # The configured project key overrides the stale env value (admin console is authoritative).
+        assert os.getenv("JIRA_PROJECT_KEY") == "SBRO"
+        assert update_summary["was_jira_project_key_set_from_store"] is True
+        # Base URL / credentials are deployment secrets — only filled when missing, so the preset wins.
+        assert os.getenv("JIRA_BASE_URL") == "https://preset.atlassian.net"
+        assert update_summary["was_jira_base_url_set_from_store"] is False
+    finally:
+        os.environ.pop("JIRA_PROJECT_KEY", None)
 
 
 def test_build_hitl_notification_adapter_uses_full_config_channels(monkeypatch):
