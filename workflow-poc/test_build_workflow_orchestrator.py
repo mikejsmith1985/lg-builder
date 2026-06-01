@@ -21,7 +21,9 @@ from build_workflow_orchestrator import (
     BuildWorkflowExecutionResult,
     BuildWorkflowOrchestrator,
     BuildGraphState,
+    should_deploy_with_introduced_bug,
 )
+from hello_world_aca_deployment import ACADeploymentResult
 from langgraph_orchestrator import FileStateCheckpointer
 
 
@@ -456,3 +458,120 @@ async def test_state_is_persisted_to_store_at_both_hitl_pauses(
             f"Expected upsert_build_run called at least twice (once per HITL pause) "
             f"but call_count={upsert_count_after_pr_pause}"
         )
+
+
+# ── Genuine-defect deploy decision (the real-App-Insights production loop) ──────
+
+
+def test_should_deploy_with_bug_is_false_when_demo_gate_disabled():
+    # Normal operation: never deliberately ship a defect, regardless of build identity.
+    assert should_deploy_with_introduced_bug("PROJ-1", "SNow-001", is_demo_defect_enabled=False) is False
+
+
+def test_should_deploy_with_bug_is_true_for_initial_build_when_gate_enabled():
+    # The initial feature build genuinely ships the missing-'!' defect so production
+    # monitoring (real App Insights failed_request) has something to detect.
+    assert should_deploy_with_introduced_bug("PROJ-1", "SNow-001", is_demo_defect_enabled=True) is True
+
+
+def test_should_deploy_with_bug_is_false_for_auto_spawned_bug_fix_build():
+    # Bug-fix builds carry synthetic DEFECT-/AUTO-DEFECT ids and must deploy the FIX so the
+    # failed_request clears and the production run completes cleanly.
+    assert should_deploy_with_introduced_bug("DEFECT-ERROR-AB12", "AUTO-DEFECT-AB12", is_demo_defect_enabled=True) is False
+    assert should_deploy_with_introduced_bug("PROJ-9", "AUTO-DEFECT-CD34", is_demo_defect_enabled=True) is False
+
+
+def _build_orchestrator_with_deploy(
+    components: dict,
+    state_checkpointer: FileStateCheckpointer,
+    aca_deployment_service,
+    is_demo_defect_enabled: bool,
+) -> BuildWorkflowOrchestrator:
+    """Construct an orchestrator wired with an ACA deployment service and the demo gate."""
+    return BuildWorkflowOrchestrator(
+        assignment_service=components["assignment_service"],
+        planning_service=components["planning_service"],
+        state_checkpointer=state_checkpointer,
+        hitl_coordinator=components["hitl_coordinator"],
+        admin_console_store=components["admin_console_store"],
+        observability_tracer=components["observability_tracer"],
+        aca_deployment_service=aca_deployment_service,
+        is_demo_defect_enabled=is_demo_defect_enabled,
+    )
+
+
+async def _drive_to_deploy(orchestrator, jira_issue_id: str, intake_ticket_id: str) -> None:
+    """Run a build all the way through both HITL gates to the merge/deploy node."""
+    initial_result = await orchestrator.run_workflow(
+        jira_issue_id=jira_issue_id,
+        jira_issue_url=_JIRA_ISSUE_URL,
+        jira_content=_JIRA_CONTENT,
+        intake_ticket_id=intake_ticket_id,
+    )
+    pr_result = await orchestrator.resume_workflow(
+        run_id=initial_result.run_id,
+        responder_input="https://github.com/example/repo/pull/42",
+        resume_context="dev_submitted_pr",
+    )
+    await orchestrator.resume_workflow(
+        run_id=pr_result.run_id,
+        responder_input="approve",
+        resume_context="pr_review_decision",
+    )
+
+
+@pytest.mark.asyncio
+async def test_initial_build_deploys_buggy_app_when_demo_gate_enabled(orchestrator_components):
+    """GIVEN the demo defect gate is enabled and this is an initial feature build
+    WHEN the build reaches the merge/deploy node
+    THEN the ACA deployment service is asked to deploy the BUGGY app (introduce_bug=True)."""
+    mock_aca_service = MagicMock()
+    mock_aca_service.deploy = MagicMock(
+        return_value=ACADeploymentResult(success=True, app_url="https://hello/hello", introduce_bug=True)
+    )
+    with tempfile.TemporaryDirectory() as temporary_directory:
+        state_checkpointer = FileStateCheckpointer(checkpoint_directory=temporary_directory)
+        orchestrator = _build_orchestrator_with_deploy(
+            orchestrator_components, state_checkpointer, mock_aca_service, is_demo_defect_enabled=True
+        )
+        await _drive_to_deploy(orchestrator, _JIRA_ISSUE_ID, _INTAKE_TICKET_ID)
+
+    mock_aca_service.deploy.assert_called_once_with(introduce_bug=True)
+
+
+@pytest.mark.asyncio
+async def test_bug_fix_build_deploys_clean_app_even_when_demo_gate_enabled(orchestrator_components):
+    """GIVEN the demo defect gate is enabled but this is an auto-spawned bug-fix build
+    WHEN the build reaches the merge/deploy node
+    THEN the ACA deployment service is asked to deploy the CLEAN app (introduce_bug=False)."""
+    mock_aca_service = MagicMock()
+    mock_aca_service.deploy = MagicMock(
+        return_value=ACADeploymentResult(success=True, app_url="https://hello/hello", introduce_bug=False)
+    )
+    with tempfile.TemporaryDirectory() as temporary_directory:
+        state_checkpointer = FileStateCheckpointer(checkpoint_directory=temporary_directory)
+        orchestrator = _build_orchestrator_with_deploy(
+            orchestrator_components, state_checkpointer, mock_aca_service, is_demo_defect_enabled=True
+        )
+        await _drive_to_deploy(orchestrator, "DEFECT-ERROR-AB12", "AUTO-DEFECT-AB12")
+
+    mock_aca_service.deploy.assert_called_once_with(introduce_bug=False)
+
+
+@pytest.mark.asyncio
+async def test_deploy_is_clean_when_demo_gate_disabled(orchestrator_components):
+    """GIVEN the demo defect gate is disabled (normal operation)
+    WHEN any build reaches the merge/deploy node
+    THEN the ACA deployment service is asked to deploy the CLEAN app (introduce_bug=False)."""
+    mock_aca_service = MagicMock()
+    mock_aca_service.deploy = MagicMock(
+        return_value=ACADeploymentResult(success=True, app_url="https://hello/hello", introduce_bug=False)
+    )
+    with tempfile.TemporaryDirectory() as temporary_directory:
+        state_checkpointer = FileStateCheckpointer(checkpoint_directory=temporary_directory)
+        orchestrator = _build_orchestrator_with_deploy(
+            orchestrator_components, state_checkpointer, mock_aca_service, is_demo_defect_enabled=False
+        )
+        await _drive_to_deploy(orchestrator, _JIRA_ISSUE_ID, _INTAKE_TICKET_ID)
+
+    mock_aca_service.deploy.assert_called_once_with(introduce_bug=False)

@@ -179,6 +179,13 @@ def build_orchestrator_from_store(
         except Exception as aca_init_error:
             logger.warning("Could not initialise ACA deployment service: %s", aca_init_error)
 
+    # Demo gate: when DEMO_INTRODUCE_BUG is on, the initial feature build genuinely deploys
+    # the buggy hello-world so real App Insights detects a failed_request; bug-fix builds
+    # always deploy clean. Off in normal operation (every deploy clean).
+    is_demo_defect_enabled = os.getenv("DEMO_INTRODUCE_BUG", "").lower() in ("true", "1", "yes")
+    if is_demo_defect_enabled:
+        logger.info("Demo defect gate enabled (DEMO_INTRODUCE_BUG=true) — initial build will deploy the buggy app.")
+
     return BuildWorkflowOrchestrator(
         assignment_service=assignment_service,
         planning_service=planning_service,
@@ -188,6 +195,7 @@ def build_orchestrator_from_store(
         observability_tracer=observability_tracer,
         build_config=build_config,
         aca_deployment_service=aca_deployment_service,
+        is_demo_defect_enabled=is_demo_defect_enabled,
     )
 
 

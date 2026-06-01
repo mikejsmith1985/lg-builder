@@ -119,22 +119,36 @@ test.describe('Live E2E Setup — configure admin console for full HITL demo', (
     expect(body.default_developer).toBe(ASSIGNED_DEVELOPER_EMAIL)
   })
 
-  test('step 4 — Production workflow config: simulated monitoring, defect auto-spawn on', async ({
+  test('step 4 — Production workflow config: monitoring backend + defect auto-spawn on', async ({
     page,
   }) => {
     // No UI form exists yet for production-workflow config — use the REST API directly.
+    //
+    // Monitoring backend selection: when AZURE_APP_INSIGHTS_APP_ID is present in the
+    // environment we configure the REAL Azure App Insights backend (the hello-world ACA
+    // app's INTRODUCE_BUG toggle produces a genuine failed_request the KQL scan detects).
+    // Otherwise we fall back to the deterministic 'simulated' provider so the setup still
+    // works in CI / on a box without Azure. The App Insights API key is never sent here —
+    // it is injected into the runner at runtime via AZURE_APP_INSIGHTS_API_KEY.
+    const azureAppInsightsAppId = process.env.AZURE_APP_INSIGHTS_APP_ID ?? ''
+    const isAzureMonitoringConfigured = azureAppInsightsAppId.trim() !== ''
+    const monitoringProviderType = isAzureMonitoringConfigured ? 'azure_app_insights' : 'simulated'
+
     const response = await page.request.put(
       `${ADMIN_API_BASE_URL}/api/config/production-workflow`,
       {
         data: {
-          monitoring_provider_type: 'simulated',
+          monitoring_provider_type: monitoringProviderType,
+          azure_app_insights_app_id: azureAppInsightsAppId,
+          // A short window keeps the live drive responsive — recent failed requests only.
+          azure_app_insights_query_window_minutes: 15,
           defect_intake_auto_spawn: true,
         },
       }
     )
     expect(response.ok()).toBeTruthy()
     const body = await response.json()
-    expect(body.monitoring_provider_type).toBe('simulated')
+    expect(body.monitoring_provider_type).toBe(monitoringProviderType)
     expect(body.defect_intake_auto_spawn).toBe(true)
   })
 

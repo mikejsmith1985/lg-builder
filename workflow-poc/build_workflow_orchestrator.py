@@ -110,6 +110,42 @@ def _route_after_pr_review(state: BuildGraphState) -> str:
     return "error"
 
 
+# ── Deploy-state decision (module-level, pure) ─────────────────────────────────
+
+# Auto-spawned bug-fix builds carry these synthetic identifiers (set by
+# production_workflow_runner._build_intake_trigger). They are the reliable signal that a
+# build is fixing a production defect and must therefore deploy the CORRECTED app.
+_BUG_FIX_JIRA_ID_PREFIX = "DEFECT-"
+_BUG_FIX_INTAKE_TICKET_PREFIX = "AUTO-DEFECT"
+
+
+def should_deploy_with_introduced_bug(
+    jira_issue_id: str,
+    intake_ticket_id: str,
+    is_demo_defect_enabled: bool,
+) -> bool:
+    """Decide whether this build should deploy the genuinely buggy hello-world.
+
+    The POC's production phase needs a real defect to detect: the buggy hello-world
+    omits the '!' and its /hello endpoint returns HTTP 500, which real Azure App Insights
+    records as a failed_request. To keep the loop self-driving and production-faithful:
+
+    * The INITIAL feature build deploys the buggy app (so monitoring finds the defect) —
+      but only when the demo gate is on, so normal production builds never ship a bug.
+    * A BUG-FIX build (auto-spawned from a detected defect, recognisable by its synthetic
+      DEFECT-/AUTO-DEFECT identifiers) always deploys the corrected app so the
+      failed_request clears and the production run can complete cleanly.
+
+    Returns True only for the initial build under an enabled demo gate.
+    """
+    if not is_demo_defect_enabled:
+        return False
+    is_bug_fix_build = (jira_issue_id or "").upper().startswith(_BUG_FIX_JIRA_ID_PREFIX) or (
+        intake_ticket_id or ""
+    ).upper().startswith(_BUG_FIX_INTAKE_TICKET_PREFIX)
+    return not is_bug_fix_build
+
+
 # ── Orchestrator ──────────────────────────────────────────────────────────────
 
 
@@ -132,6 +168,7 @@ class BuildWorkflowOrchestrator:
         observability_tracer: Optional[Any] = None,
         build_config: Optional[Any] = None,
         aca_deployment_service: Optional[Any] = None,
+        is_demo_defect_enabled: bool = False,
     ) -> None:
         """Initialise the orchestrator and compile the LangGraph workflow.
 
@@ -160,6 +197,11 @@ class BuildWorkflowOrchestrator:
         # deploys to Azure Container Apps (POC mode).  Absent in normal operation
         # and in tests — mock it when SIM_BUILD_MODE is not available.
         self._aca_deployment_service = aca_deployment_service
+        # Demo gate: when True, the INITIAL feature build genuinely deploys the buggy
+        # hello-world (missing '!'), so the deployed /hello endpoint returns HTTP 500 and
+        # real App Insights records a failed_request the monitoring scan detects. Bug-fix
+        # builds always deploy clean. When False (normal operation) every deploy is clean.
+        self._is_demo_defect_enabled = is_demo_defect_enabled
         self._compiled_graph = self._build_graph()
 
     # ── Graph compilation ─────────────────────────────────────────────────────
@@ -694,7 +736,15 @@ class BuildWorkflowOrchestrator:
 
         if self._aca_deployment_service is not None:
             try:
-                deployment_result = self._aca_deployment_service.deploy()
+                # Deploy the app in the state this build genuinely produced: the initial
+                # feature build ships the missing-'!' defect (demo gate on), while a
+                # bug-fix build — auto-spawned from a production defect — ships the fix.
+                should_introduce_bug = should_deploy_with_introduced_bug(
+                    jira_issue_id=build_state.jira_issue_id,
+                    intake_ticket_id=build_state.intake_ticket_id,
+                    is_demo_defect_enabled=self._is_demo_defect_enabled,
+                )
+                deployment_result = self._aca_deployment_service.deploy(introduce_bug=should_introduce_bug)
                 if deployment_result.success:
                     deploy_url = deployment_result.app_url
                     deploy_detail = (
