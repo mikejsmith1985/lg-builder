@@ -45,6 +45,9 @@ def test_assemble_demo_environment_sets_required_simhitl_toggles():
     assembled = harness.assemble_demo_environment(base_environment={}, config=config)
     assert assembled["SIM_HITL_MODE"] == "true"
     assert assembled["DISCORD_TEST_ALLOW_BOT_REPLIES"] == "true"
+    # The bridge reads poc-chat as DBAI-TestBot and the testbot posts as DBAI-TestBot, so the
+    # bridge must accept self-identity replies or the testbot's answers are dropped.
+    assert assembled["DISCORD_ALLOW_SELF_REPLY"] == "true"
     assert assembled["DISCORD_CHANNEL_ID"] == harness.DISCORD_POC_CHANNEL_ID
     assert assembled["DISCORD_ESCALATION_CHANNEL_ID"] == harness.DISCORD_ESCALATION_CHANNEL_ID
 
