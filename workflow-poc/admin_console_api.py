@@ -56,6 +56,8 @@ from admin_console_api_models import (
     ServiceNowConfigRequest,
     ServiceNowConfigResponse,
     ServiceNowFieldOptionResponse,
+    SetupConfigureLLMRequest,
+    SetupStatusResponse,
     SnowReadFieldEntryModel,
     SnowWriteBackFieldEntryModel,
     StatusResponse,
@@ -397,6 +399,9 @@ def _runtime_to_response(config: RuntimeExperienceConfig) -> RuntimeExperienceRe
             is_reopen_allowed=config.conversation_policy.is_reopen_allowed,
             multi_response_policy=config.conversation_policy.multi_response_policy,
             plain_language_guidance=config.conversation_policy.plain_language_guidance,
+            sim_hitl_enabled=config.conversation_policy.sim_hitl_enabled,
+            sim_hitl_webhook_url=config.conversation_policy.sim_hitl_webhook_url,
+            escalation_channel_webhook_url=config.conversation_policy.escalation_channel_webhook_url,
         ),
         ai_runtime=AIRuntimeResponse(
             integration_mode=config.ai_runtime.integration_mode,
@@ -2131,6 +2136,161 @@ async def list_ai_models(request_body: AIModelsRequest, store: StoreDep) -> AIMo
     return AIModelsResponse(models=model_ids, error_message=error_message)
 
 
+# ── First-run setup wizard endpoints ─────────────────────────────────────────
+
+
+def _is_setup_required(credential_reference: str) -> bool:
+    """Return True when no usable LLM API key has been stored yet.
+
+    "Not yet configured" means either:
+    - The credential_reference is empty (never touched).
+    - The credential_reference is still the __KEY_STORED__ sentinel (startup_configure.py
+      writes this value as a placeholder before a real key has been entered).
+    - The credential_reference is any other non-RAW_KEY, non-env-var value that would
+      resolve to an empty string at runtime.
+    """
+    if not credential_reference:
+        return True
+    if credential_reference == _STORED_KEY_SENTINEL:
+        return True
+    # If a raw (obfuscated) key is present the wizard has been completed.
+    if credential_reference.startswith(_STORED_RAW_KEY_PREFIX):
+        return False
+    # If it looks like an env-var reference, accept it as configured only when the var
+    # is actually set in the current environment.
+    for env_var in _PROVIDER_CREDENTIAL_ENV_VAR.values():
+        if credential_reference == env_var or credential_reference.endswith(f":{env_var}"):
+            return not bool(os.getenv(env_var))
+    # Anything else is treated as "not configured".
+    return True
+
+
+def _build_setup_status_response(credential_reference: str) -> SetupStatusResponse:
+    """Build a SetupStatusResponse from the current credential_reference value."""
+    required = _is_setup_required(credential_reference)
+    return SetupStatusResponse(
+        setup_required=required,
+        reason=(
+            "LLM API key not yet configured"
+            if required
+            else "LLM API key is configured"
+        ),
+        supported_providers=["anthropic", "openai", "gemini"],
+        default_provider="anthropic",
+        default_model="claude-haiku-4-5-20251001",
+    )
+
+
+@app.get("/api/setup/status", response_model=SetupStatusResponse)
+async def get_setup_status(store: StoreDep) -> SetupStatusResponse:
+    """Return whether first-run setup is needed.
+
+    Setup is required when no LLM API key has been stored yet — i.e. the
+    credential_reference in ai_runtime is empty or still holds the
+    __KEY_STORED__ sentinel written by startup_configure.py.
+    """
+    logger.info("GET /api/setup/status")
+    active_config = store.get_active_config()
+    credential_reference = (
+        active_config.runtime.ai_runtime.credential_reference
+        if active_config is not None
+        else ""
+    )
+    return _build_setup_status_response(credential_reference)
+
+
+@app.post("/api/setup/configure-llm", response_model=SetupStatusResponse)
+async def setup_configure_llm(
+    request_body: SetupConfigureLLMRequest, store: StoreDep
+) -> SetupStatusResponse:
+    """Accept the LLM API key and model from the first-run wizard and persist them.
+
+    This is a thin wrapper around the same store path used by PUT /api/config/runtime.
+    The raw API key is obfuscated (base64) before being written to SQLite — it is never
+    stored in plaintext and never returned to the caller.
+
+    Returns the same shape as GET /api/setup/status so the wizard can confirm success
+    by checking setup_required == False in a single round-trip.
+    """
+    logger.info(
+        "POST /api/setup/configure-llm — provider=%s model=%s",
+        request_body.provider,
+        request_body.model_name,
+    )
+
+    provider_key = request_body.provider.strip().lower()
+    if provider_key not in _PROVIDER_CREDENTIAL_ENV_VAR:
+        supported = ", ".join(sorted(_PROVIDER_CREDENTIAL_ENV_VAR.keys()))
+        raise HTTPException(
+            status_code=422,
+            detail=f"Unsupported provider '{request_body.provider}'. Supported values: {supported}.",
+        )
+
+    active_config = _get_or_create_default_full_config(store)
+
+    # Obfuscate the raw key the same way PUT /api/config/runtime does.
+    obfuscated_key = _obfuscate_raw_api_key(request_body.api_key)
+
+    # Build an updated ai_runtime that preserves all other fields.
+    existing_ai = active_config.runtime.ai_runtime
+    from admin_console_models import AIRuntimeConfig
+    new_ai_runtime = AIRuntimeConfig(
+        integration_mode=existing_ai.integration_mode,
+        ai_provider=provider_key,
+        model_name=request_body.model_name,
+        credential_reference=obfuscated_key,
+        system_prompt=existing_ai.system_prompt,
+        temperature=existing_ai.temperature,
+    )
+    from admin_console_models import RuntimeExperienceConfig
+    new_runtime = RuntimeExperienceConfig(
+        is_enabled=active_config.runtime.is_enabled,
+        conversation_policy=active_config.runtime.conversation_policy,
+        ai_runtime=new_ai_runtime,
+    )
+    updated_config = dataclasses.replace(active_config, runtime=new_runtime)
+    store.upsert_full_config(updated_config)
+
+    return _build_setup_status_response(obfuscated_key)
+
+
+@app.get("/api/setup/test-llm", response_model=AIConnectionTestResponse)
+async def setup_test_llm(store: StoreDep) -> AIConnectionTestResponse:
+    """Test the stored LLM connection with a minimal one-token prompt.
+
+    Re-uses the same _test_ai_provider_connection helper as POST /api/config/test-ai
+    but reads the provider, model, and credential from the database rather than
+    requiring the caller to supply them.  Returns 400 when no API key is stored yet.
+    """
+    logger.info("GET /api/setup/test-llm")
+    active_config = store.get_active_config()
+    if active_config is None:
+        raise HTTPException(status_code=400, detail="No configuration found. Complete the setup wizard first.")
+
+    ai = active_config.runtime.ai_runtime
+    if _is_setup_required(ai.credential_reference):
+        raise HTTPException(
+            status_code=400,
+            detail="LLM API key not configured. Complete the setup wizard first.",
+        )
+
+    is_reachable, is_model_match, actual_model_used, status_message, http_status_code = (
+        _test_ai_provider_connection(
+            ai_provider=ai.ai_provider,
+            model_name=ai.model_name,
+            credential_reference=ai.credential_reference,
+        )
+    )
+    return AIConnectionTestResponse(
+        is_reachable=is_reachable,
+        is_model_match=is_model_match,
+        configured_model=ai.model_name,
+        actual_model_used=actual_model_used,
+        status_message=status_message,
+        http_status_code=http_status_code,
+    )
+
+
 # ── Test Fixture Endpoints (for E2E testing) ──────────────────────────────────
 
 
@@ -2286,6 +2446,344 @@ async def put_field_mapping_config(
             for entry in new_config.snow_write_fields
         ],
     )
+
+
+# ── Build workflow run endpoints ──────────────────────────────────────────────
+
+
+from admin_console_api_models import (
+    BuildRunResponse,
+    BuildWorkflowConfigRequest,
+    BuildWorkflowConfigResponse,
+    ProductionRunResponse,
+    ProductionWorkflowConfigRequest,
+    ProductionWorkflowConfigResponse,
+    ResumeBuildRunRequest,
+    ResumeProductionRunRequest,
+    StartBuildRunRequest,
+    StartProductionRunRequest,
+)
+from admin_console_models import BuildWorkflowConfig, ProductionWorkflowConfig
+from schemas import BuildState, ProductionState, WorkflowStatus
+from uuid import uuid4
+
+
+def _create_build_run_id() -> str:
+    """Generate a unique, time-ordered build run identifier consistent with orchestrator format."""
+    return (
+        f"build_run_{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S_%f')}"
+        f"_{uuid4().hex[:8]}"
+    )
+
+
+def _create_production_run_id() -> str:
+    """Generate a unique, time-ordered production run identifier consistent with orchestrator format."""
+    return (
+        f"production_run_{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S_%f')}"
+        f"_{uuid4().hex[:8]}"
+    )
+
+
+def _build_run_to_response(
+    build_state: BuildState,
+    resume_pending_context: str | None = None,
+) -> BuildRunResponse:
+    """Convert a BuildState domain object to its API response shape."""
+    return BuildRunResponse(
+        build_run_id=build_state.build_run_id,
+        intake_ticket_id=build_state.intake_ticket_id,
+        jira_issue_id=build_state.jira_issue_id,
+        jira_issue_url=build_state.jira_issue_url,
+        workflow_status=str(build_state.workflow_status),
+        assigned_developer=build_state.assigned_developer,
+        pr_url=build_state.pr_url,
+        pr_review_decision=build_state.pr_review_decision,
+        merge_timestamp=build_state.merge_timestamp,
+        error_message=build_state.error_message,
+        error_phase=build_state.error_phase,
+        created_timestamp=build_state.created_timestamp,
+        updated_timestamp=build_state.updated_timestamp,
+        resume_pending_context=resume_pending_context,
+    )
+
+
+def _production_run_to_response(
+    production_state: ProductionState,
+    resume_pending_context: str | None = None,
+) -> ProductionRunResponse:
+    """Convert a ProductionState domain object to its API response shape."""
+    return ProductionRunResponse(
+        production_run_id=production_state.production_run_id,
+        build_run_id=production_state.build_run_id,
+        jira_issue_id=production_state.jira_issue_id,
+        jira_issue_url=production_state.jira_issue_url,
+        deployed_version=production_state.deployed_version,
+        deployed_environment=production_state.deployed_environment,
+        workflow_status=str(production_state.workflow_status),
+        verification_decision=production_state.verification_decision,
+        verification_timestamp=production_state.verification_timestamp,
+        defects_detected=list(production_state.defects_detected),
+        enhancement_signals=list(production_state.enhancement_signals),
+        spawned_intake_run_ids=list(production_state.spawned_intake_run_ids),
+        error_message=production_state.error_message,
+        error_phase=production_state.error_phase,
+        created_timestamp=production_state.created_timestamp,
+        updated_timestamp=production_state.updated_timestamp,
+        resume_pending_context=resume_pending_context,
+    )
+
+
+def _build_workflow_config_to_response(config: BuildWorkflowConfig) -> BuildWorkflowConfigResponse:
+    """Convert a BuildWorkflowConfig domain object to its API response shape."""
+    return BuildWorkflowConfigResponse(
+        assignment_mode=config.assignment_mode,
+        default_developer=config.default_developer,
+        developer_roster=list(config.developer_roster),
+        github_repo_url=config.github_repo_url,
+        ai_planning_enabled=config.ai_planning_enabled,
+        ai_planning_model_override=config.ai_planning_model_override,
+        plan_notification_channel=config.plan_notification_channel,
+        pr_review_notification_channel=config.pr_review_notification_channel,
+        jql_roster_query=config.jql_roster_query,
+        jql_roster_cache_minutes=config.jql_roster_cache_minutes,
+    )
+
+
+def _production_workflow_config_to_response(
+    config: ProductionWorkflowConfig,
+) -> ProductionWorkflowConfigResponse:
+    """Convert a ProductionWorkflowConfig domain object to its API response shape."""
+    return ProductionWorkflowConfigResponse(
+        default_verifier=config.default_verifier,
+        verify_notification_channel=config.verify_notification_channel,
+        monitoring_enabled=config.monitoring_enabled,
+        monitoring_poll_interval_seconds=config.monitoring_poll_interval_seconds,
+        analytics_enabled=config.analytics_enabled,
+        defect_intake_auto_spawn=config.defect_intake_auto_spawn,
+        monitoring_provider_type=config.monitoring_provider_type,
+        azure_app_insights_app_id=config.azure_app_insights_app_id,
+        azure_app_insights_query_window_minutes=config.azure_app_insights_query_window_minutes,
+    )
+
+
+@app.post("/api/build-runs", response_model=BuildRunResponse, status_code=201)
+async def start_build_run(
+    request: StartBuildRunRequest, store: StoreDep
+) -> BuildRunResponse:
+    """Register a new build workflow run.
+
+    Creates an initial BuildState with ASSIGNED status and persists it.  The runner
+    (Phase 6) detects newly created runs and drives them through the
+    BuildWorkflowOrchestrator to the first HITL checkpoint.
+    """
+    logger.info("POST /api/build-runs — jira_issue_id=%s", request.jira_issue_id)
+    run_id = _create_build_run_id()
+    now_iso = datetime.now(timezone.utc).isoformat()
+    build_state = BuildState(
+        build_run_id=run_id,
+        intake_ticket_id=request.intake_ticket_id,
+        jira_issue_id=request.jira_issue_id,
+        jira_issue_url=request.jira_issue_url,
+        workflow_status=WorkflowStatus.ASSIGNED,
+        created_timestamp=now_iso,
+        updated_timestamp=now_iso,
+    )
+    store.upsert_build_run(build_state)
+    return _build_run_to_response(build_state)
+
+
+@app.get("/api/build-runs", response_model=list[BuildRunResponse])
+async def list_build_runs(
+    store: StoreDep,
+    status: str | None = Query(None, description="Filter by workflow_status value."),
+) -> list[BuildRunResponse]:
+    """List all build workflow runs, optionally filtered by status."""
+    logger.info("GET /api/build-runs — status=%s", status)
+    build_states = store.list_build_runs(status_filter=status)
+    return [_build_run_to_response(build_state) for build_state in build_states]
+
+
+@app.get("/api/build-runs/{run_id}", response_model=BuildRunResponse)
+async def get_build_run(run_id: str, store: StoreDep) -> BuildRunResponse:
+    """Return the current state of a single build workflow run.
+
+    Also reports whether a resume response is pending runner pickup.
+    Returns 404 if the run does not exist.
+    """
+    logger.info("GET /api/build-runs/%s", run_id)
+    build_state = store.get_build_run(run_id)
+    if build_state is None:
+        raise HTTPException(status_code=404, detail=f"Build run '{run_id}' not found.")
+    pending_resume = store.get_build_resume_pending(run_id)
+    resume_pending_context = pending_resume[0] if pending_resume else None
+    return _build_run_to_response(build_state, resume_pending_context=resume_pending_context)
+
+
+@app.post("/api/build-runs/{run_id}/resume", response_model=BuildRunResponse, status_code=202)
+async def resume_build_run(
+    run_id: str, request: ResumeBuildRunRequest, store: StoreDep
+) -> BuildRunResponse:
+    """Submit a HITL response for a paused build workflow run.
+
+    Writes the resume context and response to the store; the runner picks them up on the
+    next poll cycle and calls BuildWorkflowOrchestrator.resume_workflow().  The API never
+    invokes the orchestrator directly so the runner remains the single driver of execution.
+    Returns 404 if the run does not exist.
+    """
+    logger.info(
+        "POST /api/build-runs/%s/resume — resume_context=%s", run_id, request.resume_context
+    )
+    build_state = store.get_build_run(run_id)
+    if build_state is None:
+        raise HTTPException(status_code=404, detail=f"Build run '{run_id}' not found.")
+    store.set_build_resume_pending(run_id, request.resume_context, request.responder_input)
+    return _build_run_to_response(build_state, resume_pending_context=request.resume_context)
+
+
+@app.get("/api/config/build-workflow", response_model=BuildWorkflowConfigResponse)
+async def get_build_workflow_config(store: StoreDep) -> BuildWorkflowConfigResponse:
+    """Return the current build workflow operational configuration."""
+    logger.info("GET /api/config/build-workflow")
+    config = store.get_build_workflow_config()
+    return _build_workflow_config_to_response(config)
+
+
+@app.put("/api/config/build-workflow", response_model=BuildWorkflowConfigResponse)
+async def update_build_workflow_config(
+    request: BuildWorkflowConfigRequest, store: StoreDep
+) -> BuildWorkflowConfigResponse:
+    """Save the build workflow operational configuration."""
+    logger.info("PUT /api/config/build-workflow — assignment_mode=%s", request.assignment_mode)
+    new_config = BuildWorkflowConfig(
+        assignment_mode=request.assignment_mode,
+        default_developer=request.default_developer,
+        developer_roster=tuple(request.developer_roster),
+        github_repo_url=request.github_repo_url,
+        ai_planning_enabled=request.ai_planning_enabled,
+        ai_planning_model_override=request.ai_planning_model_override,
+        plan_notification_channel=request.plan_notification_channel,
+        pr_review_notification_channel=request.pr_review_notification_channel,
+        jql_roster_query=request.jql_roster_query,
+        jql_roster_cache_minutes=request.jql_roster_cache_minutes,
+    )
+    store.save_build_workflow_config(new_config)
+    return _build_workflow_config_to_response(new_config)
+
+
+# ── Production workflow run endpoints ──────────────────────────────────────────
+
+
+@app.post("/api/production-runs", response_model=ProductionRunResponse, status_code=201)
+async def start_production_run(
+    request: StartProductionRunRequest, store: StoreDep
+) -> ProductionRunResponse:
+    """Register a new production verification workflow run.
+
+    Creates an initial ProductionState with VERIFYING_PRODUCTION status and persists it.
+    The runner (Phase 6) detects newly created runs and drives them through the
+    ProductionWorkflowOrchestrator to the HITL verification checkpoint.
+    """
+    logger.info(
+        "POST /api/production-runs — build_run_id=%s jira_issue_id=%s",
+        request.build_run_id,
+        request.jira_issue_id,
+    )
+    run_id = _create_production_run_id()
+    now_iso = datetime.now(timezone.utc).isoformat()
+    production_state = ProductionState(
+        production_run_id=run_id,
+        build_run_id=request.build_run_id,
+        jira_issue_id=request.jira_issue_id,
+        jira_issue_url=request.jira_issue_url,
+        deployed_version=request.deployed_version,
+        deployed_environment=request.deployed_environment,
+        deployment_timestamp=now_iso,
+        workflow_status=WorkflowStatus.VERIFYING_PRODUCTION,
+        created_timestamp=now_iso,
+        updated_timestamp=now_iso,
+    )
+    store.upsert_production_run(production_state)
+    return _production_run_to_response(production_state)
+
+
+@app.get("/api/production-runs", response_model=list[ProductionRunResponse])
+async def list_production_runs(
+    store: StoreDep,
+    status: str | None = Query(None, description="Filter by workflow_status value."),
+) -> list[ProductionRunResponse]:
+    """List all production workflow runs, optionally filtered by status."""
+    logger.info("GET /api/production-runs — status=%s", status)
+    production_states = store.list_production_runs(status_filter=status)
+    return [_production_run_to_response(state) for state in production_states]
+
+
+@app.get("/api/production-runs/{run_id}", response_model=ProductionRunResponse)
+async def get_production_run(run_id: str, store: StoreDep) -> ProductionRunResponse:
+    """Return the current state of a single production workflow run.
+
+    Also reports whether a resume response is pending runner pickup.
+    Returns 404 if the run does not exist.
+    """
+    logger.info("GET /api/production-runs/%s", run_id)
+    production_state = store.get_production_run(run_id)
+    if production_state is None:
+        raise HTTPException(status_code=404, detail=f"Production run '{run_id}' not found.")
+    pending_resume = store.get_production_resume_pending(run_id)
+    resume_pending_context = pending_resume[0] if pending_resume else None
+    return _production_run_to_response(production_state, resume_pending_context=resume_pending_context)
+
+
+@app.post("/api/production-runs/{run_id}/resume", response_model=ProductionRunResponse, status_code=202)
+async def resume_production_run(
+    run_id: str, request: ResumeProductionRunRequest, store: StoreDep
+) -> ProductionRunResponse:
+    """Submit a HITL response for a paused production workflow run.
+
+    Writes the resume context and response to the store; the runner picks them up on the
+    next poll cycle and calls ProductionWorkflowOrchestrator.resume_workflow().  The API
+    never invokes the orchestrator directly.
+    Returns 404 if the run does not exist.
+    """
+    logger.info(
+        "POST /api/production-runs/%s/resume — resume_context=%s", run_id, request.resume_context
+    )
+    production_state = store.get_production_run(run_id)
+    if production_state is None:
+        raise HTTPException(status_code=404, detail=f"Production run '{run_id}' not found.")
+    store.set_production_resume_pending(run_id, request.resume_context, request.responder_input)
+    return _production_run_to_response(production_state, resume_pending_context=request.resume_context)
+
+
+@app.get("/api/config/production-workflow", response_model=ProductionWorkflowConfigResponse)
+async def get_production_workflow_config(store: StoreDep) -> ProductionWorkflowConfigResponse:
+    """Return the current production workflow operational configuration."""
+    logger.info("GET /api/config/production-workflow")
+    config = store.get_production_workflow_config()
+    return _production_workflow_config_to_response(config)
+
+
+@app.put("/api/config/production-workflow", response_model=ProductionWorkflowConfigResponse)
+async def update_production_workflow_config(
+    request: ProductionWorkflowConfigRequest, store: StoreDep
+) -> ProductionWorkflowConfigResponse:
+    """Save the production workflow operational configuration."""
+    logger.info(
+        "PUT /api/config/production-workflow — monitoring_provider=%s",
+        request.monitoring_provider_type,
+    )
+    new_config = ProductionWorkflowConfig(
+        default_verifier=request.default_verifier,
+        verify_notification_channel=request.verify_notification_channel,
+        monitoring_enabled=request.monitoring_enabled,
+        monitoring_poll_interval_seconds=request.monitoring_poll_interval_seconds,
+        analytics_enabled=request.analytics_enabled,
+        defect_intake_auto_spawn=request.defect_intake_auto_spawn,
+        monitoring_provider_type=request.monitoring_provider_type,
+        azure_app_insights_app_id=request.azure_app_insights_app_id,
+        azure_app_insights_query_window_minutes=request.azure_app_insights_query_window_minutes,
+    )
+    store.save_production_workflow_config(new_config)
+    return _production_workflow_config_to_response(new_config)
 
 
 # ── Static file mount — SDLC Diagram Viewer ───────────────────────────────────

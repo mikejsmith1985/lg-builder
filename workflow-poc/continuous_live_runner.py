@@ -15,6 +15,7 @@ import logging
 import os
 import sqlite3
 from typing import Any, Callable, Protocol
+from uuid import uuid4
 
 from admin_console_models import AdminConsoleConfig
 from admin_console_notifications import (
@@ -39,10 +40,53 @@ from integration_adapters import create_service_now_record_client
 from langgraph_orchestrator import LangGraphWorkflowOrchestrator, SQLiteStateCheckpointer, WorkflowExecutionResult
 from observability import WorkflowObservabilityTracer
 from runtime_env_bootstrap import ensure_live_integration_environment
-from schemas import TicketState
+from schemas import BuildState, TicketState, WorkflowStatus
 from servicenow_integration import ServiceNowOutboundIntegration
 
 logger = logging.getLogger(__name__)
+
+
+def _maybe_trigger_build_run(
+    store: "AdminConsoleStore",
+    outcome: "ContinuousRunnerTicketOutcome",
+) -> None:
+    """Handoff 1: Intake → Build.
+
+    When the intake workflow successfully creates a Jira issue, auto-create a
+    BuildState record in the store so build_workflow_runner picks it up on its
+    next poll cycle.  Idempotent — if a build run already exists for this
+    jira_issue_id the function is a no-op.
+    """
+    if not outcome.jira_issue_id:
+        return
+    try:
+        existing = store.list_build_runs()
+        if any(r.jira_issue_id == outcome.jira_issue_id for r in existing):
+            return
+        now_iso = datetime.now(timezone.utc).isoformat()
+        run_id = f"build_run_{now_iso[:10].replace('-', '')}_{uuid4().hex[:8]}"
+        build_state = BuildState(
+            build_run_id=run_id,
+            intake_ticket_id=outcome.ticket_identifier,
+            jira_issue_id=outcome.jira_issue_id,
+            jira_issue_url=outcome.jira_issue_url,
+            workflow_status=WorkflowStatus.ASSIGNED,
+            created_timestamp=now_iso,
+            updated_timestamp=now_iso,
+        )
+        store.upsert_build_run(build_state)
+        logger.info(
+            "Intake→Build: created build run %s for jira_issue_id=%s ticket=%s",
+            run_id,
+            outcome.jira_issue_id,
+            outcome.ticket_identifier,
+        )
+    except Exception as trigger_error:
+        logger.warning(
+            "Intake→Build trigger failed for jira_issue_id=%s: %s",
+            outcome.jira_issue_id,
+            trigger_error,
+        )
 
 
 DEFAULT_POLL_INTERVAL_SECONDS = 15.0
@@ -1102,12 +1146,17 @@ async def run_continuous_live_runner(
     resolved_checkpoint_directory = resolve_checkpoint_directory(checkpoint_directory)
     os.makedirs(resolved_checkpoint_directory, exist_ok=True)
     discord_reply_bridge = build_discord_reply_bridge_from_environment()
+    # Route 2 / Route 4: escalation bridge polls DISCORD_ESCALATION_CHANNEL_ID for
+    # DBAI-BossBot (or human PO boss) replies when the primary SLA has expired.
+    from discord_reply_bridge import build_escalation_discord_reply_bridge_from_environment
+    discord_escalation_reply_bridge = build_escalation_discord_reply_bridge_from_environment()
     teams_reply_bridge = build_teams_reply_bridge_from_environment()
     external_resolution_refresh = _build_external_resolution_refresh_callback(
         [
             refresh_handler
             for refresh_handler in (
                 discord_reply_bridge.refresh_checkpoint_resolution if discord_reply_bridge is not None else None,
+                discord_escalation_reply_bridge.refresh_checkpoint_resolution if discord_escalation_reply_bridge is not None else None,
                 teams_reply_bridge.refresh_checkpoint_resolution if teams_reply_bridge is not None else None,
             )
             if refresh_handler is not None
@@ -1257,7 +1306,7 @@ async def run_continuous_live_runner(
                     logger.warning("Checkpoint maintenance failed: %s", maintenance_error)
             poll_iteration_index += 1
             try:
-                await run_single_poll_iteration(
+                completed_outcomes = await run_single_poll_iteration(
                     service_now_api_client=service_now_api_client,
                     workflow_orchestrator=workflow_orchestrator,
                     processed_ticket_identifiers=processed_ticket_identifiers,
@@ -1272,6 +1321,9 @@ async def run_continuous_live_runner(
                     is_auto_reject_enabled=store_is_auto_reject_enabled,
                     external_resolution_refresh=external_resolution_refresh,
                 )
+                # Handoff 1: Intake → Build — auto-create build runs for completed tickets.
+                for completed_outcome in completed_outcomes:
+                    _maybe_trigger_build_run(execution_log_store, completed_outcome)
             except KeyboardInterrupt:
                 raise
             except Exception as polling_error:

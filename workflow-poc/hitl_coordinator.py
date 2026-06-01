@@ -7,7 +7,7 @@ decisions where AI judgment alone is insufficient.
 """
 import json
 import os
-from datetime import datetime
+from datetime import datetime, timezone
 import logging
 from typing import Any, Dict, List, Optional, Protocol
 from dataclasses import dataclass, field
@@ -103,16 +103,19 @@ class HITLCoordinator:
         Returns:
             WorkflowCheckpoint containing the saved state
         """
-        # Include microseconds to prevent ID collisions on rapid-fire checkpoints
-        timestamp_str = datetime.now().strftime('%Y%m%d_%H%M%S_%f')
+        # Include microseconds to prevent ID collisions on rapid-fire checkpoints.
+        # Use UTC everywhere: sla_enforcement compares this timestamp against
+        # datetime.now(timezone.utc), so a naive local timestamp would appear hours
+        # stale and trip the SLA instantly (the cause of premature escalations).
+        timestamp_str = datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S_%f')
         checkpoint_id = f"{task_name}_{timestamp_str}"
-        
+
         checkpoint = WorkflowCheckpoint(
             checkpoint_id=checkpoint_id,
             task_name=task_name,
             agent_role=agent_role,
             task_output=task_output,
-            timestamp=datetime.now().isoformat(),
+            timestamp=datetime.now(timezone.utc).isoformat(),
             requires_human_approval=requires_approval
         )
         
@@ -121,7 +124,7 @@ class HITLCoordinator:
         self._record_stop_event(checkpoint)
         self._notify_checkpoint_created(checkpoint)
 
-        print(f"\n✓ Checkpoint created: {checkpoint_id}")
+        logger.info("Checkpoint created: %s", checkpoint_id)
         return checkpoint
 
     def request_human_approval(
@@ -161,25 +164,18 @@ class HITLCoordinator:
         self.pending_human_input[request_id] = hitl_request
         self._save_hitl_request_to_disk(hitl_request)
         
-        # Pause and wait for human input
-        print(f"\n{'='*60}")
-        print(f"🔴 WORKFLOW PAUSED - HUMAN APPROVAL REQUIRED")
-        print(f"{'='*60}")
-        print(f"\n📋 Task Context:\n{task_context}")
-        print(f"\n❓ Decision Needed:\n{required_decision}")
-        
+        logger.info("WORKFLOW PAUSED - HUMAN APPROVAL REQUIRED")
+        logger.info("Task Context: %s", task_context)
+        logger.info("Decision Needed: %s", required_decision)
         if options:
-            print(f"\n📌 Suggested Options:")
-            for i, option in enumerate(options, 1):
-                print(f"  {i}. {option}")
-        
+            logger.info("Suggested Options: %s", options)
         if deadline:
-            print(f"\n⏱️  Timeline: {deadline}")
-        
+            logger.info("Timeline: %s", deadline)
+
         # Collect human input
         human_response = self._get_human_input(options)
-        
-        print(f"\n✓ Approval received: {human_response[:50]}...")
+
+        logger.info("Approval received: %s", human_response[:50])
         return human_response
 
     def _get_human_input(self, options: Optional[List[str]] = None) -> str:
@@ -190,7 +186,7 @@ class HITLCoordinator:
         - Slack/email interaction
         - Human review dashboard
         """
-        print(f"\n👤 Enter your decision/feedback (or select from options):")
+        logger.info("Enter your decision/feedback (or select from options):")
         
         if options:
             try:
@@ -227,11 +223,9 @@ class HITLCoordinator:
         self.pending_human_input[request_id] = hitl_request
         self._save_hitl_request_to_disk(hitl_request)
         
-        print(f"\n{'='*60}")
-        print(f"🔴 MODIFICATION REQUEST")
-        print(f"{'='*60}")
-        print(f"\n📝 Current Output:\n{current_output}\n")
-        print(f"\n🔧 Please specify modifications:\n{what_to_modify}")
+        logger.info("MODIFICATION REQUEST")
+        logger.info("Current Output: %s", current_output[:200])
+        logger.info("Please specify modifications: %s", what_to_modify)
         
         modifications = input("\nYour modifications: ").strip()
         return modifications
@@ -253,7 +247,7 @@ class HITLCoordinator:
             "approval_status": checkpoint.approval_status
         }
         
-        with open(filepath, 'w') as f:
+        with open(filepath, 'w', encoding='utf-8') as f:
             json.dump(checkpoint_data, f, indent=2)
 
     def _record_stop_event(self, checkpoint: WorkflowCheckpoint) -> None:
@@ -334,10 +328,10 @@ class HITLCoordinator:
             "required_decision": hitl_request.required_decision,
             "suggested_options": hitl_request.suggested_options,
             "deadline_description": hitl_request.deadline_description,
-            "created_at": datetime.now().isoformat()
+            "created_at": datetime.now(timezone.utc).isoformat()
         }
         
-        with open(filepath, 'w') as f:
+        with open(filepath, 'w', encoding='utf-8') as f:
             json.dump(request_data, f, indent=2)
 
     def load_checkpoint(self, checkpoint_id: str) -> Optional[WorkflowCheckpoint]:
@@ -348,10 +342,10 @@ class HITLCoordinator:
         )
         
         if not os.path.exists(filepath):
-            print(f"❌ Checkpoint not found: {checkpoint_id}")
+            logger.warning("Checkpoint not found: %s", checkpoint_id)
             return None
         
-        with open(filepath, 'r') as f:
+        with open(filepath, 'r', encoding='utf-8') as f:
             data = json.load(f)
         
         checkpoint = WorkflowCheckpoint(
@@ -364,7 +358,7 @@ class HITLCoordinator:
             approval_status=data['approval_status']
         )
         
-        print(f"✓ Checkpoint loaded: {checkpoint_id}")
+        logger.info("Checkpoint loaded: %s", checkpoint_id)
         return checkpoint
 
     def list_checkpoints(self) -> List[str]:

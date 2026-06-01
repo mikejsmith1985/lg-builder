@@ -8,6 +8,11 @@ from typing import Any, Dict, List, Optional
 
 from agent_service import AgentServiceConfig, AgentType, BaseAgentService
 from admin_console_models import BuildWorkflowConfig, ProductionWorkflowConfig
+from monitoring_providers import (
+    MonitoringProvider,
+    SimulatedMonitoringProvider,
+    create_monitoring_provider_from_config,
+)
 from schemas import ImplementationPlan
 
 logger = logging.getLogger(__name__)
@@ -17,26 +22,82 @@ VALID_PRODUCTION_DECISIONS = frozenset({"verified", "issue_found"})
 
 
 class BuildAssignmentAgentService(BaseAgentService):
-    """Assigns a ready Jira ticket to a developer based on the configured assignment mode."""
+    """Assigns a ready Jira ticket to a developer based on the configured assignment mode.
+
+    Supports four modes:
+      round_robin  — cycle through a statically configured developer_roster
+      fixed        — always assign to default_developer
+      manual       — leave assignment empty for a human operator
+      jql          — query Jira (via the active integration adapter) with jql_roster_query,
+                     build a dynamic roster from unique assignees, then round-robin from it.
+                     The roster is cached for jql_roster_cache_minutes and refreshed lazily.
+    """
 
     def __init__(
         self,
         config: AgentServiceConfig,
         build_workflow_config: Optional[BuildWorkflowConfig] = None,
+        jira_adapter: Optional[Any] = None,
     ) -> None:
-        """Initialise the service and prepare round-robin state.
+        """Initialise the service and prepare round-robin and JQL roster state.
 
-        build_workflow_config controls whether assignment is fixed, round-robin, or manual.
-        A separate _roster_index counter is maintained per service instance so that
-        successive calls on the same object advance the pointer correctly.
+        jira_adapter accepts any object that implements search_assignees(jql, max_results).
+        When None and assignment_mode is 'jql', the adapter is created lazily from the
+        active INTEGRATION_MODE on first use so the service is always constructable even
+        when Jira credentials are not yet present in the environment.
         """
         super().__init__(config)
-        # Use a default empty config when none is provided so the service is always runnable.
         self._build_workflow_config: BuildWorkflowConfig = (
             build_workflow_config if build_workflow_config is not None else BuildWorkflowConfig()
         )
-        # Mutable counter — intentionally NOT stored on the frozen dataclass.
+        self._jira_adapter: Optional[Any] = jira_adapter
+        # Round-robin counter shared across static and JQL modes.
         self._roster_index: int = 0
+        # JQL dynamic roster cache.
+        self._jql_cached_roster: List[str] = []
+        self._jql_cache_expires_at: Optional[datetime] = None
+
+    def _get_jira_adapter(self) -> Any:
+        """Return the Jira adapter, creating it lazily from the active integration mode."""
+        if self._jira_adapter is None:
+            from integration_adapters import JiraIntegrationAdapter
+            self._jira_adapter = JiraIntegrationAdapter.create()
+        return self._jira_adapter
+
+    def _fetch_jql_roster(self) -> List[str]:
+        """Return the cached JQL roster, refreshing it when the TTL has expired."""
+        now = datetime.now(timezone.utc)
+        if self._jql_cache_expires_at is not None and now < self._jql_cache_expires_at:
+            return self._jql_cached_roster
+
+        jql = self._build_workflow_config.jql_roster_query.strip()
+        if not jql:
+            logger.warning("assignment_mode='jql' but jql_roster_query is empty — returning no developer")
+            return []
+
+        try:
+            roster = self._get_jira_adapter().search_assignees(jql)
+        except Exception as jira_error:
+            logger.warning(
+                "JQL roster query failed (%s); falling back to cached roster (%d entries): %s",
+                jql,
+                len(self._jql_cached_roster),
+                jira_error,
+            )
+            return self._jql_cached_roster
+
+        from datetime import timedelta
+        cache_minutes = max(1, self._build_workflow_config.jql_roster_cache_minutes)
+        self._jql_cached_roster = roster
+        self._jql_cache_expires_at = now + timedelta(minutes=cache_minutes)
+
+        logger.info(
+            "JQL roster refreshed: %d assignees found for query %r (cache valid %d min)",
+            len(roster),
+            jql,
+            cache_minutes,
+        )
+        return self._jql_cached_roster
 
     async def process_request(self, request_data: Dict[str, Any]) -> Dict[str, Any]:
         """Determine and return the developer to whom this ticket should be assigned.
@@ -49,26 +110,33 @@ class BuildAssignmentAgentService(BaseAgentService):
         assigned_developer: str
 
         if assignment_mode == "fixed":
-            # Fixed mode: every ticket goes to the same pre-configured developer.
             assigned_developer = self._build_workflow_config.default_developer
 
         elif assignment_mode == "round_robin":
             roster = self._build_workflow_config.developer_roster
             if roster:
-                # Modulo ensures the index wraps around after the last developer in the list.
                 assigned_developer = roster[self._roster_index % len(roster)]
                 self._roster_index += 1
             else:
-                # Empty roster — return a safe sentinel rather than raising IndexError.
+                assigned_developer = ""
+
+        elif assignment_mode == "jql":
+            roster = self._fetch_jql_roster()
+            if roster:
+                assigned_developer = roster[self._roster_index % len(roster)]
+                self._roster_index += 1
+            else:
                 assigned_developer = ""
 
         else:
-            # "manual" (and any unrecognised mode) — leave assignment empty for a human operator.
+            # "manual" and any unrecognised mode — leave empty for a human operator.
             assigned_developer = ""
 
         logger.info(
-            f"Ticket {request_data.get('jira_issue_id')} assigned to "
-            f"'{assigned_developer}' via mode '{assignment_mode}'"
+            "Ticket %s assigned to %r via mode %r",
+            request_data.get("jira_issue_id"),
+            assigned_developer,
+            assignment_mode,
         )
 
         return {
@@ -306,59 +374,70 @@ class ProductionVerifyAgentService(BaseAgentService):
 
 
 class MonitoringScanAgentService(BaseAgentService):
-    """Pluggable production health scanner; Phase 1 uses simulation for demo purposes."""
+    """Delegates production defect scanning to an injected MonitoringProvider.
+
+    Callers supply the provider — SimulatedMonitoringProvider for dev/CI,
+    AzureAppInsightsMonitoringProvider for Azure-hosted deployments, or any future
+    backend — without this class knowing or caring which one is active.
+    """
 
     def __init__(
         self,
         config: AgentServiceConfig,
         production_config: Optional[ProductionWorkflowConfig] = None,
+        monitoring_provider: Optional[MonitoringProvider] = None,
     ) -> None:
-        """Initialise with an optional ProductionWorkflowConfig.
+        """Initialise with an optional provider and config.
 
-        The interface is intentionally simple so this service can be replaced with a
-        real observability backend (Datadog, PagerDuty, etc.) without changing callers.
+        If monitoring_provider is None the service builds the correct provider
+        from production_config automatically (using the Forge Vault env var for
+        the API key).  Explicit injection is preferred in tests and wiring code.
         """
         super().__init__(config)
-        self._production_config: ProductionWorkflowConfig = (
+        resolved_production_config = (
             production_config if production_config is not None else ProductionWorkflowConfig()
+        )
+        # Prefer an explicitly injected provider; fall back to the factory so the
+        # config-driven provider selection (simulated vs. Azure App Insights) works
+        # transparently in production without callers having to build the provider.
+        self._monitoring_provider: MonitoringProvider = (
+            monitoring_provider
+            if monitoring_provider is not None
+            else create_monitoring_provider_from_config(resolved_production_config)
         )
 
     async def process_request(self, request_data: Dict[str, Any]) -> Dict[str, Any]:
-        """Run a production health scan and return any detected defect signals.
+        """Delegate a production health scan to the configured MonitoringProvider.
 
-        When the SIMULATE_DEFECT environment variable is set to 'true' a synthetic
-        defect is injected so the full HITL workflow can be demonstrated end-to-end
-        without requiring a real production failure.  In all other cases the scan
-        reports no defects, representing normal steady-state operation.
+        Converts the provider's typed MonitoringScanResult into the standard
+        dict contract so the orchestrator layer stays decoupled from provider types.
         """
         production_run_id: str = request_data.get("production_run_id", "")
+        jira_issue_id: str = request_data.get("jira_issue_id", "")
         environment: str = request_data.get("environment", "production")
 
-        # Check the simulation flag — case-insensitive match on "true".
-        is_simulating_defect = os.environ.get("SIMULATE_DEFECT", "").lower() == "true"
+        scan_result = await self._monitoring_provider.scan(
+            production_run_id=production_run_id,
+            jira_issue_id=jira_issue_id,
+            environment=environment,
+        )
 
-        if is_simulating_defect:
-            logger.info(
-                f"SIMULATE_DEFECT is active — injecting synthetic defect for run '{production_run_id}'"
-            )
-            return {
-                "success": True,
-                "defects_found": True,
-                "defect_signals": [
-                    {
-                        "type": "simulated_defect",
-                        "severity": "medium",
-                        "description": "Simulated defect for testing",
-                        "environment": environment,
-                    }
-                ],
+        serialised_signals = [
+            {
+                "type": signal.signal_type,
+                "severity": signal.severity,
+                "description": signal.description,
+                "environment": signal.environment,
+                "source_provider": signal.source_provider,
+                "raw_data": signal.raw_data,
             }
+            for signal in scan_result.defect_signals
+        ]
 
-        logger.info(f"Monitoring scan complete for run '{production_run_id}' — no defects found")
         return {
             "success": True,
-            "defects_found": False,
-            "defect_signals": [],
+            "defects_found": scan_result.has_defects,
+            "defect_signals": serialised_signals,
         }
 
 
@@ -367,6 +446,7 @@ def create_build_agent_service(
     build_config: BuildWorkflowConfig,
     production_config: Optional[ProductionWorkflowConfig] = None,
     llm_text_client: Optional[Any] = None,
+    monitoring_provider: Optional[MonitoringProvider] = None,
 ) -> BaseAgentService:
     """Factory that instantiates the correct build/production agent service by role name.
 
@@ -418,4 +498,5 @@ def create_build_agent_service(
     return MonitoringScanAgentService(
         service_config,
         production_config=production_config,
+        monitoring_provider=monitoring_provider,
     )

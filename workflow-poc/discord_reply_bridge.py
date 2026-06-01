@@ -115,6 +115,7 @@ class DiscordReplyBridge:
         admin_console_store: AdminConsoleStore | None = None,
         llm_text_client: TextLlmClient | None = None,
         allow_bot_replies: bool = False,
+        allow_self_replies: bool = False,
     ):
         self.bot_token = bot_token
         self.channel_id = channel_id
@@ -123,6 +124,10 @@ class DiscordReplyBridge:
         self.admin_console_store = admin_console_store
         self.llm_text_client = llm_text_client
         self.allow_bot_replies = allow_bot_replies
+        # Single-bot mode: allow the bridge to process replies posted by the same bot account
+        # (e.g. a SimHITL auto-reply bot sharing the same token).  Loop risk is negligible
+        # because acknowledgment messages never contain a checkpoint ID, so they can't match.
+        self.allow_self_replies = allow_self_replies
         self.reply_source_platform = "discord"
         # Track message IDs already handled as clarifications to avoid re-posting on each poll.
         self._processed_clarification_message_ids: set[str] = set()
@@ -297,20 +302,34 @@ class DiscordReplyBridge:
             author_payload = message_payload.get("author") or {}
             author_id = str(author_payload.get("id") or "")
             is_bot = bool(author_payload.get("bot"))
+            # Resolve content here so bot-message filters below can read it.
+            message_content = str(message_payload.get("content") or "")
 
             if is_bot:
-                # Always skip the bridge's own messages — accepting them would create a self-reply loop.
-                if own_bot_user_id and author_id == own_bot_user_id:
+                # Always skip bridge management messages (clarifications, ack, rephrase)
+                # regardless of mode — they are workflow messages, never PO answers.
+                if any(
+                    message_content.startswith(p)
+                    for p in (
+                        "✅ Got it",          # ✅ Got it — processing…
+                        "I wasn't quite sure",
+                        "I wasn't sure what to do",
+                        "Let me rephrase:",
+                        "I noticed a question",
+                    )
+                ):
                     continue
-                # In normal operation skip all bot messages; in test mode let other bots through
+                # In single-bot mode (allow_self_replies) skip the own-user exclusion.
+                # Otherwise, always skip the bridge's own messages to prevent self-reply loops.
+                if not self.allow_self_replies and own_bot_user_id and author_id == own_bot_user_id:
+                    continue
+                # In normal operation skip all bot messages; in test/sim mode let bots through
                 # only when they are threaded replies (have message_reference set).
-                # Top-level bot posts are always checkpoint notifications, never PO answers.
+                # Top-level bot posts are checkpoint notifications, never PO answers.
                 if not self.allow_bot_replies:
                     continue
                 if not message_payload.get("message_reference"):
                     continue
-
-            message_content = str(message_payload.get("content") or "")
 
             # Support both conversational replies (user includes the checkpoint ID in their message)
             # and Discord "Reply" replies (user clicks Reply so the checkpoint ID is in the
@@ -964,17 +983,21 @@ def _build_admin_console_store_from_environment() -> AdminConsoleStore:
 
 
 def build_discord_reply_bridge_from_environment() -> DiscordReplyBridge | None:
-    """Create a Discord reply bridge when the required environment variables are present.
+    """Create a Discord reply bridge for the primary (non-escalation) channel.
+
+    Route 1 / Route 3: SBrosWorkflowPOC posts to this channel; DBAI-TestBot
+    (or a human PO) replies here on the non-escalation path.
 
     Set DISCORD_TEST_ALLOW_BOT_REPLIES=true to accept replies from other bot accounts
-    (e.g. a CI test bot).  The bridge's own messages are always excluded regardless of
-    this flag so there is no risk of a self-reply loop.
+    (e.g. the DBAI-TestBot SimHITL bot in POC mode).  The bridge's own messages are
+    always excluded regardless of this flag so there is no risk of a self-reply loop.
     """
-    bot_token = os.getenv("DISCORD_BOT_TOKEN", "").strip()
+    bot_token = (os.getenv("DISCORD_BOT_TOKEN") or os.getenv("DBAI_TESTBOT", "")).strip()
     channel_id = os.getenv("DISCORD_CHANNEL_ID", "").strip()
     if not bot_token or not channel_id:
         return None
     allow_bot_replies = os.getenv("DISCORD_TEST_ALLOW_BOT_REPLIES", "").lower() in ("1", "true", "yes")
+    allow_self_replies = os.getenv("DISCORD_ALLOW_SELF_REPLY", "").lower() in ("1", "true", "yes")
     admin_console_store = _build_admin_console_store_from_environment()
     return DiscordReplyBridge(
         bot_token=bot_token,
@@ -982,6 +1005,36 @@ def build_discord_reply_bridge_from_environment() -> DiscordReplyBridge | None:
         admin_console_store=admin_console_store,
         llm_text_client=build_text_llm_client_from_environment(),
         allow_bot_replies=allow_bot_replies,
+        allow_self_replies=allow_self_replies,
+    )
+
+
+def build_escalation_discord_reply_bridge_from_environment() -> DiscordReplyBridge | None:
+    """Create a Discord reply bridge for the escalation channel.
+
+    Route 2 / Route 4: SmithBrosWorkflow2 posts to this channel when the SLA
+    for the primary PO response has expired.  DBAI-BossBot (or a human PO boss)
+    replies here with an override decision.
+
+    Uses DBAI_BOSSBOT as the bot token and DISCORD_ESCALATION_CHANNEL_ID as the
+    channel — both distinct from the primary bridge so the two paths never share
+    a message stream.
+    """
+    bot_token = (os.getenv("DBAI_BOSSBOT") or os.getenv("DISCORD_BOSS_BOT_TOKEN", "")).strip()
+    channel_id = os.getenv("DISCORD_ESCALATION_CHANNEL_ID", "").strip()
+    if not bot_token or not channel_id:
+        return None
+    # In POC SimHITL mode DBAI-BossBot posts the reply — allow bot replies on this bridge.
+    allow_bot_replies = os.getenv("DISCORD_TEST_ALLOW_BOT_REPLIES", "").lower() in ("1", "true", "yes")
+    allow_self_replies = os.getenv("DISCORD_ALLOW_SELF_REPLY", "").lower() in ("1", "true", "yes")
+    admin_console_store = _build_admin_console_store_from_environment()
+    return DiscordReplyBridge(
+        bot_token=bot_token,
+        channel_id=channel_id,
+        admin_console_store=admin_console_store,
+        llm_text_client=build_text_llm_client_from_environment(),
+        allow_bot_replies=allow_bot_replies,
+        allow_self_replies=allow_self_replies,
     )
 
 

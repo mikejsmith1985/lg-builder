@@ -717,6 +717,17 @@ class ConversationPolicyConfig:
     # are also posted here (e.g. a #sla-alerts Discord webhook). Falls back to the env var
     # DISCORD_ESCALATION_WEBHOOK_URL when empty so operators can configure it either way.
     escalation_channel_webhook_url: str = ""
+    # SimHITL — when enabled, the runners automatically respond to HITL checkpoints each
+    # poll cycle so the full idea-to-production flow can be validated without a human in
+    # the loop.  sim_hitl_webhook_url receives a notification for every auto-response
+    # (posts to a separate #poc-escalation-chat channel so the team can observe the flow).
+    sim_hitl_enabled: bool = False
+    sim_hitl_webhook_url: str = ""
+    # Controls which SimHITL persona responds when Discord is not available:
+    #   "normal"     — DBAI-TestBot responds immediately (default, no escalation)
+    #   "escalation" — DBAI-TestBot stays silent; SLA fires; DBAI-BossBot responds
+    #   "all"        — DBAI-TestBot responds on primary; DBAI-BossBot responds on escalation
+    sim_hitl_mode: str = "normal"
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize conversation-policy settings to JSON-friendly data."""
@@ -739,6 +750,9 @@ class ConversationPolicyConfig:
                 )
             ),
             escalation_channel_webhook_url=str(payload.get("escalation_channel_webhook_url", "")),
+            sim_hitl_enabled=bool(payload.get("sim_hitl_enabled", False)),
+            sim_hitl_webhook_url=str(payload.get("sim_hitl_webhook_url", "")),
+            sim_hitl_mode=str(payload.get("sim_hitl_mode", "normal")),
         )
 
 
@@ -873,7 +887,7 @@ class BuildWorkflowConfig:
     operators can change it from the admin console without restarting the runner.
     """
 
-    assignment_mode: str = "round_robin"  # "round_robin" | "fixed" | "manual"
+    assignment_mode: str = "round_robin"  # "round_robin" | "fixed" | "manual" | "jql"
     default_developer: str = ""
     developer_roster: tuple = field(default_factory=tuple)
     github_repo_url: str = ""
@@ -881,6 +895,9 @@ class BuildWorkflowConfig:
     ai_planning_model_override: str = ""
     plan_notification_channel: str = ""
     pr_review_notification_channel: str = ""
+    # JQL-based dynamic roster fields (used when assignment_mode == "jql")
+    jql_roster_query: str = ""
+    jql_roster_cache_minutes: int = 30
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize the build workflow config to a JSON-friendly dictionary."""
@@ -901,6 +918,8 @@ class BuildWorkflowConfig:
             ai_planning_model_override=str(payload.get("ai_planning_model_override", "")),
             plan_notification_channel=str(payload.get("plan_notification_channel", "")),
             pr_review_notification_channel=str(payload.get("pr_review_notification_channel", "")),
+            jql_roster_query=str(payload.get("jql_roster_query", "")),
+            jql_roster_cache_minutes=int(payload.get("jql_roster_cache_minutes", 30)),
         )
 
 
@@ -909,7 +928,10 @@ class ProductionWorkflowConfig:
     """Configuration for the Production Verification & Monitoring Workflow.
 
     Controls who verifies deployments, how often the monitoring scan runs,
-    and whether defects should auto-spawn new intake runs.
+    whether defects should auto-spawn new intake runs, and which monitoring
+    backend to use. The API key for Azure App Insights is intentionally excluded
+    here — it must be injected at runtime via the AZURE_APP_INSIGHTS_API_KEY
+    environment variable (Forge Vault pattern) so secrets never touch the database.
     """
 
     default_verifier: str = ""
@@ -918,6 +940,14 @@ class ProductionWorkflowConfig:
     monitoring_poll_interval_seconds: float = 60.0
     analytics_enabled: bool = True
     defect_intake_auto_spawn: bool = True
+    # ── Monitoring provider selection ──────────────────────────────────────────
+    # "simulated" uses SIMULATE_DEFECT env var (default for dev/CI).
+    # "azure_app_insights" queries Azure App Insights REST API.
+    # Add new provider types here as the product grows.
+    monitoring_provider_type: str = "simulated"
+    # Non-secret App Insights config — stored in DB, not in Forge Vault.
+    azure_app_insights_app_id: str = ""
+    azure_app_insights_query_window_minutes: int = 30
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize the production workflow config to a JSON-friendly dictionary."""
@@ -925,7 +955,11 @@ class ProductionWorkflowConfig:
 
     @classmethod
     def from_dict(cls, payload: dict[str, Any]) -> ProductionWorkflowConfig:
-        """Rehydrate a production workflow config from a JSON-compatible payload."""
+        """Rehydrate a production workflow config from a JSON-compatible payload.
+
+        Uses .get() with defaults throughout so configs saved before the monitoring
+        provider fields were added continue to deserialise correctly.
+        """
         return cls(
             default_verifier=str(payload.get("default_verifier", "")),
             verify_notification_channel=str(payload.get("verify_notification_channel", "")),
@@ -933,6 +967,11 @@ class ProductionWorkflowConfig:
             monitoring_poll_interval_seconds=float(payload.get("monitoring_poll_interval_seconds", 60.0)),
             analytics_enabled=bool(payload.get("analytics_enabled", True)),
             defect_intake_auto_spawn=bool(payload.get("defect_intake_auto_spawn", True)),
+            monitoring_provider_type=str(payload.get("monitoring_provider_type", "simulated")),
+            azure_app_insights_app_id=str(payload.get("azure_app_insights_app_id", "")),
+            azure_app_insights_query_window_minutes=int(
+                payload.get("azure_app_insights_query_window_minutes", 30)
+            ),
         )
 
 

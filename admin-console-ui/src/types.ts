@@ -184,6 +184,12 @@ export interface ConversationPolicyConfig {
   isReopenAllowed: boolean;
   multiResponsePolicy: 'first_response_wins' | 'latest_response_wins' | 'primary_channel_only';
   plainLanguageGuidance: string;
+  /** When true, runners auto-respond to HITL checkpoints each poll cycle (no human needed) */
+  simHitlEnabled: boolean;
+  /** Discord incoming webhook URL for poc-escalation-chat — SimHITL posts here per auto-response */
+  simHitlWebhookUrl: string;
+  /** Discord incoming webhook URL for poc-escalation-chat — escalation alerts post here when SLA breaches */
+  escalationChannelWebhookUrl: string;
 }
 
 /** Runtime controls that define how AI is invoked by the workflow */
@@ -247,4 +253,108 @@ export interface AdminConsoleConfig {
   runtime: RuntimeExperienceConfig;
   workflowBlueprint: WorkflowBlueprintConfig;
   notificationChannels: NotificationChannel[];
+}
+
+// ── Build Pipeline types ──────────────────────────────────────────────────────
+
+/** A build workflow run state snapshot returned by the API */
+export interface BuildRun {
+  buildRunId: string;
+  intakeTicketId: string;
+  jiraIssueId: string;
+  jiraIssueUrl: string | null;
+  workflowStatus: string;
+  assignedDeveloper: string | null;
+  prUrl: string | null;
+  prReviewDecision: string | null;
+  mergeTimestamp: string | null;
+  errorMessage: string | null;
+  errorPhase: string | null;
+  createdTimestamp: string;
+  updatedTimestamp: string;
+  /** Non-null when a HITL resume has been submitted and is awaiting runner pickup */
+  resumePendingContext: string | null;
+}
+
+/** Payload for POST /api/build-runs */
+export interface StartBuildRunPayload {
+  intakeTicketId: string;
+  jiraIssueId: string;
+  jiraIssueUrl?: string;
+}
+
+/** Payload for POST /api/build-runs/{id}/resume */
+export interface ResumeBuildRunPayload {
+  responderInput: string;
+  /** 'dev_submitted_pr' or 'pr_review_decision' */
+  resumeContext: string;
+}
+
+/** Build workflow operational configuration */
+export interface BuildWorkflowConfig {
+  assignmentMode: string;
+  defaultDeveloper: string;
+  developerRoster: string[];
+  githubRepoUrl: string;
+  aiPlanningEnabled: boolean;
+  aiPlanningModelOverride: string;
+  planNotificationChannel: string;
+  prReviewNotificationChannel: string;
+  /** JQL query used to build a dynamic roster when assignmentMode is 'jql' */
+  jqlRosterQuery: string;
+  /** Minutes the JQL-derived roster is cached before Jira is re-queried */
+  jqlRosterCacheMinutes: number;
+}
+
+// ── Production Pipeline types ─────────────────────────────────────────────────
+
+/** A production workflow run state snapshot returned by the API */
+export interface ProductionRun {
+  productionRunId: string;
+  buildRunId: string;
+  jiraIssueId: string;
+  jiraIssueUrl: string | null;
+  deployedVersion: string | null;
+  deployedEnvironment: string;
+  workflowStatus: string;
+  verificationDecision: string | null;
+  verificationTimestamp: string | null;
+  defectsDetected: Record<string, unknown>[];
+  enhancementSignals: Record<string, unknown>[];
+  spawnedIntakeRunIds: string[];
+  errorMessage: string | null;
+  errorPhase: string | null;
+  createdTimestamp: string;
+  updatedTimestamp: string;
+  /** Non-null when a HITL resume has been submitted and is awaiting runner pickup */
+  resumePendingContext: string | null;
+}
+
+/** Payload for POST /api/production-runs */
+export interface StartProductionRunPayload {
+  buildRunId: string;
+  jiraIssueId: string;
+  jiraIssueUrl?: string;
+  deployedVersion?: string;
+  deployedEnvironment?: string;
+}
+
+/** Payload for POST /api/production-runs/{id}/resume */
+export interface ResumeProductionRunPayload {
+  responderInput: string;
+  /** 'production_verified' */
+  resumeContext: string;
+}
+
+/** Production workflow operational configuration */
+export interface ProductionWorkflowConfig {
+  defaultVerifier: string;
+  verifyNotificationChannel: string;
+  monitoringEnabled: boolean;
+  monitoringPollIntervalSeconds: number;
+  analyticsEnabled: boolean;
+  defectIntakeAutoSpawn: boolean;
+  monitoringProviderType: string;
+  azureAppInsightsAppId: string;
+  azureAppInsightsQueryWindowMinutes: number;
 }

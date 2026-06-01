@@ -1,0 +1,930 @@
+"""
+AI-Augmented Build Workflow Orchestrator.
+
+Manages the lifecycle of a Jira ticket from developer assignment through
+AI-assisted planning, developer tracking, PR review, and deployment hand-off.
+Uses the same LangGraph-style re-invoke pattern as LangGraphWorkflowOrchestrator:
+the compiled graph is driven to completion on each call; HITL pauses are
+communicated via `is_interrupted` in the graph state and the orchestrator
+persists `BuildState` externally via `state_checkpointer`.
+
+Workflow graph:
+  assignment → planning → implementation_tracking ──(interrupted)──→ END
+                                    ↑                                  ↓
+                               (reject_code)                    pr_review ──(interrupted)──→ END
+                                    │                                ↓
+                                    └────────────────────────── route_after_pr_review
+                                                                     ↓ approve
+                                                               merge_deploy → END
+                                                                     ↓ reject_requirements
+                                                                  error → END
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import datetime, timezone
+import logging
+from typing import Any, Optional, TypedDict
+from uuid import uuid4
+
+from langgraph.graph import END, StateGraph
+
+from admin_console_models import (
+    LOG_EVENT_AI_PLAN_GENERATED,
+    LOG_EVENT_BUILD_ASSIGNED,
+    LOG_EVENT_DEPLOYED,
+    LOG_EVENT_PR_REVIEWED,
+    LOG_EVENT_PR_SUBMITTED,
+    LOG_LEVEL_ERROR,
+    LOG_LEVEL_INFO,
+    LOG_LEVEL_SUCCESS,
+    LOG_LEVEL_WARNING,
+    WorkflowExecutionLogEntry,
+    WorkflowStopEvent,
+)
+from schemas import BuildState, ImplementationPlan, WorkflowStatus
+
+logger = logging.getLogger(__name__)
+
+
+# ── Graph state ───────────────────────────────────────────────────────────────
+
+
+class BuildGraphState(TypedDict, total=False):
+    """State payload exchanged between nodes in the compiled build workflow graph.
+
+    All keys are optional (total=False) so partial updates merge cleanly.
+    """
+
+    run_id: str
+    build_state: BuildState
+    route_name: str  # "merge_path" | "reject_code_path" | "reject_requirements_path" | "error_path"
+    is_interrupted: bool
+    interruption_checkpoint_id: Optional[str]
+    resume_response: Optional[str]
+    resume_context: Optional[str]  # "dev_submitted_pr" | "pr_review_decision"
+
+
+# ── Result dataclass ──────────────────────────────────────────────────────────
+
+
+@dataclass
+class BuildWorkflowExecutionResult:
+    """Result metadata returned for each build workflow run or resume call."""
+
+    run_id: str
+    route_name: str
+    is_interrupted: bool
+    checkpoint_id: Optional[str]
+    build_state: BuildState
+
+
+# ── Routing functions (module-level, not methods) ─────────────────────────────
+
+
+def _route_after_implementation_tracking(state: BuildGraphState) -> str:
+    """Route to END when paused at developer tracking, to error on upstream failure, or advance to PR review."""
+    if state.get("is_interrupted"):
+        return END
+    build_state = state.get("build_state")
+    is_error_state = (
+        build_state is not None
+        and getattr(build_state, "workflow_status", None) == WorkflowStatus.ERROR
+    )
+    if is_error_state:
+        return "error"
+    return "pr_review"
+
+
+def _route_after_pr_review(state: BuildGraphState) -> str:
+    """Route based on the PR review decision or interruption flag."""
+    if state.get("is_interrupted"):
+        return END
+    route = state.get("route_name", "")
+    if route == "merge_path":
+        return "merge_deploy"
+    if route == "reject_code_path":
+        return "implementation_tracking"
+    # reject_requirements_path and any unknown route fall through to error
+    return "error"
+
+
+# ── Orchestrator ──────────────────────────────────────────────────────────────
+
+
+class BuildWorkflowOrchestrator:
+    """Orchestrate the AI-Augmented Build Workflow using a compiled LangGraph.
+
+    Coordinates developer assignment, AI implementation planning, HITL pauses
+    at two checkpoints (developer tracking and PR review), merge/reject routing,
+    and deployment hand-off.  All state is persisted externally so the admin
+    console can query it independently of in-process memory.
+    """
+
+    def __init__(
+        self,
+        assignment_service: Any,
+        planning_service: Any,
+        state_checkpointer: Any,
+        hitl_coordinator: Optional[Any] = None,
+        admin_console_store: Optional[Any] = None,
+        observability_tracer: Optional[Any] = None,
+        build_config: Optional[Any] = None,
+        aca_deployment_service: Optional[Any] = None,
+    ) -> None:
+        """Initialise the orchestrator and compile the LangGraph workflow.
+
+        Args:
+            assignment_service: Service with an async `process_request` method that
+                assigns a developer to a Jira issue.
+            planning_service: Service with an async `process_request` method that
+                generates an AI implementation plan from Jira content.
+            state_checkpointer: External checkpointer that implements `save_state`
+                and `load_state` (e.g. FileStateCheckpointer).
+            hitl_coordinator: Optional HITL coordinator for creating checkpoints.
+            admin_console_store: Optional store for recording stop events and
+                upserting build runs for the live admin console timeline.
+            observability_tracer: Optional tracer for emitting workflow events.
+            build_config: Optional build workflow configuration object (reserved
+                for future use; not yet consumed in this implementation).
+        """
+        self._assignment_service = assignment_service
+        self._planning_service = planning_service
+        self._state_checkpointer = state_checkpointer
+        self._hitl_coordinator = hitl_coordinator
+        self._admin_console_store = admin_console_store
+        self._observability_tracer = observability_tracer
+        self._build_config = build_config
+        # Optional ACA deployment service: when provided, merge_deploy actually
+        # deploys to Azure Container Apps (POC mode).  Absent in normal operation
+        # and in tests — mock it when SIM_BUILD_MODE is not available.
+        self._aca_deployment_service = aca_deployment_service
+        self._compiled_graph = self._build_graph()
+
+    # ── Graph compilation ─────────────────────────────────────────────────────
+
+    def _build_graph(self):
+        """Compile and return the LangGraph StateGraph for the build workflow."""
+        graph = StateGraph(BuildGraphState)
+
+        graph.add_node("assignment", self._run_graph_assignment_node)
+        graph.add_node("planning", self._run_graph_planning_node)
+        graph.add_node("implementation_tracking", self._run_graph_implementation_tracking_node)
+        graph.add_node("pr_review", self._run_graph_pr_review_node)
+        graph.add_node("merge_deploy", self._run_graph_merge_deploy_node)
+        graph.add_node("error", self._run_graph_error_node)
+
+        graph.set_entry_point("assignment")
+
+        graph.add_edge("assignment", "planning")
+        graph.add_edge("planning", "implementation_tracking")
+
+        graph.add_conditional_edges(
+            "implementation_tracking",
+            _route_after_implementation_tracking,
+            {END: END, "pr_review": "pr_review", "error": "error"},
+        )
+        graph.add_conditional_edges(
+            "pr_review",
+            _route_after_pr_review,
+            {END: END, "merge_deploy": "merge_deploy", "implementation_tracking": "implementation_tracking", "error": "error"},
+        )
+        graph.add_edge("merge_deploy", END)
+        graph.add_edge("error", END)
+
+        return graph.compile()
+
+    # ── Public API ────────────────────────────────────────────────────────────
+
+    async def run_workflow(
+        self,
+        jira_issue_id: str,
+        jira_issue_url: Optional[str],
+        jira_content: dict[str, Any],
+        intake_ticket_id: str,
+        existing_run_id: Optional[str] = None,
+    ) -> BuildWorkflowExecutionResult:
+        """Start a new build workflow run for a Jira issue.
+
+        Creates an initial `BuildState`, invokes the compiled graph, persists the
+        resulting state, and returns a `BuildWorkflowExecutionResult` describing
+        whether the workflow completed or interrupted at a HITL checkpoint.
+
+        Args:
+            jira_issue_id: The Jira issue key (e.g. "PROJ-1").
+            jira_issue_url: Full URL to the Jira issue.
+            jira_content: Dict of Jira field values forwarded to the planning agent.
+            intake_ticket_id: The originating ServiceNow ticket ID.
+            existing_run_id: Optional pre-assigned run ID (e.g. from the API layer).
+                When supplied, the orchestrator re-uses it instead of generating a new
+                UUID so the API record and the orchestrator state share a single key.
+
+        Returns:
+            A `BuildWorkflowExecutionResult` with the run outcome.
+        """
+        run_id = existing_run_id or self._create_run_id()
+        now_timestamp = self._create_timestamp()
+        build_state = BuildState(
+            build_run_id=run_id,
+            intake_ticket_id=intake_ticket_id,
+            jira_issue_id=jira_issue_id,
+            jira_issue_url=jira_issue_url,
+            workflow_status=WorkflowStatus.ASSIGNED,
+            created_timestamp=now_timestamp,
+            updated_timestamp=now_timestamp,
+        )
+        # Store jira_content for the planning node via build_state audit_log metadata
+        # (the planning node reads it back from the initial graph state key).
+        initial_state: BuildGraphState = {
+            "run_id": run_id,
+            "build_state": build_state,
+            "route_name": "error_path",
+            "is_interrupted": False,
+            "interruption_checkpoint_id": None,
+            "resume_response": None,
+            "resume_context": None,
+        }
+        # Attach jira_content so the planning node can access it without a separate field.
+        initial_state["_jira_content"] = jira_content  # type: ignore[typeddict-unknown-key]
+
+        self._emit_trace_event(run_id, "BUILD_WORKFLOW_STARTED", "ORCHESTRATION", {"jira_issue_id": jira_issue_id})
+
+        try:
+            final_state = await self._compiled_graph.ainvoke(initial_state)
+            return self._build_result_from_state(final_state)
+        except Exception as orchestration_error:
+            logger.exception("Unhandled error in build workflow run_id=%s: %s", run_id, orchestration_error)
+            build_state.workflow_status = WorkflowStatus.ERROR
+            build_state.error_phase = "ORCHESTRATION"
+            build_state.error_message = str(orchestration_error)
+            build_state.updated_timestamp = self._create_timestamp()
+            self._persist_build_state(run_id, build_state)
+            return BuildWorkflowExecutionResult(
+                run_id=run_id,
+                route_name="error_path",
+                is_interrupted=False,
+                checkpoint_id=None,
+                build_state=build_state,
+            )
+
+    async def resume_workflow(
+        self,
+        run_id: str,
+        responder_input: str,
+        resume_context: str,
+    ) -> BuildWorkflowExecutionResult:
+        """Resume a paused build workflow with a human response.
+
+        Loads the persisted `BuildState` for the given `run_id`, injects the
+        responder input and context, re-invokes the compiled graph from its entry
+        point, and returns the updated result.
+
+        Args:
+            run_id: The workflow run identifier returned by `run_workflow`.
+            responder_input: The raw human input (e.g. a PR URL or "approve").
+            resume_context: Semantic tag describing the response type —
+                "dev_submitted_pr" or "pr_review_decision".
+
+        Returns:
+            A `BuildWorkflowExecutionResult` with the updated run outcome.
+
+        Raises:
+            ValueError: If no persisted state exists for `run_id`.
+        """
+        persisted_payload = self._state_checkpointer.load_state(run_id)
+        if persisted_payload is None:
+            raise ValueError(
+                f"No persisted build workflow state found for run_id '{run_id}'."
+            )
+
+        build_state = BuildState.model_validate(persisted_payload)
+        self._emit_trace_event(
+            run_id,
+            "BUILD_WORKFLOW_RESUMED",
+            "HITL",
+            {"resume_context": resume_context, "response_length": len(responder_input)},
+        )
+
+        resume_state: BuildGraphState = {
+            "run_id": run_id,
+            "build_state": build_state,
+            "route_name": "error_path",
+            "is_interrupted": False,
+            "interruption_checkpoint_id": None,
+            "resume_response": responder_input,
+            "resume_context": resume_context,
+        }
+
+        try:
+            final_state = await self._compiled_graph.ainvoke(resume_state)
+            return self._build_result_from_state(final_state)
+        except Exception as orchestration_error:
+            logger.exception("Unhandled error in build workflow resume run_id=%s: %s", run_id, orchestration_error)
+            build_state.workflow_status = WorkflowStatus.ERROR
+            build_state.error_phase = "ORCHESTRATION"
+            build_state.error_message = str(orchestration_error)
+            build_state.updated_timestamp = self._create_timestamp()
+            self._persist_build_state(run_id, build_state)
+            return BuildWorkflowExecutionResult(
+                run_id=run_id,
+                route_name="error_path",
+                is_interrupted=False,
+                checkpoint_id=None,
+                build_state=build_state,
+            )
+
+    # ── Graph nodes ───────────────────────────────────────────────────────────
+
+    async def _run_graph_assignment_node(self, state: BuildGraphState) -> dict:
+        """Assign a developer to the Jira issue.
+
+        On resume runs (resume_context is set), this node skips service calls and
+        passes through so the graph advances to the correct resume point.
+        """
+        build_state = state["build_state"]
+        resume_context = state.get("resume_context")
+
+        # On any resume pass-through: skip assignment service (already done).
+        if resume_context is not None:
+            return {}
+
+        # Check if assignment service already ran (developer already assigned).
+        if build_state.assigned_developer:
+            return {}
+
+        try:
+            assignment_response = await self._assignment_service.process_request({
+                "jira_issue_id": build_state.jira_issue_id,
+                "jira_issue_url": build_state.jira_issue_url,
+            })
+        except Exception as assignment_error:
+            logger.error("Assignment service raised an exception: %s", assignment_error)
+            assignment_response = {"success": False, "error_message": str(assignment_error)}
+
+        is_assignment_successful = assignment_response.get("success", False)
+
+        if is_assignment_successful:
+            build_state.assigned_developer = assignment_response.get("assigned_developer")
+            build_state.assigned_timestamp = self._create_timestamp()
+            build_state.updated_timestamp = self._create_timestamp()
+            self._append_audit_entry(
+                build_state,
+                "DEVELOPER_ASSIGNED",
+                f"Developer assigned: {build_state.assigned_developer}",
+            )
+            self._emit_trace_event(
+                state["run_id"],
+                "DEVELOPER_ASSIGNED",
+                "ASSIGNMENT",
+                {"developer": build_state.assigned_developer},
+            )
+            self._record_log(
+                build_state.jira_issue_id,
+                LOG_LEVEL_INFO,
+                LOG_EVENT_BUILD_ASSIGNED,
+                f"Developer assigned: {build_state.assigned_developer}",
+            )
+            return {"build_state": build_state}
+
+        # Assignment failed — route to error.
+        error_message = assignment_response.get("error_message", "Assignment service returned failure.")
+        build_state.workflow_status = WorkflowStatus.ERROR
+        build_state.error_phase = "assignment"
+        build_state.error_message = error_message
+        build_state.updated_timestamp = self._create_timestamp()
+        self._append_audit_entry(build_state, "ASSIGNMENT_FAILED", error_message)
+        self._emit_trace_event(
+            state["run_id"],
+            "ASSIGNMENT_FAILED",
+            "ASSIGNMENT",
+            {"error_message": error_message},
+        )
+        return {
+            "build_state": build_state,
+            "route_name": "error_path",
+            "is_interrupted": False,
+        }
+
+    async def _run_graph_planning_node(self, state: BuildGraphState) -> dict:
+        """Generate an AI implementation plan from the Jira issue content.
+
+        Planning failures are non-fatal: a deterministic fallback plan is
+        substituted so the workflow never stalls at this phase.
+        """
+        build_state = state["build_state"]
+        resume_context = state.get("resume_context")
+
+        # Block progress if assignment already failed.
+        if build_state.workflow_status == WorkflowStatus.ERROR:
+            return {}
+
+        # On resume pass-through: skip planning (already done).
+        if resume_context is not None:
+            return {}
+
+        # Skip if planning already completed (e.g. multiple graph invocations).
+        if build_state.implementation_plan is not None:
+            return {}
+
+        jira_content = state.get("_jira_content") or {}  # type: ignore[misc]
+        planning_request = {
+            "jira_issue_id": build_state.jira_issue_id,
+            "jira_issue_url": build_state.jira_issue_url,
+            "jira_content": jira_content,
+        }
+
+        try:
+            planning_response = await self._planning_service.process_request(planning_request)
+        except Exception as planning_error:
+            logger.warning(
+                "Planning service raised an exception for run_id=%s; using fallback plan: %s",
+                state.get("run_id"),
+                planning_error,
+            )
+            planning_response = {"success": False, "error_message": str(planning_error)}
+
+        is_planning_successful = planning_response.get("success", False)
+
+        if is_planning_successful:
+            raw_plan = planning_response.get("implementation_plan", {})
+            implementation_plan = ImplementationPlan(
+                summary=raw_plan.get("summary", ""),
+                approach=raw_plan.get("approach", ""),
+                task_breakdown=raw_plan.get("task_breakdown", []),
+                technical_notes=raw_plan.get("technical_notes", []),
+                suggested_test_cases=raw_plan.get("suggested_test_cases", []),
+                estimated_complexity=raw_plan.get("estimated_complexity"),
+                generated_timestamp=self._create_timestamp(),
+            )
+        else:
+            # Deterministic fallback plan so the workflow always reaches dev tracking.
+            fallback_reason = planning_response.get("error_message", "Planning service unavailable.")
+            logger.warning(
+                "Using fallback implementation plan for run_id=%s. Reason: %s",
+                state.get("run_id"),
+                fallback_reason,
+            )
+            implementation_plan = ImplementationPlan(
+                summary="Implementation plan unavailable — proceeding with developer-defined approach.",
+                approach="Developer to define the implementation approach based on Jira acceptance criteria.",
+                task_breakdown=["Review Jira acceptance criteria", "Define implementation approach", "Implement and test"],
+                technical_notes=["AI planning service was unavailable at workflow start time."],
+                suggested_test_cases=["Verify acceptance criteria are met", "Run existing test suite"],
+                generated_timestamp=self._create_timestamp(),
+            )
+
+        build_state.implementation_plan = implementation_plan
+        build_state.plan_generated_timestamp = self._create_timestamp()
+        build_state.workflow_status = WorkflowStatus.AI_PLANNING
+        build_state.updated_timestamp = self._create_timestamp()
+        self._append_audit_entry(
+            build_state,
+            "IMPLEMENTATION_PLAN_GENERATED",
+            f"Plan summary: {implementation_plan.summary[:120]}",
+        )
+        self._emit_trace_event(
+            state["run_id"],
+            "IMPLEMENTATION_PLAN_GENERATED",
+            "PLANNING",
+            {"is_fallback": not is_planning_successful},
+        )
+        self._record_log(
+            build_state.jira_issue_id,
+            LOG_LEVEL_INFO if is_planning_successful else LOG_LEVEL_WARNING,
+            LOG_EVENT_AI_PLAN_GENERATED,
+            "AI implementation plan generated"
+            if is_planning_successful
+            else "Fallback implementation plan used (planning service unavailable)",
+        )
+        return {"build_state": build_state}
+
+    async def _run_graph_implementation_tracking_node(self, state: BuildGraphState) -> dict:
+        """Track developer work and pause for HITL when awaiting a PR submission.
+
+        Behaviour depends on `resume_context`:
+        - None or unrecognised → First entry or re-entry after `reject_code`.
+          Sets `WAITING_DEV` status and interrupts (pauses) the graph.
+        - "dev_submitted_pr" → Developer has submitted a PR.
+          Records the PR URL and clears the interrupt so the graph advances.
+        - "pr_review_decision" → Resume is targeted at `pr_review`; pass through
+          without interrupting so the graph reaches the correct node.
+        """
+        build_state = state["build_state"]
+        resume_context = state.get("resume_context")
+
+        # Block if upstream assignment already errored.
+        if build_state.workflow_status == WorkflowStatus.ERROR:
+            return {"is_interrupted": False, "route_name": "error_path"}
+
+        if resume_context == "pr_review_decision":
+            # Pass-through: the resume is destined for pr_review, not here.
+            return {"is_interrupted": False}
+
+        if resume_context == "dev_submitted_pr":
+            # Developer has submitted a PR — record it.
+            pr_url = (state.get("resume_response") or "").strip()
+            build_state.pr_url = pr_url if pr_url else None
+            build_state.pr_submitted_timestamp = self._create_timestamp()
+            build_state.updated_timestamp = self._create_timestamp()
+            self._append_audit_entry(
+                build_state,
+                "PR_SUBMITTED",
+                f"PR URL: {pr_url}",
+            )
+            self._emit_trace_event(
+                state["run_id"],
+                "PR_SUBMITTED",
+                "IMPLEMENTATION",
+                {"pr_url": pr_url},
+            )
+            self._record_log(
+                build_state.jira_issue_id,
+                LOG_LEVEL_INFO,
+                LOG_EVENT_PR_SUBMITTED,
+                f"Pull request submitted: {pr_url}",
+            )
+            return {
+                "build_state": build_state,
+                "is_interrupted": False,
+                "resume_context": None,
+                "resume_response": None,
+            }
+
+        # First entry (or re-entry from reject_code loop) — pause for developer.
+        checkpoint_id = self._create_checkpoint(
+            build_state=build_state,
+            task_name="build_waiting_dev",
+            run_id=state["run_id"],
+        )
+        build_state.workflow_status = WorkflowStatus.WAITING_DEV
+        build_state.updated_timestamp = self._create_timestamp()
+        self._append_audit_entry(
+            build_state,
+            "WAITING_DEV",
+            f"Workflow paused awaiting developer PR submission. Checkpoint: {checkpoint_id}",
+        )
+        self._emit_trace_event(
+            state["run_id"],
+            "WORKFLOW_PAUSED_WAITING_DEV",
+            "IMPLEMENTATION",
+            {"checkpoint_id": checkpoint_id},
+        )
+        self._persist_build_state(state["run_id"], build_state)
+        if self._admin_console_store is not None:
+            try:
+                self._admin_console_store.upsert_build_run(build_state)
+            except Exception as store_error:
+                logger.warning("upsert_build_run failed at dev pause: %s", store_error)
+
+        return {
+            "build_state": build_state,
+            "is_interrupted": True,
+            "interruption_checkpoint_id": checkpoint_id,
+            "resume_context": None,
+            "resume_response": None,
+        }
+
+    async def _run_graph_pr_review_node(self, state: BuildGraphState) -> dict:
+        """Pause the workflow for a human PR reviewer, or record their decision on resume.
+
+        Behaviour depends on `resume_context`:
+        - None → First entry after dev submitted PR.
+          Sets `WAITING_PR_REVIEW` status and interrupts the graph.
+        - "pr_review_decision" → Reviewer has responded.
+          Parses the decision, sets `route_name`, and clears the interrupt.
+        """
+        build_state = state["build_state"]
+        resume_context = state.get("resume_context")
+
+        if resume_context == "pr_review_decision":
+            # Record the reviewer's decision.
+            raw_decision = (state.get("resume_response") or "").strip().lower()
+            build_state.pr_review_decision = raw_decision
+            build_state.pr_review_timestamp = self._create_timestamp()
+            build_state.updated_timestamp = self._create_timestamp()
+            self._append_audit_entry(
+                build_state,
+                "PR_REVIEW_DECISION",
+                f"Decision: {raw_decision}",
+            )
+            self._emit_trace_event(
+                state["run_id"],
+                "PR_REVIEW_DECISION",
+                "PR_REVIEW",
+                {"decision": raw_decision},
+            )
+            self._record_log(
+                build_state.jira_issue_id,
+                LOG_LEVEL_SUCCESS if raw_decision == "approve" else LOG_LEVEL_WARNING,
+                LOG_EVENT_PR_REVIEWED,
+                f"PR review decision: {raw_decision}",
+            )
+
+            if raw_decision == "approve":
+                determined_route = "merge_path"
+            elif raw_decision == "reject_code":
+                determined_route = "reject_code_path"
+            elif raw_decision == "reject_requirements":
+                determined_route = "reject_requirements_path"
+            else:
+                determined_route = "error_path"
+
+            return {
+                "build_state": build_state,
+                "route_name": determined_route,
+                "is_interrupted": False,
+                "resume_context": None,
+                "resume_response": None,
+            }
+
+        # First entry — pause for PR review.
+        checkpoint_id = self._create_checkpoint(
+            build_state=build_state,
+            task_name="build_waiting_pr_review",
+            run_id=state["run_id"],
+        )
+        build_state.workflow_status = WorkflowStatus.WAITING_PR_REVIEW
+        build_state.updated_timestamp = self._create_timestamp()
+        self._append_audit_entry(
+            build_state,
+            "WAITING_PR_REVIEW",
+            f"Workflow paused awaiting PR review decision. Checkpoint: {checkpoint_id}",
+        )
+        self._emit_trace_event(
+            state["run_id"],
+            "WORKFLOW_PAUSED_WAITING_PR_REVIEW",
+            "PR_REVIEW",
+            {"checkpoint_id": checkpoint_id, "pr_url": build_state.pr_url},
+        )
+        self._persist_build_state(state["run_id"], build_state)
+        if self._admin_console_store is not None:
+            try:
+                self._admin_console_store.upsert_build_run(build_state)
+            except Exception as store_error:
+                logger.warning("upsert_build_run failed at PR review pause: %s", store_error)
+
+        return {
+            "build_state": build_state,
+            "is_interrupted": True,
+            "interruption_checkpoint_id": checkpoint_id,
+        }
+
+    async def _run_graph_merge_deploy_node(self, state: BuildGraphState) -> dict:
+        """Merge the PR and deploy to ACA when a deployment service is configured.
+
+        When aca_deployment_service is injected, toggles the INTRODUCE_BUG env
+        var on the hello-world ACA app so the running service reflects the build.
+        The deploy decision (buggy vs clean) is read from build_state.pr_url:
+        a pr_url containing 'bug' or a build_run_id starting with 'bug_' is
+        treated as a bug-fix deployment (introduce_bug=False); all other builds
+        are also clean (introduce_bug=False) unless build metadata says otherwise.
+
+        The source of truth for whether to introduce a bug is the
+        _introduce_bug flag set on the ACA deployment service at construction —
+        the orchestrator simply calls deploy() and records the outcome.
+        """
+        build_state = state["build_state"]
+        build_state.workflow_status = WorkflowStatus.DEPLOYING
+        build_state.merge_timestamp = self._create_timestamp()
+        build_state.updated_timestamp = self._create_timestamp()
+
+        deploy_detail = "PR merged — deployment initiated."
+        deploy_url: Optional[str] = None
+
+        if self._aca_deployment_service is not None:
+            try:
+                deployment_result = self._aca_deployment_service.deploy()
+                if deployment_result.success:
+                    deploy_url = deployment_result.app_url
+                    deploy_detail = (
+                        f"PR merged and deployed to ACA — "
+                        f"INTRODUCE_BUG={deployment_result.introduce_bug} — "
+                        f"URL: {deployment_result.app_url}/hello"
+                    )
+                    logger.info(
+                        "ACA deployment succeeded for build %s: %s",
+                        state.get("run_id"),
+                        deploy_detail,
+                    )
+                else:
+                    deploy_detail = (
+                        f"PR merged — ACA deployment failed (non-fatal): "
+                        f"{deployment_result.error_message}"
+                    )
+                    logger.warning(
+                        "ACA deployment failed for build %s (workflow continues): %s",
+                        state.get("run_id"),
+                        deployment_result.error_message,
+                    )
+            except Exception as deploy_error:
+                deploy_detail = f"PR merged — ACA deployment error (non-fatal): {deploy_error}"
+                logger.warning(
+                    "ACA deployment raised for build %s (workflow continues): %s",
+                    state.get("run_id"),
+                    deploy_error,
+                )
+
+        self._append_audit_entry(build_state, "DEPLOYING", deploy_detail)
+        self._emit_trace_event(
+            state["run_id"],
+            "DEPLOYING",
+            "DEPLOYMENT",
+            {"jira_issue_id": build_state.jira_issue_id, "deploy_url": deploy_url or ""},
+        )
+        self._record_log(
+            build_state.jira_issue_id,
+            LOG_LEVEL_SUCCESS,
+            LOG_EVENT_DEPLOYED,
+            deploy_detail,
+        )
+        self._persist_build_state(state["run_id"], build_state)
+        if self._admin_console_store is not None:
+            try:
+                self._admin_console_store.upsert_build_run(build_state)
+            except Exception as store_error:
+                logger.warning("upsert_build_run failed at merge_deploy: %s", store_error)
+
+        return {
+            "build_state": build_state,
+            "route_name": "merge_path",
+        }
+
+    async def _run_graph_error_node(self, state: BuildGraphState) -> dict:
+        """Handle terminal error states, including requirements rejection stop events."""
+        build_state = state["build_state"]
+        route_name = state.get("route_name", "error_path")
+
+        if route_name == "reject_requirements_path":
+            # Requirements were rejected by reviewer — record a stop event so the
+            # admin console surfaces this for PO follow-up.
+            stop_event = WorkflowStopEvent(
+                workflow_name=f"build_workflow — {build_state.jira_issue_id}",
+                stop_reason="requirements_unclear",
+                stop_summary=(
+                    f"PR reviewer rejected requirements for {build_state.jira_issue_id}. "
+                    f"Original intake ticket: {build_state.intake_ticket_id}. "
+                    "Requirements must be refined before development can continue."
+                ),
+                checkpoint_id=None,
+                requires_response=True,
+                payload={
+                    "intake_ticket_id": build_state.intake_ticket_id,
+                    "jira_issue_id": build_state.jira_issue_id,
+                    "jira_issue_url": build_state.jira_issue_url,
+                    "pr_url": build_state.pr_url,
+                    "pr_review_decision": build_state.pr_review_decision,
+                },
+            )
+            if self._admin_console_store is not None:
+                try:
+                    self._admin_console_store.record_stop_event(stop_event)
+                except Exception as store_error:
+                    logger.warning(
+                        "record_stop_event failed for reject_requirements run_id=%s: %s",
+                        state.get("run_id"),
+                        store_error,
+                    )
+            self._emit_trace_event(
+                state["run_id"],
+                "REQUIREMENTS_REJECTED",
+                "PR_REVIEW",
+                {"intake_ticket_id": build_state.intake_ticket_id},
+            )
+
+        build_state.workflow_status = WorkflowStatus.ERROR
+        build_state.updated_timestamp = self._create_timestamp()
+        self._append_audit_entry(
+            build_state,
+            "ERROR",
+            f"Workflow terminated on {route_name}.",
+        )
+        self._persist_build_state(state["run_id"], build_state)
+        if self._admin_console_store is not None:
+            try:
+                self._admin_console_store.upsert_build_run(build_state)
+            except Exception as store_error:
+                logger.warning("upsert_build_run failed at error node: %s", store_error)
+
+        return {"build_state": build_state, "route_name": route_name}
+
+    # ── Private helpers ───────────────────────────────────────────────────────
+
+    def _create_checkpoint(
+        self, build_state: BuildState, task_name: str, run_id: str
+    ) -> str:
+        """Create a HITL checkpoint and return its ID.
+
+        Falls back to a generated ID when no `hitl_coordinator` is configured.
+        """
+        if self._hitl_coordinator is None:
+            return f"checkpoint_{uuid4().hex[:12]}"
+        try:
+            checkpoint = self._hitl_coordinator.create_checkpoint(
+                task_name=task_name,
+                agent_role="BuildWorkflowOrchestrator",
+                task_output=build_state.model_dump_json(),
+                requires_approval=True,
+            )
+            return checkpoint if isinstance(checkpoint, str) else checkpoint.checkpoint_id
+        except Exception as checkpoint_error:
+            logger.warning(
+                "HITL coordinator create_checkpoint failed for task=%s run_id=%s: %s",
+                task_name,
+                run_id,
+                checkpoint_error,
+            )
+            return f"checkpoint_{uuid4().hex[:12]}"
+
+    def _persist_build_state(self, run_id: str, build_state: BuildState) -> None:
+        """Persist `BuildState` to the external checkpointer — always non-fatal."""
+        try:
+            build_state.updated_timestamp = self._create_timestamp()
+            self._state_checkpointer.save_state(run_id, build_state.model_dump())
+        except Exception as persist_error:
+            logger.warning(
+                "Failed to persist build state for run_id=%s: %s", run_id, persist_error
+            )
+
+    def _build_result_from_state(self, final_state: dict) -> BuildWorkflowExecutionResult:
+        """Construct a `BuildWorkflowExecutionResult` from the final LangGraph state."""
+        build_state = final_state["build_state"]
+        return BuildWorkflowExecutionResult(
+            run_id=final_state.get("run_id", ""),
+            route_name=final_state.get("route_name", "error_path"),
+            is_interrupted=final_state.get("is_interrupted", False),
+            checkpoint_id=final_state.get("interruption_checkpoint_id"),
+            build_state=build_state,
+        )
+
+    def _append_audit_entry(
+        self, build_state: BuildState, event_name: str, details: str
+    ) -> None:
+        """Append a timestamped entry to `build_state.audit_log`."""
+        build_state.audit_log.append(
+            {
+                "timestamp": self._create_timestamp(),
+                "event": event_name,
+                "details": details,
+            }
+        )
+
+    def _emit_trace_event(
+        self,
+        trace_id: str,
+        event_name: str,
+        workflow_phase: str,
+        event_details: Optional[dict[str, Any]] = None,
+    ) -> None:
+        """Emit an observability trace event — always non-fatal."""
+        if self._observability_tracer is None:
+            return
+        try:
+            self._observability_tracer.emit_event(
+                trace_id=trace_id,
+                event_name=event_name,
+                workflow_phase=workflow_phase,
+                event_details=event_details or {},
+            )
+        except Exception as trace_error:
+            logger.debug("Observability trace emission failed: %s", trace_error)
+
+    def _record_log(
+        self,
+        ticket_id: str,
+        level: str,
+        event_type: str,
+        message: str,
+        checkpoint_id: Optional[str] = None,
+        detail: Optional[dict] = None,
+    ) -> None:
+        """Write one execution log entry via the admin console store — always non-fatal."""
+        if self._admin_console_store is None:
+            return
+        try:
+            self._admin_console_store.record_execution_log_entry(
+                WorkflowExecutionLogEntry(
+                    ticket_id=ticket_id,
+                    level=level,
+                    event_type=event_type,
+                    message=message,
+                    checkpoint_id=checkpoint_id,
+                    actor="system",
+                    detail=detail or {},
+                )
+            )
+        except Exception as log_error:
+            logger.debug("Execution log write failed: %s", log_error)
+
+    @staticmethod
+    def _create_run_id() -> str:
+        """Generate a unique, time-ordered run identifier."""
+        return (
+            f"build_run_{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S_%f')}"
+            f"_{uuid4().hex[:8]}"
+        )
+
+    @staticmethod
+    def _create_timestamp() -> str:
+        """Return the current UTC time as an ISO 8601 string."""
+        return datetime.now(timezone.utc).isoformat()

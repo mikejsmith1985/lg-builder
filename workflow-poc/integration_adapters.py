@@ -121,6 +121,31 @@ def unwrap_mcp_result_payload(mcp_response: Any) -> Any:
     return mcp_response
 
 
+def _extract_unique_assignees(issues: list[Any]) -> list[str]:
+    """Extract a de-duplicated, ordered list of assignee identifiers from a Jira issue list.
+
+    Preference order per issue: emailAddress → displayName → accountId.
+    Issues with no assignee field or a null assignee are skipped.
+    """
+    seen: set[str] = set()
+    result: list[str] = []
+    for issue in issues:
+        fields = issue.get("fields", {}) if isinstance(issue, dict) else {}
+        assignee = fields.get("assignee") if fields else None
+        if not assignee:
+            continue
+        identifier = (
+            assignee.get("emailAddress")
+            or assignee.get("displayName")
+            or assignee.get("accountId")
+            or ""
+        )
+        if identifier and identifier not in seen:
+            seen.add(identifier)
+            result.append(identifier)
+    return result
+
+
 class JiraIntegrationProtocol(Protocol):
     """Protocol defining the Jira integration contract independent of implementation."""
 
@@ -138,6 +163,23 @@ class JiraIntegrationProtocol(Protocol):
         - jira_issue_url: str | None
         - mapped_fields: dict
         - raw_response: dict (implementation-specific)
+        """
+        ...
+
+    def get_issue(self, issue_id: str) -> dict[str, Any]:
+        """Fetch a single Jira issue by key or ID and return its raw response dict.
+
+        Used by runners to retrieve actual ticket content (summary, description,
+        acceptance criteria) before invoking run_workflow so the AI planning agent
+        receives real context instead of an empty dict.
+        """
+        ...
+
+    def search_assignees(self, jql: str, max_results: int = 100) -> list[str]:
+        """Run a JQL query and return unique assignee identifiers (email → displayName → accountId).
+
+        Issues with no assignee are skipped.  The list is de-duplicated and
+        ordered by first appearance so round-robin assignment is deterministic.
         """
         ...
 
@@ -208,6 +250,21 @@ class RestJiraAdapter:
         )
         return issue_creator.create_issue_from_workflow(jira_content, normalized_ticket, project_key)
 
+    def get_issue(self, issue_id: str) -> dict[str, Any]:
+        """Fetch a single Jira issue via the REST API."""
+        from jira_integration import JiraApiClient
+
+        api_client = self.api_client or JiraApiClient()
+        return api_client.get_issue(issue_id)
+
+    def search_assignees(self, jql: str, max_results: int = 100) -> list[str]:
+        """Run a JQL search via the Jira REST API and return unique assignee identifiers."""
+        from jira_integration import JiraApiClient
+
+        api_client = self.api_client or JiraApiClient()
+        issues = api_client.search_issues(jql=jql, max_results=max_results)
+        return _extract_unique_assignees(issues)
+
 
 class McpJiraAdapter:
     """MCP-native Jira integration adapter backed by a repo-owned Jira MCP server."""
@@ -274,6 +331,36 @@ class McpJiraAdapter:
             "mapped_fields": mapped_issue_fields,
             "raw_response": mcp_response,
         }
+
+    def get_issue(self, issue_id: str) -> dict[str, Any]:
+        """Fetch a single Jira issue via the Jira MCP server."""
+        mcp_response = self.tool_invoker.call_tool(
+            server_name="jira",
+            tool_name="jira_get_issue",
+            tool_arguments={"issue_id": issue_id},
+        )
+        return unwrap_mcp_result_payload(mcp_response)
+
+    def search_assignees(self, jql: str, max_results: int = 100) -> list[str]:
+        """Run a JQL search via the Jira MCP server and return unique assignee identifiers.
+
+        Calls the jira_search_issues tool.  The MCP server may return issues under
+        an 'issues' key (Atlassian Cloud MCP shape) or directly as a list — both
+        are handled so on-premises MCP server variants work without code changes.
+        """
+        mcp_response = self.tool_invoker.call_tool(
+            server_name="jira",
+            tool_name="jira_search_issues",
+            tool_arguments={"jql": jql, "max_results": max_results, "fields": ["assignee"]},
+        )
+        mcp_response = unwrap_mcp_result_payload(mcp_response)
+        if isinstance(mcp_response, list):
+            issues = mcp_response
+        elif isinstance(mcp_response, dict):
+            issues = mcp_response.get("issues", [])
+        else:
+            issues = []
+        return _extract_unique_assignees(issues)
 
 
 class RestServiceNowAdapter:

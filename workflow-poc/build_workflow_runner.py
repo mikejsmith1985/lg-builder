@@ -1,0 +1,552 @@
+"""
+Continuous runner for the AI-Augmented Build Workflow.
+
+Polls the admin console store for:
+  1. Newly created build runs (workflow_status=ASSIGNED, assigned_developer=None)
+  2. Interrupted build runs with a pending HITL resume (resume_pending_context IS NOT NULL)
+
+Gap fixes applied (vs original Phase 6 implementation):
+  1. jira_content: fetches real Jira ticket fields before run_workflow so AI planning
+     receives the actual story summary/description, not an empty dict.
+  2. HITL notifications: HITLCoordinator wired with the store-configured notification
+     adapter so developers/reviewers are alerted when a checkpoint is created.
+  3. Observability: WorkflowObservabilityTracer created from environment for Langfuse.
+  4. SLA enforcement: auto-rejects + escalates overdue HITL pauses each poll cycle.
+  5. Jira credentials hydrated from store: env vars populated from admin-console DB
+     so JQL-mode assignment and Jira content fetching work without shell env setup.
+  6. Checkpoint maintenance: purges stale checkpoint files roughly hourly.
+  7. Config reload: re-reads BuildWorkflowConfig each poll cycle and rebuilds the
+     orchestrator when it changes so admin-console changes take effect without restart.
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import logging
+import os
+from datetime import datetime, timezone
+from typing import Any, Optional
+
+from admin_console_models import BuildWorkflowConfig
+from schemas import BuildState, ProductionState, WorkflowStatus
+from build_production_discord_bridge import BuildProductionDiscordBridge, build_discord_bridge_from_environment
+from uuid import uuid4
+from admin_console_notifications import ConsoleNotifier
+from admin_console_store import AdminConsoleStore
+from build_agent_services import create_build_agent_service
+from build_workflow_orchestrator import BuildWorkflowOrchestrator
+from checkpoint_maintenance import resolve_retention_days, run_checkpoint_maintenance
+from hitl_coordinator import HITLCoordinator
+from langgraph_orchestrator import FileStateCheckpointer
+from observability import WorkflowObservabilityTracer
+from sla_enforcement import (
+    enforce_pending_checkpoint_sla,
+    escalate_pending_checkpoints,
+    resolve_response_sla_total_minutes,
+)
+
+logger = logging.getLogger(__name__)
+
+DEFAULT_POLL_INTERVAL_SECONDS = 15.0
+DEFAULT_CHECKPOINT_DIR = ".build_workflow_state"
+CHECKPOINT_DIR_ENV_NAME = "BUILD_WORKFLOW_CHECKPOINT_DIR"
+
+# ── Helpers ───────────────────────────────────────────────────────────────────
+
+
+def _now_str() -> str:
+    return datetime.now(timezone.utc).strftime("%H:%M:%S")
+
+
+def _resolve_checkpoint_directory(configured: Optional[str] = None) -> str:
+    if configured:
+        return configured
+    return os.getenv(CHECKPOINT_DIR_ENV_NAME, DEFAULT_CHECKPOINT_DIR)
+
+
+def _apply_jira_credentials_from_store(store: AdminConsoleStore) -> None:
+    """Gap 5 — hydrate Jira env vars from the admin-console store when not already set.
+
+    Env vars always win (set explicitly in the shell or by Forge Vault); the store
+    values are only applied when the env var is absent.  This lets operators save
+    Jira credentials in the admin console UI and have the runner pick them up without
+    a process restart.
+    """
+    try:
+        active_config = store.get_active_config()
+        if active_config is None or active_config.jira is None:
+            return
+        jira_cfg = active_config.jira
+        _set_env_if_missing("JIRA_BASE_URL", jira_cfg.base_url)
+        _set_env_if_missing("JIRA_USERNAME", jira_cfg.username)
+        _set_env_if_missing("JIRA_API_TOKEN", jira_cfg.api_token)
+        _set_env_if_missing("JIRA_PROJECT_KEY", jira_cfg.project_key)
+    except Exception as hydration_error:
+        logger.warning("Could not hydrate Jira credentials from store: %s", hydration_error)
+
+
+def _set_env_if_missing(key: str, value: str) -> None:
+    if value and not os.getenv(key):
+        os.environ[key] = value
+
+
+def _build_hitl_notification_adapter(store: AdminConsoleStore, checkpoint_directory: str) -> Any:
+    """Gap 2 — load active notification channels from the store and return a fan-out adapter."""
+    try:
+        active_config = store.get_active_config()
+        enabled_channels = (
+            [ch for ch in active_config.notification_channels if ch.is_enabled and ch.notify_on_stop]
+            if active_config is not None
+            else []
+        )
+        if enabled_channels:
+            from admin_console_notifications import MultiChannelNotifier, NotifierFactory
+            notifiers = [
+                NotifierFactory.create_notifier(ch.platform, ch.webhook_url)
+                for ch in enabled_channels
+            ]
+            logger.info("Build runner: loaded %d HITL notification channel(s).", len(notifiers))
+            return MultiChannelNotifier(notifiers)
+    except Exception as load_error:
+        logger.warning("Could not load HITL notification channels: %s", load_error)
+    return ConsoleNotifier()
+
+
+def _fetch_jira_content(jira_issue_id: str, jira_adapter: Any) -> dict[str, Any]:
+    """Gap 1 — fetch real Jira issue fields so AI planning has actual ticket context.
+
+    Returns a dict keyed by the fields AIPlanningAgentService expects:
+    'summary', 'description', 'acceptance_criteria'.  Falls back to {} on any error
+    so the runner never blocks when Jira is unavailable.
+    """
+    try:
+        raw_issue = jira_adapter.get_issue(jira_issue_id)
+        fields = raw_issue.get("fields", {}) if isinstance(raw_issue, dict) else {}
+        return {
+            "summary": str(fields.get("summary", "") or ""),
+            "description": str(fields.get("description", "") or ""),
+            "acceptance_criteria": fields.get("customfield_10137", "") or "",
+        }
+    except Exception as jira_error:
+        logger.warning(
+            "Could not fetch Jira content for %s (AI planning will use fallback plan): %s",
+            jira_issue_id,
+            jira_error,
+        )
+        return {}
+
+
+# ── Orchestrator factory ──────────────────────────────────────────────────────
+
+
+def build_orchestrator_from_store(
+    store: AdminConsoleStore,
+    checkpoint_dir: str,
+    observability_tracer: Optional[Any] = None,
+) -> BuildWorkflowOrchestrator:
+    """Create a BuildWorkflowOrchestrator backed by store-loaded configuration.
+
+    Gap 2: wires HITLCoordinator with the store-configured notification adapter.
+    Gap 3: accepts an observability_tracer for Langfuse tracing.
+    """
+    build_config = store.get_build_workflow_config()
+    state_checkpointer = FileStateCheckpointer(checkpoint_directory=checkpoint_dir)
+
+    hitl_coordinator = HITLCoordinator(
+        checkpoint_directory=checkpoint_dir,
+        notification_adapter=_build_hitl_notification_adapter(store, checkpoint_dir),
+        admin_console_store=store,
+    )
+
+    assignment_service = create_build_agent_service(
+        agent_role="build_assignment",
+        build_config=build_config,
+    )
+    planning_service = create_build_agent_service(
+        agent_role="ai_planning",
+        build_config=build_config,
+    )
+
+    # Wire in the ACA deployment service when SIM_BUILD_MODE is enabled and
+    # the hello-world app name is configured.  Absent in normal production operation.
+    aca_deployment_service = None
+    if os.getenv("SIM_BUILD_MODE", "").lower() in ("true", "1", "yes"):
+        try:
+            from hello_world_aca_deployment import HelloWorldACADeploymentService
+            aca_deployment_service = HelloWorldACADeploymentService()
+            logger.info("ACA deployment service wired in (SIM_BUILD_MODE=true).")
+        except Exception as aca_init_error:
+            logger.warning("Could not initialise ACA deployment service: %s", aca_init_error)
+
+    return BuildWorkflowOrchestrator(
+        assignment_service=assignment_service,
+        planning_service=planning_service,
+        state_checkpointer=state_checkpointer,
+        hitl_coordinator=hitl_coordinator,
+        admin_console_store=store,
+        observability_tracer=observability_tracer,
+        build_config=build_config,
+        aca_deployment_service=aca_deployment_service,
+    )
+
+
+def _build_jira_adapter() -> Optional[Any]:
+    """Create the Jira integration adapter for content fetching, or None if unavailable."""
+    try:
+        from integration_adapters import JiraIntegrationAdapter
+        return JiraIntegrationAdapter.create()
+    except Exception as adapter_error:
+        logger.warning("Could not create Jira adapter (Jira content fetch disabled): %s", adapter_error)
+        return None
+
+
+# ── Phase handoff helpers ─────────────────────────────────────────────────────
+
+
+def _maybe_trigger_production_run(store: AdminConsoleStore, build_state: BuildState) -> None:
+    """Handoff 2: Build → Production.
+
+    When a build run reaches DEPLOYING status, auto-create a ProductionState record
+    in the store so production_workflow_runner picks it up on its next poll cycle.
+    Idempotent — if a production run already exists for this build_run_id the
+    function is a no-op.
+    """
+    try:
+        existing = store.list_production_runs()
+        if any(r.build_run_id == build_state.build_run_id for r in existing):
+            return
+        now_iso = datetime.now(timezone.utc).isoformat()
+        run_id = f"production_run_{now_iso[:10].replace('-', '')}_{uuid4().hex[:8]}"
+        production_state = ProductionState(
+            production_run_id=run_id,
+            build_run_id=build_state.build_run_id,
+            jira_issue_id=build_state.jira_issue_id,
+            jira_issue_url=build_state.jira_issue_url,
+            workflow_status=WorkflowStatus.VERIFYING_PRODUCTION,
+            created_timestamp=now_iso,
+            updated_timestamp=now_iso,
+        )
+        store.upsert_production_run(production_state)
+        logger.info(
+            "Build→Production: created production run %s for build_run_id=%s",
+            run_id,
+            build_state.build_run_id,
+        )
+    except Exception as trigger_error:
+        logger.warning(
+            "Build→Production trigger failed for build_run_id=%s: %s",
+            build_state.build_run_id,
+            trigger_error,
+        )
+
+
+# ── Single poll iteration ─────────────────────────────────────────────────────
+
+
+async def run_single_build_poll(
+    store: AdminConsoleStore,
+    orchestrator: BuildWorkflowOrchestrator,
+    jira_adapter: Optional[Any] = None,
+) -> dict[str, int]:
+    """Process one poll cycle: start new runs and drive pending resumes.
+
+    Gap 1: when jira_adapter is provided, fetches real Jira ticket content before
+    calling run_workflow so AIPlanningAgentService receives the actual story fields.
+    """
+    started = 0
+    resumed = 0
+    errors = 0
+
+    all_build_runs = store.list_build_runs()
+
+    for build_state in all_build_runs:
+        run_id = build_state.build_run_id
+
+        # ── Pending HITL resume (highest priority) ────────────────────────────
+        pending = store.get_build_resume_pending(run_id)
+        if pending is not None:
+            resume_context, resume_response = pending
+            try:
+                result = await orchestrator.resume_workflow(
+                    run_id=run_id,
+                    responder_input=resume_response,
+                    resume_context=resume_context,
+                )
+                store.clear_build_resume_pending(run_id)
+                if result.is_interrupted:
+                    logger.info(
+                        "[%s] build run=%s resumed → re-interrupted checkpoint=%s",
+                        _now_str(), run_id, result.checkpoint_id,
+                    )
+                else:
+                    logger.info(
+                        "[%s] build run=%s resumed → completed status=%s",
+                        _now_str(), run_id, result.build_state.workflow_status,
+                    )
+                    if result.build_state.workflow_status in (WorkflowStatus.DEPLOYING, "DEPLOYING"):
+                        _maybe_trigger_production_run(store, result.build_state)
+                resumed += 1
+            except Exception as resume_error:
+                logger.error("[%s] build run=%s resume failed: %s", _now_str(), run_id, resume_error)
+                errors += 1
+            continue
+
+        # ── New run ───────────────────────────────────────────────────────────
+        if build_state.assigned_developer is None:
+            # Gap 1: fetch real ticket content; falls back to {} if Jira is unavailable.
+            jira_content = (
+                _fetch_jira_content(build_state.jira_issue_id, jira_adapter)
+                if jira_adapter is not None
+                else {}
+            )
+            try:
+                result = await orchestrator.run_workflow(
+                    jira_issue_id=build_state.jira_issue_id,
+                    jira_issue_url=build_state.jira_issue_url,
+                    jira_content=jira_content,
+                    intake_ticket_id=build_state.intake_ticket_id,
+                    existing_run_id=run_id,
+                )
+                if result.is_interrupted:
+                    logger.info(
+                        "[%s] build run=%s started → HITL pause checkpoint=%s",
+                        _now_str(), run_id, result.checkpoint_id,
+                    )
+                else:
+                    logger.info(
+                        "[%s] build run=%s started → completed status=%s",
+                        _now_str(), run_id, result.build_state.workflow_status,
+                    )
+                    if result.build_state.workflow_status in (WorkflowStatus.DEPLOYING, "DEPLOYING"):
+                        _maybe_trigger_production_run(store, result.build_state)
+                started += 1
+            except Exception as start_error:
+                logger.error("[%s] build run=%s start failed: %s", _now_str(), run_id, start_error)
+                errors += 1
+
+    return {"started": started, "resumed": resumed, "errors": errors}
+
+
+# ── SLA helpers ───────────────────────────────────────────────────────────────
+
+
+def _load_sla_settings(store: AdminConsoleStore) -> tuple[int, int, bool]:
+    """Return (response_sla_minutes, total_sla_minutes, auto_reject_enabled) from store config."""
+    try:
+        active_config = store.get_active_config()
+        if active_config is not None and active_config.runtime is not None:
+            policy = active_config.runtime.conversation_policy
+            total = resolve_response_sla_total_minutes(
+                policy.response_sla_minutes, policy.escalation_sla_minutes
+            )
+            return policy.response_sla_minutes, total, bool(policy.is_auto_reject_enabled)
+    except Exception as sla_load_error:
+        logger.warning("Could not load SLA settings: %s", sla_load_error)
+    return 0, 0, False
+
+
+# ── Main loop ─────────────────────────────────────────────────────────────────
+
+
+async def run_build_workflow_runner(
+    poll_interval_seconds: float = DEFAULT_POLL_INTERVAL_SECONDS,
+    checkpoint_dir: Optional[str] = None,
+    store: Optional[AdminConsoleStore] = None,
+) -> None:
+    """Run the build workflow poll loop until interrupted by the operator.
+
+    Incorporates all 7 gap fixes:
+      1. Jira content fetch before run_workflow
+      2. HITL notifications via HITLCoordinator
+      3. Observability tracer for Langfuse
+      4. SLA enforcement per poll cycle
+      5. Jira credentials hydrated from store each cycle
+      6. Checkpoint file maintenance roughly hourly
+      7. Config reload — orchestrator rebuilt when BuildWorkflowConfig changes
+    """
+    resolved_checkpoint_dir = _resolve_checkpoint_directory(checkpoint_dir)
+    os.makedirs(resolved_checkpoint_dir, exist_ok=True)
+    active_store = store or AdminConsoleStore()
+
+    # Gap 5: hydrate credentials from store before first use.
+    _apply_jira_credentials_from_store(active_store)
+
+    # Gap 3: create observability tracer once; share across orchestrator lifetime.
+    observability_tracer = WorkflowObservabilityTracer.from_environment()
+
+    # Gap 7: track config for change detection.
+    current_build_config = active_store.get_build_workflow_config()
+    orchestrator = build_orchestrator_from_store(
+        active_store, resolved_checkpoint_dir, observability_tracer
+    )
+
+    # Gap 1: create Jira adapter for content fetching (None if Jira not configured).
+    jira_adapter = _build_jira_adapter()
+
+    # Discord bridge: resolves build/production HITL checkpoints from Discord replies.
+    # Primary channel = poc-chat (DBAI-TestBot); escalation = poc-escalation-chat (Boss Nass).
+    discord_bridge = build_discord_bridge_from_environment(active_store)
+    if discord_bridge:
+        print("Discord HITL bridge active (primary channel wired; Boss Nass escalation channel: "
+              f"{'configured' if os.getenv('DISCORD_ESCALATION_CHANNEL_ID') else 'not yet set'}).")
+
+    # Gap 4 / 6: SLA and maintenance cadence.
+    sla_response_minutes, sla_total_minutes, sla_auto_reject_enabled = _load_sla_settings(active_store)
+    maintenance_retention_days = resolve_retention_days()
+    maintenance_every_n = max(1, int(3600 / max(1, poll_interval_seconds)))
+    poll_index = 0
+
+    # Gap 4: escalation notifier (falls back to ConsoleNotifier).
+    try:
+        from admin_console_notifications import build_escalation_notifier_from_environment
+        escalation_notifier = build_escalation_notifier_from_environment() or ConsoleNotifier()
+    except Exception:
+        escalation_notifier = ConsoleNotifier()
+
+    print(
+        f"Build workflow runner started "
+        f"(poll_interval={poll_interval_seconds}s, "
+        f"checkpoint_dir={resolved_checkpoint_dir}, "
+        f"sla_total_minutes={sla_total_minutes}, "
+        f"jira_content_fetch={'enabled' if jira_adapter else 'disabled (Jira not configured)'}). "
+        "Press Ctrl+C to stop."
+    )
+
+    try:
+        while True:
+            now = datetime.now(timezone.utc)
+
+            # Gap 5: re-hydrate Jira credentials each cycle so UI-saved creds take effect.
+            _apply_jira_credentials_from_store(active_store)
+
+            # Gap 7: detect config change and rebuild orchestrator.
+            new_build_config = active_store.get_build_workflow_config()
+            if new_build_config != current_build_config:
+                logger.info("BuildWorkflowConfig changed — rebuilding orchestrator.")
+                current_build_config = new_build_config
+                orchestrator = build_orchestrator_from_store(
+                    active_store, resolved_checkpoint_dir, observability_tracer
+                )
+                # Rebuild Jira adapter in case integration mode changed.
+                jira_adapter = _build_jira_adapter()
+
+            # Gap 4: tier-1 SLA escalation.
+            if sla_response_minutes > 0:
+                try:
+                    escalated_ids = escalate_pending_checkpoints(
+                        checkpoint_directory=resolved_checkpoint_dir,
+                        now=now,
+                        response_sla_minutes=sla_response_minutes,
+                    )
+                    for ckpt_id in escalated_ids:
+                        try:
+                            escalation_notifier.notify_checkpoint_escalated(
+                                checkpoint_id=ckpt_id,
+                                ticket_id=ckpt_id,
+                                task_name="Build HITL Review",
+                                elapsed_minutes=sla_response_minutes,
+                                escalation_sla_minutes=max(0, sla_total_minutes - sla_response_minutes),
+                            )
+                        except Exception:
+                            pass
+                except Exception as sla_error:
+                    logger.warning("Tier-1 SLA escalation failed: %s", sla_error)
+
+            # Gap 4: tier-2 SLA auto-reject.
+            if sla_auto_reject_enabled and sla_total_minutes > 0:
+                try:
+                    def _on_sla_rejected(checkpoint_id: str, _payload: dict) -> None:
+                        try:
+                            escalation_notifier.notify_checkpoint_auto_rejected(
+                                checkpoint_id=checkpoint_id,
+                                ticket_id=checkpoint_id,
+                                total_minutes=sla_total_minutes,
+                            )
+                        except Exception:
+                            pass
+
+                    enforce_pending_checkpoint_sla(
+                        checkpoint_directory=resolved_checkpoint_dir,
+                        now=now,
+                        total_sla_minutes=sla_total_minutes,
+                        is_auto_reject_enabled=sla_auto_reject_enabled,
+                        on_rejected=_on_sla_rejected,
+                    )
+                except Exception as sla_error:
+                    logger.warning("SLA enforcement failed: %s", sla_error)
+
+            # Gap 6: checkpoint file maintenance (roughly hourly).
+            if poll_index % maintenance_every_n == 0:
+                try:
+                    run_checkpoint_maintenance(
+                        checkpoint_directory=resolved_checkpoint_dir,
+                        store=active_store,
+                        now=now,
+                        retention_days=maintenance_retention_days,
+                    )
+                except Exception as maint_error:
+                    logger.warning("Checkpoint maintenance failed: %s", maint_error)
+
+            poll_index += 1
+
+            # Discord HITL bridge — resolve checkpoints from DBAI-TestBot / Boss Nass replies.
+            if discord_bridge is not None:
+                try:
+                    bridge_summary = discord_bridge.poll_and_resolve()
+                    if any(bridge_summary.values()):
+                        print(
+                            f"[{_now_str()}] Discord bridge: "
+                            f"build_resolved={bridge_summary['build_resolved']} "
+                            f"production_resolved={bridge_summary['production_resolved']}"
+                        )
+                except Exception as bridge_error:
+                    logger.warning("Discord bridge poll failed: %s", bridge_error)
+
+            else:
+                # Discord bridge is not configured — DBAI-TestBot and DBAI-BossBot bots
+                # must be running for HITL checkpoints to be resolved. SimHITL store
+                # shortcuts are not used here; they exist only in pytest unit tests.
+                logger.debug("Discord bridge not configured — HITL checkpoints await Discord bot replies.")
+
+            try:
+                summary = await run_single_build_poll(active_store, orchestrator, jira_adapter)
+                if any(summary.values()):
+                    print(
+                        f"[{_now_str()}] build poll: "
+                        f"started={summary['started']} "
+                        f"resumed={summary['resumed']} "
+                        f"errors={summary['errors']}"
+                    )
+            except Exception as poll_error:
+                logger.error("Build poll iteration failed: %s", poll_error)
+
+            await asyncio.sleep(poll_interval_seconds)
+    except KeyboardInterrupt:
+        print("Build workflow runner stopped gracefully.")
+
+
+# ── CLI entry point ───────────────────────────────────────────────────────────
+
+
+def _parse_arguments() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="Run the continuous build workflow runner.")
+    parser.add_argument(
+        "--poll-interval-seconds", type=float, default=DEFAULT_POLL_INTERVAL_SECONDS,
+        help="Seconds between store poll cycles.",
+    )
+    parser.add_argument(
+        "--checkpoint-dir", type=str, default=None,
+        help="Directory for workflow state checkpoint files.",
+    )
+    return parser.parse_args()
+
+
+if __name__ == "__main__":
+    parsed_arguments = _parse_arguments()
+    asyncio.run(
+        run_build_workflow_runner(
+            poll_interval_seconds=parsed_arguments.poll_interval_seconds,
+            checkpoint_dir=parsed_arguments.checkpoint_dir,
+        )
+    )

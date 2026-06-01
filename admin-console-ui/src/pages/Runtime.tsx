@@ -41,6 +41,10 @@ const DEFAULT_RUNTIME_CONFIG: RuntimeExperienceConfig = {
     multiResponsePolicy: 'first_response_wins',
     plainLanguageGuidance:
       'Ask one clear question at a time in plain language and wait for the Product Owner response.',
+    simHitlEnabled: false,
+    simHitlWebhookUrl: '',
+    escalationChannelWebhookUrl:
+      'https://discord.com/api/webhooks/1510780635143213097/_Z3G4cY_PDHiFDdUy2O6cY1RZlfWxojgOxfmoOE-nQxxo1lJVz8x9gXJFgZPOT0V1Db3',
   },
   aiRuntime: {
     integrationMode: 'mcp',
@@ -544,6 +548,70 @@ export default function Runtime() {
                 onChange={(e) => handleConversationFieldChange('plainLanguageGuidance', e.target.value)}
                 disabled={isSaving}
               />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-gray-400 mb-1.5 flex items-center" htmlFor="escalation-channel-webhook">
+                Escalation channel webhook URL
+                <InfoTip tip="Discord incoming webhook for poc-escalation-chat. Escalation alerts post here when response SLA is breached, so the team can monitor and test escalation paths." />
+              </label>
+              <DarkInput
+                id="escalation-channel-webhook"
+                type="url"
+                placeholder="https://discord.com/api/webhooks/..."
+                value={runtimeConfig.conversationPolicy.escalationChannelWebhookUrl}
+                onChange={(e) => handleConversationFieldChange('escalationChannelWebhookUrl', e.target.value)}
+                disabled={isSaving}
+              />
+              <p className="text-xs text-gray-500 mt-1">
+                Posts when SLA breached. Default points to #poc-escalation-chat for team testing.
+              </p>
+            </div>
+          </div>
+        </div>
+
+        {/* SimHITL Section */}
+        <div className="bg-white dark:bg-gray-900 rounded-xl border border-gray-200 dark:border-gray-800 p-5 shadow-lg shadow-black/20">
+          <div className="mb-4">
+            <h2 className="text-xs font-medium text-gray-400 uppercase tracking-wider flex items-center">
+              Simulated HITL (SimHITL)
+              <InfoTip tip="SimHITL Bot automatically approves HITL checkpoints each poll cycle so you can validate the full idea-to-production flow without a human in the loop. Posts a notification to a Discord channel after each auto-approval." />
+            </h2>
+            <p className="text-xs text-gray-500 mt-1">
+              Enable for POC demos and E2E validation. Disable in production — a human should review every checkpoint.
+            </p>
+          </div>
+          <div className="grid grid-cols-1 gap-4">
+            <div className="p-3 rounded-lg border border-gray-200 dark:border-gray-700 bg-amber-50 dark:bg-amber-950/20">
+              <ToggleSwitch
+                id="sim-hitl-enabled"
+                checked={runtimeConfig.conversationPolicy.simHitlEnabled}
+                onChange={(checked) => handleConversationFieldChange('simHitlEnabled', checked)}
+                disabled={isSaving}
+                label="Simulate HITL responses"
+                tip="When on, SimHITL Bot auto-approves every checkpoint so the full flow runs without a human. Safe for demos — turn off in production."
+              />
+              {runtimeConfig.conversationPolicy.simHitlEnabled && (
+                <p className="text-xs text-amber-700 dark:text-amber-400 mt-2 ml-12">
+                  ⚠ Active — runners will auto-approve all HITL checkpoints without human review.
+                </p>
+              )}
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-gray-400 mb-1.5 flex items-center" htmlFor="sim-hitl-webhook-url">
+                Escalation channel webhook URL
+                <InfoTip tip="Discord incoming webhook for your escalation channel (e.g. #poc-escalation-chat). SimHITL Bot posts a message here every time it auto-approves a checkpoint so you can observe the flow." />
+              </label>
+              <DarkInput
+                id="sim-hitl-webhook-url"
+                type="url"
+                placeholder="https://discord.com/api/webhooks/..."
+                value={runtimeConfig.conversationPolicy.simHitlWebhookUrl}
+                onChange={(e) => handleConversationFieldChange('simHitlWebhookUrl', e.target.value)}
+                disabled={isSaving}
+              />
+              <p className="text-xs text-gray-500 mt-1">
+                Leave blank to suppress Discord notifications (SimHITL still runs; only the notification is skipped).
+              </p>
             </div>
           </div>
         </div>

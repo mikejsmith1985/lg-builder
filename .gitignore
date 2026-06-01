@@ -111,3 +111,15 @@ credentials/
 
 # Local Claude Code agent worktrees and session state
 .claude/worktrees/
+
+# Workflow runtime artifacts (logs, checkpoint dirs, local demo state)
+workflow-poc/.runner-*.err
+workflow-poc/.runner-*.out
+workflow-poc/.bg_*_result.txt
+workflow-poc/.build_workflow_state/
+workflow-poc/.production_workflow_state/
+workflow-poc/.hitl_checkpoints/
+workflow-poc/.local-demo/
+workflow-poc/.escalation_env.json
+# Real team.env must never be committed (only team.env.example is tracked)
+team.env

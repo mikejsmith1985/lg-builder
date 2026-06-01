@@ -26,6 +26,14 @@ import type {
   LiveScenarioResult,
   AiConnectionTestResult,
   LangfuseConfig,
+  BuildRun,
+  StartBuildRunPayload,
+  ResumeBuildRunPayload,
+  BuildWorkflowConfig,
+  ProductionRun,
+  StartProductionRunPayload,
+  ResumeProductionRunPayload,
+  ProductionWorkflowConfig,
 } from '../types';
 
 // ── Constants ──────────────────────────────────────────────────────────────
@@ -470,6 +478,12 @@ function mapConversationPolicyFromApi(raw: Record<string, unknown>): Conversatio
       raw['plain_language_guidance'] ??
       'Ask one clear question at a time in plain language and wait for the Product Owner response.',
     ),
+    simHitlEnabled: Boolean(raw['sim_hitl_enabled'] ?? false),
+    simHitlWebhookUrl: String(raw['sim_hitl_webhook_url'] ?? ''),
+    escalationChannelWebhookUrl: String(
+      raw['escalation_channel_webhook_url'] ??
+      'https://discord.com/api/webhooks/1510780635143213097/_Z3G4cY_PDHiFDdUy2O6cY1RZlfWxojgOxfmoOE-nQxxo1lJVz8x9gXJFgZPOT0V1Db3',
+    ),
   };
 }
 
@@ -483,6 +497,9 @@ function mapConversationPolicyToApi(config: ConversationPolicyConfig): Record<st
     is_reopen_allowed: config.isReopenAllowed,
     multi_response_policy: config.multiResponsePolicy,
     plain_language_guidance: config.plainLanguageGuidance,
+    sim_hitl_enabled: config.simHitlEnabled,
+    sim_hitl_webhook_url: config.simHitlWebhookUrl,
+    escalation_channel_webhook_url: config.escalationChannelWebhookUrl,
   };
 }
 
@@ -926,3 +943,198 @@ export async function getAvailableModels(
 // ── Notification Routes API ───────────────────────────────────────────────
 
 // (Legacy route functions removed — replaced by config channel API above)
+
+// ── Build Pipeline API ────────────────────────────────────────────────────
+
+function mapBuildRunFromApi(raw: Record<string, unknown>): BuildRun {
+  return {
+    buildRunId: String(raw['build_run_id'] ?? ''),
+    intakeTicketId: String(raw['intake_ticket_id'] ?? ''),
+    jiraIssueId: String(raw['jira_issue_id'] ?? ''),
+    jiraIssueUrl: raw['jira_issue_url'] != null ? String(raw['jira_issue_url']) : null,
+    workflowStatus: String(raw['workflow_status'] ?? ''),
+    assignedDeveloper: raw['assigned_developer'] != null ? String(raw['assigned_developer']) : null,
+    prUrl: raw['pr_url'] != null ? String(raw['pr_url']) : null,
+    prReviewDecision: raw['pr_review_decision'] != null ? String(raw['pr_review_decision']) : null,
+    mergeTimestamp: raw['merge_timestamp'] != null ? String(raw['merge_timestamp']) : null,
+    errorMessage: raw['error_message'] != null ? String(raw['error_message']) : null,
+    errorPhase: raw['error_phase'] != null ? String(raw['error_phase']) : null,
+    createdTimestamp: String(raw['created_timestamp'] ?? ''),
+    updatedTimestamp: String(raw['updated_timestamp'] ?? ''),
+    resumePendingContext: raw['resume_pending_context'] != null ? String(raw['resume_pending_context']) : null,
+  };
+}
+
+/** Fetch all build workflow runs, optionally filtered by workflow_status */
+export async function getBuildRuns(statusFilter?: string): Promise<BuildRun[]> {
+  const params = statusFilter ? { status: statusFilter } : undefined;
+  const response = await httpClient.get<Record<string, unknown>[]>('/build-runs', { params });
+  return response.data.map(mapBuildRunFromApi);
+}
+
+/** Start a new build workflow run */
+export async function startBuildRun(payload: StartBuildRunPayload): Promise<BuildRun> {
+  const response = await httpClient.post<Record<string, unknown>>('/build-runs', {
+    intake_ticket_id: payload.intakeTicketId,
+    jira_issue_id: payload.jiraIssueId,
+    jira_issue_url: payload.jiraIssueUrl ?? null,
+  });
+  return mapBuildRunFromApi(response.data);
+}
+
+/** Submit a HITL response to a paused build run (runner picks it up on next poll) */
+export async function resumeBuildRun(
+  runId: string,
+  payload: ResumeBuildRunPayload,
+): Promise<BuildRun> {
+  const response = await httpClient.post<Record<string, unknown>>(
+    `/build-runs/${encodeURIComponent(runId)}/resume`,
+    {
+      responder_input: payload.responderInput,
+      resume_context: payload.resumeContext,
+    },
+  );
+  return mapBuildRunFromApi(response.data);
+}
+
+function mapBuildWorkflowConfigFromApi(raw: Record<string, unknown>): BuildWorkflowConfig {
+  return {
+    assignmentMode: String(raw['assignment_mode'] ?? 'round_robin'),
+    defaultDeveloper: String(raw['default_developer'] ?? ''),
+    developerRoster: Array.isArray(raw['developer_roster'])
+      ? (raw['developer_roster'] as unknown[]).map(String)
+      : [],
+    githubRepoUrl: String(raw['github_repo_url'] ?? ''),
+    aiPlanningEnabled: Boolean(raw['ai_planning_enabled'] ?? true),
+    aiPlanningModelOverride: String(raw['ai_planning_model_override'] ?? ''),
+    planNotificationChannel: String(raw['plan_notification_channel'] ?? ''),
+    prReviewNotificationChannel: String(raw['pr_review_notification_channel'] ?? ''),
+    jqlRosterQuery: String(raw['jql_roster_query'] ?? ''),
+    jqlRosterCacheMinutes: Number(raw['jql_roster_cache_minutes'] ?? 30),
+  };
+}
+
+/** Fetch the build workflow operational configuration */
+export async function getBuildWorkflowConfig(): Promise<BuildWorkflowConfig> {
+  const response = await httpClient.get<Record<string, unknown>>('/config/build-workflow');
+  return mapBuildWorkflowConfigFromApi(response.data);
+}
+
+/** Save the build workflow operational configuration */
+export async function saveBuildWorkflowConfig(config: BuildWorkflowConfig): Promise<BuildWorkflowConfig> {
+  const response = await httpClient.put<Record<string, unknown>>('/config/build-workflow', {
+    assignment_mode: config.assignmentMode,
+    default_developer: config.defaultDeveloper,
+    developer_roster: config.developerRoster,
+    github_repo_url: config.githubRepoUrl,
+    ai_planning_enabled: config.aiPlanningEnabled,
+    ai_planning_model_override: config.aiPlanningModelOverride,
+    plan_notification_channel: config.planNotificationChannel,
+    pr_review_notification_channel: config.prReviewNotificationChannel,
+    jql_roster_query: config.jqlRosterQuery,
+    jql_roster_cache_minutes: config.jqlRosterCacheMinutes,
+  });
+  return mapBuildWorkflowConfigFromApi(response.data);
+}
+
+// ── Production Pipeline API ───────────────────────────────────────────────
+
+function mapProductionRunFromApi(raw: Record<string, unknown>): ProductionRun {
+  return {
+    productionRunId: String(raw['production_run_id'] ?? ''),
+    buildRunId: String(raw['build_run_id'] ?? ''),
+    jiraIssueId: String(raw['jira_issue_id'] ?? ''),
+    jiraIssueUrl: raw['jira_issue_url'] != null ? String(raw['jira_issue_url']) : null,
+    deployedVersion: raw['deployed_version'] != null ? String(raw['deployed_version']) : null,
+    deployedEnvironment: String(raw['deployed_environment'] ?? 'production'),
+    workflowStatus: String(raw['workflow_status'] ?? ''),
+    verificationDecision: raw['verification_decision'] != null ? String(raw['verification_decision']) : null,
+    verificationTimestamp: raw['verification_timestamp'] != null ? String(raw['verification_timestamp']) : null,
+    defectsDetected: Array.isArray(raw['defects_detected'])
+      ? (raw['defects_detected'] as Record<string, unknown>[])
+      : [],
+    enhancementSignals: Array.isArray(raw['enhancement_signals'])
+      ? (raw['enhancement_signals'] as Record<string, unknown>[])
+      : [],
+    spawnedIntakeRunIds: Array.isArray(raw['spawned_intake_run_ids'])
+      ? (raw['spawned_intake_run_ids'] as unknown[]).map(String)
+      : [],
+    errorMessage: raw['error_message'] != null ? String(raw['error_message']) : null,
+    errorPhase: raw['error_phase'] != null ? String(raw['error_phase']) : null,
+    createdTimestamp: String(raw['created_timestamp'] ?? ''),
+    updatedTimestamp: String(raw['updated_timestamp'] ?? ''),
+    resumePendingContext: raw['resume_pending_context'] != null ? String(raw['resume_pending_context']) : null,
+  };
+}
+
+/** Fetch all production workflow runs, optionally filtered by workflow_status */
+export async function getProductionRuns(statusFilter?: string): Promise<ProductionRun[]> {
+  const params = statusFilter ? { status: statusFilter } : undefined;
+  const response = await httpClient.get<Record<string, unknown>[]>('/production-runs', { params });
+  return response.data.map(mapProductionRunFromApi);
+}
+
+/** Start a new production workflow run */
+export async function startProductionRun(payload: StartProductionRunPayload): Promise<ProductionRun> {
+  const response = await httpClient.post<Record<string, unknown>>('/production-runs', {
+    build_run_id: payload.buildRunId,
+    jira_issue_id: payload.jiraIssueId,
+    jira_issue_url: payload.jiraIssueUrl ?? null,
+    deployed_version: payload.deployedVersion ?? null,
+    deployed_environment: payload.deployedEnvironment ?? 'production',
+  });
+  return mapProductionRunFromApi(response.data);
+}
+
+/** Submit a HITL response to a paused production run (runner picks it up on next poll) */
+export async function resumeProductionRun(
+  runId: string,
+  payload: ResumeProductionRunPayload,
+): Promise<ProductionRun> {
+  const response = await httpClient.post<Record<string, unknown>>(
+    `/production-runs/${encodeURIComponent(runId)}/resume`,
+    {
+      responder_input: payload.responderInput,
+      resume_context: payload.resumeContext,
+    },
+  );
+  return mapProductionRunFromApi(response.data);
+}
+
+function mapProductionWorkflowConfigFromApi(raw: Record<string, unknown>): ProductionWorkflowConfig {
+  return {
+    defaultVerifier: String(raw['default_verifier'] ?? ''),
+    verifyNotificationChannel: String(raw['verify_notification_channel'] ?? ''),
+    monitoringEnabled: Boolean(raw['monitoring_enabled'] ?? true),
+    monitoringPollIntervalSeconds: Number(raw['monitoring_poll_interval_seconds'] ?? 60),
+    analyticsEnabled: Boolean(raw['analytics_enabled'] ?? true),
+    defectIntakeAutoSpawn: Boolean(raw['defect_intake_auto_spawn'] ?? true),
+    monitoringProviderType: String(raw['monitoring_provider_type'] ?? 'simulated'),
+    azureAppInsightsAppId: String(raw['azure_app_insights_app_id'] ?? ''),
+    azureAppInsightsQueryWindowMinutes: Number(raw['azure_app_insights_query_window_minutes'] ?? 30),
+  };
+}
+
+/** Fetch the production workflow operational configuration */
+export async function getProductionWorkflowConfig(): Promise<ProductionWorkflowConfig> {
+  const response = await httpClient.get<Record<string, unknown>>('/config/production-workflow');
+  return mapProductionWorkflowConfigFromApi(response.data);
+}
+
+/** Save the production workflow operational configuration */
+export async function saveProductionWorkflowConfig(
+  config: ProductionWorkflowConfig,
+): Promise<ProductionWorkflowConfig> {
+  const response = await httpClient.put<Record<string, unknown>>('/config/production-workflow', {
+    default_verifier: config.defaultVerifier,
+    verify_notification_channel: config.verifyNotificationChannel,
+    monitoring_enabled: config.monitoringEnabled,
+    monitoring_poll_interval_seconds: config.monitoringPollIntervalSeconds,
+    analytics_enabled: config.analyticsEnabled,
+    defect_intake_auto_spawn: config.defectIntakeAutoSpawn,
+    monitoring_provider_type: config.monitoringProviderType,
+    azure_app_insights_app_id: config.azureAppInsightsAppId,
+    azure_app_insights_query_window_minutes: config.azureAppInsightsQueryWindowMinutes,
+  });
+  return mapProductionWorkflowConfigFromApi(response.data);
+}

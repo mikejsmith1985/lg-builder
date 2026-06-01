@@ -39,6 +39,11 @@ JIRA_ACCEPTANCE_CRITERIA_FIELD_KEY_ENV_NAME = "JIRA_ACCEPTANCE_CRITERIA_FIELD_KE
 # Optional Jira custom field for storing the originating ServiceNow ticket number.
 # Set JIRA_SNOW_TICKET_FIELD_KEY to a custom field name (e.g. "customfield_10200") to enable.
 JIRA_SNOW_TICKET_FIELD_KEY_ENV_NAME = "JIRA_SNOW_TICKET_FIELD_KEY"
+# Set JIRA_PRIORITY_ENABLED=true to include the priority field; omit for team-managed projects
+# that reject unknown fields and return HTTP 400.
+JIRA_PRIORITY_ENABLED_ENV_KEY = "JIRA_PRIORITY_ENABLED"
+# v3 JQL search path — the v2 /rest/api/2/search endpoint was decommissioned (HTTP 410 Gone).
+JIRA_JQL_SEARCH_API_PATH = "/rest/api/3/search/jql"
 SUPPORTED_JIRA_PRIORITY_NAMES = {
     "highest": "Highest",
     "high": "High",
@@ -119,7 +124,14 @@ class JiraApiClient:
             with request.urlopen(http_request, timeout=20) as response:
                 response_payload = response.read().decode("utf-8")
         except error.HTTPError as http_error:
-            raise JiraApiError(f"Jira API request failed with status {http_error.code}.") from http_error
+            body = ""
+            try:
+                body = http_error.read().decode("utf-8", errors="replace")
+            except Exception:
+                pass
+            raise JiraApiError(
+                f"Jira API request failed with status {http_error.code}. Body: {body[:500]}"
+            ) from http_error
         except error.URLError as url_error:
             raise JiraApiError(f"Jira API connection failed: {url_error.reason}") from url_error
 
@@ -130,6 +142,127 @@ class JiraApiClient:
             raise JiraApiError("Jira API response did not include issue key/id.")
 
         return parsed_response
+
+    def get_issue(self, issue_id: str) -> dict[str, Any]:
+        """Fetch a single Jira issue by key or numeric ID and return the full parsed response."""
+        jira_endpoint_url = f"{self.base_url}/rest/api/2/issue/{issue_id}"
+        http_request = request.Request(
+            jira_endpoint_url,
+            headers=self._build_headers(),
+            method="GET",
+        )
+        try:
+            with request.urlopen(http_request, timeout=20) as response:
+                response_payload = response.read().decode("utf-8")
+        except error.HTTPError as http_error:
+            raise JiraApiError(f"Jira get issue failed with status {http_error.code}.") from http_error
+        except error.URLError as url_error:
+            raise JiraApiError(f"Jira get issue connection failed: {url_error.reason}") from url_error
+        return json.loads(response_payload)
+
+    def get_transitions(self, issue_key: str) -> list[dict[str, Any]]:
+        """Return the list of available workflow transitions for a Jira issue.
+
+        Each entry contains at minimum 'id' and 'name' so callers can locate
+        the transition that matches their target status name.
+        """
+        jira_endpoint_url = f"{self.base_url}/rest/api/2/issue/{issue_key}/transitions"
+        http_request = request.Request(
+            jira_endpoint_url,
+            headers=self._build_headers(),
+            method="GET",
+        )
+        try:
+            with request.urlopen(http_request, timeout=20) as response:
+                response_payload = response.read().decode("utf-8")
+        except error.HTTPError as http_error:
+            raise JiraApiError(
+                f"Jira get transitions failed with status {http_error.code} for issue {issue_key}."
+            ) from http_error
+        except error.URLError as url_error:
+            raise JiraApiError(
+                f"Jira get transitions connection failed: {url_error.reason}"
+            ) from url_error
+        return json.loads(response_payload).get("transitions", [])
+
+    def transition_issue(self, issue_key: str, transition_name: str) -> None:
+        """Transition a Jira issue to a new workflow status by transition name.
+
+        Performs a case-insensitive name lookup first, then falls back to a
+        partial-match so callers can use friendly names like "Done" or "Close"
+        without knowing the exact Jira workflow label.
+
+        Raises:
+            JiraApiError: If the transition name is not found or the API call fails.
+        """
+        available_transitions = self.get_transitions(issue_key)
+        # Prefer exact case-insensitive match.
+        resolved_transition_id = next(
+            (t["id"] for t in available_transitions if t["name"].lower() == transition_name.lower()),
+            None,
+        )
+        # Fall back to partial match (e.g. "done" matches "Done (Auto)").
+        if resolved_transition_id is None:
+            resolved_transition_id = next(
+                (
+                    t["id"]
+                    for t in available_transitions
+                    if transition_name.lower() in t["name"].lower()
+                ),
+                None,
+            )
+        if resolved_transition_id is None:
+            available_names = [t.get("name", "") for t in available_transitions]
+            raise JiraApiError(
+                f"No transition matching '{transition_name}' found for issue {issue_key}. "
+                f"Available transitions: {available_names}"
+            )
+
+        jira_endpoint_url = f"{self.base_url}/rest/api/2/issue/{issue_key}/transitions"
+        request_payload = json.dumps({"transition": {"id": resolved_transition_id}}).encode("utf-8")
+        http_request = request.Request(
+            jira_endpoint_url,
+            data=request_payload,
+            headers=self._build_headers(),
+            method="POST",
+        )
+        try:
+            with request.urlopen(http_request, timeout=20) as response:
+                # 204 No Content is the success response for transitions.
+                _ = response.read()
+        except error.HTTPError as http_error:
+            body = ""
+            try:
+                body = http_error.read().decode("utf-8", errors="replace")
+            except Exception:
+                pass
+            raise JiraApiError(
+                f"Jira transition failed with status {http_error.code} for issue {issue_key}. "
+                f"Body: {body[:300]}"
+            ) from http_error
+        except error.URLError as url_error:
+            raise JiraApiError(
+                f"Jira transition connection failed: {url_error.reason}"
+            ) from url_error
+
+    def search_issues(self, jql: str, max_results: int = 100) -> list[dict[str, Any]]:
+        """Execute a JQL search against the Jira REST API v3 endpoint and return the raw issue list."""
+        from urllib.parse import urlencode
+        query_string = urlencode({"jql": jql, "maxResults": max_results, "fields": "assignee"})
+        jira_endpoint_url = f"{self.base_url}{JIRA_JQL_SEARCH_API_PATH}?{query_string}"
+        http_request = request.Request(
+            jira_endpoint_url,
+            headers=self._build_headers(),
+            method="GET",
+        )
+        try:
+            with request.urlopen(http_request, timeout=20) as response:
+                response_payload = response.read().decode("utf-8")
+        except error.HTTPError as http_error:
+            raise JiraApiError(f"Jira JQL search failed with status {http_error.code}.") from http_error
+        except error.URLError as url_error:
+            raise JiraApiError(f"Jira JQL search connection failed: {url_error.reason}") from url_error
+        return json.loads(response_payload).get("issues", [])
 
     def _build_headers(self) -> dict[str, str]:
         credentials_bytes = f"{self.username}:{self.api_token}".encode("utf-8")
@@ -151,6 +284,7 @@ class JiraFieldMapper:
         project_key: str,
         issue_type_name: str = DEFAULT_JIRA_ISSUE_TYPE_NAME,
     ) -> dict[str, Any]:
+        """Map workflow jira_content and normalized_ticket into a Jira API fields payload for issue creation."""
         story_summary = str(jira_content.get("summary") or "Validated Requirement Story").strip()
         story_description_markdown = str(
             jira_content.get("markdown_body") or jira_content.get("business_context") or ""
@@ -179,8 +313,9 @@ class JiraFieldMapper:
             "summary": story_summary[:MAX_JIRA_SUMMARY_LENGTH],
             "description": story_description_markdown,
             "labels": issue_labels,
-            "priority": {"name": normalized_priority},
         }
+        if os.environ.get(JIRA_PRIORITY_ENABLED_ENV_KEY, "").lower() == "true":
+            mapped_fields["priority"] = {"name": normalized_priority}
         if acceptance_criteria_field_key and acceptance_criteria_text:
             mapped_fields[acceptance_criteria_field_key] = acceptance_criteria_text
 

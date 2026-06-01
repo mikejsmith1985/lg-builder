@@ -1,9 +1,25 @@
 {
   "id": 101,
   "description": "Deploy DBAI to Azure",
-  "command": "bash /mnt/c/ProjectsWin/DBAI/scripts/deploy-azure.sh",
+  "command": "DOCKERHUB_USER=mikejsmith993 bash scripts/deploy-azure.sh",
   "icon": "🚀",
   "favorite": true,
-  "macroPayload": "# Prereqs: docker login + az login (one-time per session)",
-  "macroDelay": 1500
+  "cardType": "toggle",
+  "toggle": {
+    "onLabel": "Deploy",
+    "offLabel": "Scale Down",
+    "offCommand": "az containerapp update --name dbai-poc --resource-group dbai-poc-rg --min-replicas 0 --max-replicas 0 --output none && az containerapp update --name dbai-hello-world --resource-group dbai-poc-rg --min-replicas 0 --max-replicas 0 --output none && echo 'Both apps scaled to zero.'",
+    "offMacroPayload": "# Apps scaled to zero — run Deploy to bring them back",
+    "offMacroDelay": 2000
+  },
+  "macroPayload": "# Deploying — watch output for URLs when complete",
+  "macroDelay": 2000,
+  "toolVariants": {
+    "claude": "DOCKERHUB_USER=mikejsmith993 bash scripts/deploy-azure.sh",
+    "copilot": "DOCKERHUB_USER=mikejsmith993 bash scripts/deploy-azure.sh"
+  },
+  "descriptionVariants": {
+    "claude": "Deploy DBAI to Azure",
+    "copilot": "Deploy DBAI to Azure"
+  }
 }
