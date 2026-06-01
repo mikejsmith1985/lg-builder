@@ -65,6 +65,30 @@ def clear_local_run_state(store: Any, checkpoint_directory: str) -> dict[str, in
     return summary
 
 
+# ── ServiceNow credential resolution ───────────────────────────────────────────
+
+
+def resolve_servicenow_credentials(servicenow_config: Any, environment: dict[str, str]) -> tuple[str, str, str]:
+    """Resolve (instance_url, username, password) for ServiceNow, preferring the stored config.
+
+    The active admin-config ServiceNow credentials are the ones the API uses successfully to
+    create incidents, so they are tried first; raw environment variables are only a fallback.
+    This fixes the reset's 401s, which came from using env creds that did not authenticate.
+    Returns empty strings when nothing usable is found.
+    """
+    if servicenow_config is not None:
+        stored_url = (getattr(servicenow_config, "instance_url", "") or "").strip()
+        stored_username = (getattr(servicenow_config, "username", "") or "").strip()
+        stored_password = (getattr(servicenow_config, "password", "") or "").strip()
+        if stored_url and stored_username and stored_password:
+            return stored_url, stored_username, stored_password
+
+    fallback_url = (environment.get("SERVICE_NOW_INSTANCE_URL") or environment.get("SNOW_DEV_ADMIN_URL") or "").strip()
+    fallback_username = (environment.get("SERVICE_NOW_USERNAME") or environment.get("SNOW_DEV_ADMIN_USERNAME") or "").strip()
+    fallback_password = (environment.get("SERVICE_NOW_PASSWORD") or environment.get("SNOW_DEV_ADMIN_PASSWORD") or "").strip()
+    return fallback_url, fallback_username, fallback_password
+
+
 # ── ServiceNow incident reset ──────────────────────────────────────────────────
 
 

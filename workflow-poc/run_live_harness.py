@@ -154,6 +154,12 @@ def assemble_demo_environment(base_environment: dict[str, str], config: HarnessC
     assembled_environment["SIM_HITL_MODE"] = "true"
     assembled_environment["SIM_HITL_TESTBOT_RESPONDS"] = "true" if config.testbot_responds else "false"
     assembled_environment["DISCORD_TEST_ALLOW_BOT_REPLIES"] = "true"
+    # In SimHITL mode the reply bridge reads poc-chat AS DBAI-TestBot and the SimHITL testbot
+    # posts AS DBAI-TestBot (one bot per channel by design), so they share an identity. The
+    # bridge must therefore accept replies from its own identity, or the testbot's answers are
+    # dropped by the self-reply guard. This is safe: the bridge never posts the checkpoint
+    # question (the webhook does), so there is no self-reply loop.
+    assembled_environment["DISCORD_ALLOW_SELF_REPLY"] = "true"
 
     # Build/production controls.
     assembled_environment["SIM_BUILD_MODE"] = "true" if config.sim_build_mode else "false"
@@ -419,9 +425,18 @@ def perform_reset(workflow_poc_directory: Path, repository_root: Path) -> int:
     for summary_key, summary_value in local_summary.items():
         print(f"  {summary_key}: {summary_value}")
 
-    instance_url = base_environment.get("SERVICE_NOW_INSTANCE_URL") or base_environment.get("SNOW_DEV_ADMIN_URL", "")
-    username = base_environment.get("SERVICE_NOW_USERNAME") or base_environment.get("SNOW_DEV_ADMIN_USERNAME", "")
-    password = base_environment.get("SERVICE_NOW_PASSWORD") or base_environment.get("SNOW_DEV_ADMIN_PASSWORD", "")
+    # Prefer the stored admin-config ServiceNow creds (the ones the API authenticates with)
+    # over raw env vars — the latter caused the reset's 401s.
+    stored_servicenow_config = None
+    try:
+        active_config = store.get_active_config()
+        if active_config is not None:
+            stored_servicenow_config = active_config.servicenow
+    except Exception as config_error:
+        print(f"WARNING: could not load stored ServiceNow config: {config_error}", file=sys.stderr)
+    instance_url, username, password = harness_reset.resolve_servicenow_credentials(
+        stored_servicenow_config, base_environment
+    )
     if instance_url and username and password:
         try:
             snow_summary = harness_reset.close_tagged_servicenow_incidents(instance_url, username, password)

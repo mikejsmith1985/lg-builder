@@ -68,6 +68,45 @@ def test_clear_local_run_state_removes_build_and_production_runs():
         assert store.list_production_runs() == []
 
 
+# ── resolve_servicenow_credentials (stored config preferred over env) ────────────
+
+
+class _FakeServiceNowConfig:
+    def __init__(self, instance_url="", username="", password=""):
+        self.instance_url = instance_url
+        self.username = username
+        self.password = password
+
+
+def test_resolve_servicenow_credentials_prefers_stored_config():
+    config = _FakeServiceNowConfig("https://stored.snow", "stored-user", "stored-pass")
+    environment = {"SERVICE_NOW_INSTANCE_URL": "https://env.snow", "SERVICE_NOW_USERNAME": "env-user", "SERVICE_NOW_PASSWORD": "env-pass"}
+    assert harness_reset.resolve_servicenow_credentials(config, environment) == (
+        "https://stored.snow",
+        "stored-user",
+        "stored-pass",
+    )
+
+
+def test_resolve_servicenow_credentials_falls_back_to_env_when_config_incomplete():
+    # An incomplete stored config (missing password) must fall back to env entirely.
+    config = _FakeServiceNowConfig("https://stored.snow", "stored-user", "")
+    environment = {
+        "SNOW_DEV_ADMIN_URL": "https://env.snow",
+        "SNOW_DEV_ADMIN_USERNAME": "env-user",
+        "SNOW_DEV_ADMIN_PASSWORD": "env-pass",
+    }
+    assert harness_reset.resolve_servicenow_credentials(config, environment) == (
+        "https://env.snow",
+        "env-user",
+        "env-pass",
+    )
+
+
+def test_resolve_servicenow_credentials_handles_no_config_and_no_env():
+    assert harness_reset.resolve_servicenow_credentials(None, {}) == ("", "", "")
+
+
 # ── close_tagged_servicenow_incidents (injected HTTP — no network) ───────────────
 
 
