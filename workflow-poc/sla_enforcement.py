@@ -29,6 +29,19 @@ logger = logging.getLogger(__name__)
 _PENDING_APPROVAL_STATUSES = frozenset({"", "pending"})
 
 
+def _is_hitl_checkpoint_payload(payload: dict[str, Any]) -> bool:
+    """Return True only for genuine HITL checkpoint files, not workflow state-persistence files.
+
+    The build/production orchestrators persist their run state via FileStateCheckpointer into
+    the SAME directory as HITL checkpoints, keyed by run id (e.g. "esc_496c1a92.json"). Those
+    state files have no `approval_status` field, so a naive `.get("approval_status", "pending")`
+    would treat them as pending checkpoints and wrongly auto-reject them (corrupting the state
+    and posting phantom auto-reject alerts). A real HITL checkpoint always carries an explicit
+    approval_status, so its presence is the reliable discriminator.
+    """
+    return "approval_status" in payload
+
+
 def resolve_response_sla_total_minutes(response_sla_minutes: int, escalation_sla_minutes: int) -> int:
     """Total minutes to wait — the response window plus the post-escalation window — before
     a checkpoint with no Product Owner decision is auto-rejected."""
@@ -101,6 +114,8 @@ def escalate_pending_checkpoints(
     for checkpoint_file in checkpoint_files:
         try:
             payload = json.loads(checkpoint_file.read_text(encoding="utf-8"))
+            if not _is_hitl_checkpoint_payload(payload):
+                continue  # workflow state-persistence file, not a HITL checkpoint
             approval_status = str(payload.get("approval_status", "pending")).lower()
             if approval_status not in _PENDING_APPROVAL_STATUSES:
                 continue
@@ -176,6 +191,8 @@ def enforce_pending_checkpoint_sla(
         except (OSError, json.JSONDecodeError):
             continue
 
+        if not _is_hitl_checkpoint_payload(checkpoint_payload):
+            continue  # workflow state-persistence file, not a HITL checkpoint
         approval_status = str(checkpoint_payload.get("approval_status", "pending")).lower()
         if approval_status not in _PENDING_APPROVAL_STATUSES:
             continue  # already resolved — leave it for the maintenance janitor

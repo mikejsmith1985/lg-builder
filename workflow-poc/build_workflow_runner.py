@@ -31,7 +31,6 @@ from typing import Any, Optional
 from admin_console_models import BuildWorkflowConfig
 from schemas import BuildState, ProductionState, WorkflowStatus
 from build_production_discord_bridge import BuildProductionDiscordBridge, build_discord_bridge_from_environment
-from sim_hitl import run_sim_hitl_pass
 from uuid import uuid4
 from admin_console_notifications import ConsoleNotifier
 from admin_console_store import AdminConsoleStore
@@ -52,7 +51,6 @@ logger = logging.getLogger(__name__)
 DEFAULT_POLL_INTERVAL_SECONDS = 15.0
 DEFAULT_CHECKPOINT_DIR = ".build_workflow_state"
 CHECKPOINT_DIR_ENV_NAME = "BUILD_WORKFLOW_CHECKPOINT_DIR"
-
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
 
@@ -170,6 +168,17 @@ def build_orchestrator_from_store(
         build_config=build_config,
     )
 
+    # Wire in the ACA deployment service when SIM_BUILD_MODE is enabled and
+    # the hello-world app name is configured.  Absent in normal production operation.
+    aca_deployment_service = None
+    if os.getenv("SIM_BUILD_MODE", "").lower() in ("true", "1", "yes"):
+        try:
+            from hello_world_aca_deployment import HelloWorldACADeploymentService
+            aca_deployment_service = HelloWorldACADeploymentService()
+            logger.info("ACA deployment service wired in (SIM_BUILD_MODE=true).")
+        except Exception as aca_init_error:
+            logger.warning("Could not initialise ACA deployment service: %s", aca_init_error)
+
     return BuildWorkflowOrchestrator(
         assignment_service=assignment_service,
         planning_service=planning_service,
@@ -178,6 +187,7 @@ def build_orchestrator_from_store(
         admin_console_store=store,
         observability_tracer=observability_tracer,
         build_config=build_config,
+        aca_deployment_service=aca_deployment_service,
     )
 
 
@@ -493,25 +503,11 @@ async def run_build_workflow_runner(
                 except Exception as bridge_error:
                     logger.warning("Discord bridge poll failed: %s", bridge_error)
 
-            # SimHITL — bypass Discord entirely when explicitly enabled (CI / no-Discord mode).
             else:
-                try:
-                    active_config = active_store.get_active_config()
-                    conv_policy = (
-                        active_config.runtime.conversation_policy
-                        if active_config and active_config.runtime
-                        else None
-                    )
-                    if conv_policy and conv_policy.sim_hitl_enabled:
-                        sim_summary = run_sim_hitl_pass(active_store, conv_policy.sim_hitl_webhook_url)
-                        if any(sim_summary.values()):
-                            print(
-                                f"[{_now_str()}] SimHITL: "
-                                f"build_auto_responded={sim_summary['build_auto_responded']} "
-                                f"production_auto_responded={sim_summary['production_auto_responded']}"
-                            )
-                except Exception as sim_error:
-                    logger.warning("SimHITL pass failed: %s", sim_error)
+                # Discord bridge is not configured — DBAI-TestBot and DBAI-BossBot bots
+                # must be running for HITL checkpoints to be resolved. SimHITL store
+                # shortcuts are not used here; they exist only in pytest unit tests.
+                logger.debug("Discord bridge not configured — HITL checkpoints await Discord bot replies.")
 
             try:
                 summary = await run_single_build_poll(active_store, orchestrator, jira_adapter)

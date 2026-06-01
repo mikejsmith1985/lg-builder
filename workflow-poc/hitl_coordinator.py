@@ -7,7 +7,7 @@ decisions where AI judgment alone is insufficient.
 """
 import json
 import os
-from datetime import datetime
+from datetime import datetime, timezone
 import logging
 from typing import Any, Dict, List, Optional, Protocol
 from dataclasses import dataclass, field
@@ -103,16 +103,19 @@ class HITLCoordinator:
         Returns:
             WorkflowCheckpoint containing the saved state
         """
-        # Include microseconds to prevent ID collisions on rapid-fire checkpoints
-        timestamp_str = datetime.now().strftime('%Y%m%d_%H%M%S_%f')
+        # Include microseconds to prevent ID collisions on rapid-fire checkpoints.
+        # Use UTC everywhere: sla_enforcement compares this timestamp against
+        # datetime.now(timezone.utc), so a naive local timestamp would appear hours
+        # stale and trip the SLA instantly (the cause of premature escalations).
+        timestamp_str = datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S_%f')
         checkpoint_id = f"{task_name}_{timestamp_str}"
-        
+
         checkpoint = WorkflowCheckpoint(
             checkpoint_id=checkpoint_id,
             task_name=task_name,
             agent_role=agent_role,
             task_output=task_output,
-            timestamp=datetime.now().isoformat(),
+            timestamp=datetime.now(timezone.utc).isoformat(),
             requires_human_approval=requires_approval
         )
         
@@ -325,7 +328,7 @@ class HITLCoordinator:
             "required_decision": hitl_request.required_decision,
             "suggested_options": hitl_request.suggested_options,
             "deadline_description": hitl_request.deadline_description,
-            "created_at": datetime.now().isoformat()
+            "created_at": datetime.now(timezone.utc).isoformat()
         }
         
         with open(filepath, 'w', encoding='utf-8') as f:

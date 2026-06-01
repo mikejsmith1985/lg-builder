@@ -1146,12 +1146,17 @@ async def run_continuous_live_runner(
     resolved_checkpoint_directory = resolve_checkpoint_directory(checkpoint_directory)
     os.makedirs(resolved_checkpoint_directory, exist_ok=True)
     discord_reply_bridge = build_discord_reply_bridge_from_environment()
+    # Route 2 / Route 4: escalation bridge polls DISCORD_ESCALATION_CHANNEL_ID for
+    # DBAI-BossBot (or human PO boss) replies when the primary SLA has expired.
+    from discord_reply_bridge import build_escalation_discord_reply_bridge_from_environment
+    discord_escalation_reply_bridge = build_escalation_discord_reply_bridge_from_environment()
     teams_reply_bridge = build_teams_reply_bridge_from_environment()
     external_resolution_refresh = _build_external_resolution_refresh_callback(
         [
             refresh_handler
             for refresh_handler in (
                 discord_reply_bridge.refresh_checkpoint_resolution if discord_reply_bridge is not None else None,
+                discord_escalation_reply_bridge.refresh_checkpoint_resolution if discord_escalation_reply_bridge is not None else None,
                 teams_reply_bridge.refresh_checkpoint_resolution if teams_reply_bridge is not None else None,
             )
             if refresh_handler is not None

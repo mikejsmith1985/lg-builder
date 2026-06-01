@@ -56,6 +56,8 @@ from admin_console_api_models import (
     ServiceNowConfigRequest,
     ServiceNowConfigResponse,
     ServiceNowFieldOptionResponse,
+    SetupConfigureLLMRequest,
+    SetupStatusResponse,
     SnowReadFieldEntryModel,
     SnowWriteBackFieldEntryModel,
     StatusResponse,
@@ -2132,6 +2134,161 @@ async def list_ai_models(request_body: AIModelsRequest, store: StoreDep) -> AIMo
         credential_reference=resolved_credential_reference,
     )
     return AIModelsResponse(models=model_ids, error_message=error_message)
+
+
+# ── First-run setup wizard endpoints ─────────────────────────────────────────
+
+
+def _is_setup_required(credential_reference: str) -> bool:
+    """Return True when no usable LLM API key has been stored yet.
+
+    "Not yet configured" means either:
+    - The credential_reference is empty (never touched).
+    - The credential_reference is still the __KEY_STORED__ sentinel (startup_configure.py
+      writes this value as a placeholder before a real key has been entered).
+    - The credential_reference is any other non-RAW_KEY, non-env-var value that would
+      resolve to an empty string at runtime.
+    """
+    if not credential_reference:
+        return True
+    if credential_reference == _STORED_KEY_SENTINEL:
+        return True
+    # If a raw (obfuscated) key is present the wizard has been completed.
+    if credential_reference.startswith(_STORED_RAW_KEY_PREFIX):
+        return False
+    # If it looks like an env-var reference, accept it as configured only when the var
+    # is actually set in the current environment.
+    for env_var in _PROVIDER_CREDENTIAL_ENV_VAR.values():
+        if credential_reference == env_var or credential_reference.endswith(f":{env_var}"):
+            return not bool(os.getenv(env_var))
+    # Anything else is treated as "not configured".
+    return True
+
+
+def _build_setup_status_response(credential_reference: str) -> SetupStatusResponse:
+    """Build a SetupStatusResponse from the current credential_reference value."""
+    required = _is_setup_required(credential_reference)
+    return SetupStatusResponse(
+        setup_required=required,
+        reason=(
+            "LLM API key not yet configured"
+            if required
+            else "LLM API key is configured"
+        ),
+        supported_providers=["anthropic", "openai", "gemini"],
+        default_provider="anthropic",
+        default_model="claude-haiku-4-5-20251001",
+    )
+
+
+@app.get("/api/setup/status", response_model=SetupStatusResponse)
+async def get_setup_status(store: StoreDep) -> SetupStatusResponse:
+    """Return whether first-run setup is needed.
+
+    Setup is required when no LLM API key has been stored yet — i.e. the
+    credential_reference in ai_runtime is empty or still holds the
+    __KEY_STORED__ sentinel written by startup_configure.py.
+    """
+    logger.info("GET /api/setup/status")
+    active_config = store.get_active_config()
+    credential_reference = (
+        active_config.runtime.ai_runtime.credential_reference
+        if active_config is not None
+        else ""
+    )
+    return _build_setup_status_response(credential_reference)
+
+
+@app.post("/api/setup/configure-llm", response_model=SetupStatusResponse)
+async def setup_configure_llm(
+    request_body: SetupConfigureLLMRequest, store: StoreDep
+) -> SetupStatusResponse:
+    """Accept the LLM API key and model from the first-run wizard and persist them.
+
+    This is a thin wrapper around the same store path used by PUT /api/config/runtime.
+    The raw API key is obfuscated (base64) before being written to SQLite — it is never
+    stored in plaintext and never returned to the caller.
+
+    Returns the same shape as GET /api/setup/status so the wizard can confirm success
+    by checking setup_required == False in a single round-trip.
+    """
+    logger.info(
+        "POST /api/setup/configure-llm — provider=%s model=%s",
+        request_body.provider,
+        request_body.model_name,
+    )
+
+    provider_key = request_body.provider.strip().lower()
+    if provider_key not in _PROVIDER_CREDENTIAL_ENV_VAR:
+        supported = ", ".join(sorted(_PROVIDER_CREDENTIAL_ENV_VAR.keys()))
+        raise HTTPException(
+            status_code=422,
+            detail=f"Unsupported provider '{request_body.provider}'. Supported values: {supported}.",
+        )
+
+    active_config = _get_or_create_default_full_config(store)
+
+    # Obfuscate the raw key the same way PUT /api/config/runtime does.
+    obfuscated_key = _obfuscate_raw_api_key(request_body.api_key)
+
+    # Build an updated ai_runtime that preserves all other fields.
+    existing_ai = active_config.runtime.ai_runtime
+    from admin_console_models import AIRuntimeConfig
+    new_ai_runtime = AIRuntimeConfig(
+        integration_mode=existing_ai.integration_mode,
+        ai_provider=provider_key,
+        model_name=request_body.model_name,
+        credential_reference=obfuscated_key,
+        system_prompt=existing_ai.system_prompt,
+        temperature=existing_ai.temperature,
+    )
+    from admin_console_models import RuntimeExperienceConfig
+    new_runtime = RuntimeExperienceConfig(
+        is_enabled=active_config.runtime.is_enabled,
+        conversation_policy=active_config.runtime.conversation_policy,
+        ai_runtime=new_ai_runtime,
+    )
+    updated_config = dataclasses.replace(active_config, runtime=new_runtime)
+    store.upsert_full_config(updated_config)
+
+    return _build_setup_status_response(obfuscated_key)
+
+
+@app.get("/api/setup/test-llm", response_model=AIConnectionTestResponse)
+async def setup_test_llm(store: StoreDep) -> AIConnectionTestResponse:
+    """Test the stored LLM connection with a minimal one-token prompt.
+
+    Re-uses the same _test_ai_provider_connection helper as POST /api/config/test-ai
+    but reads the provider, model, and credential from the database rather than
+    requiring the caller to supply them.  Returns 400 when no API key is stored yet.
+    """
+    logger.info("GET /api/setup/test-llm")
+    active_config = store.get_active_config()
+    if active_config is None:
+        raise HTTPException(status_code=400, detail="No configuration found. Complete the setup wizard first.")
+
+    ai = active_config.runtime.ai_runtime
+    if _is_setup_required(ai.credential_reference):
+        raise HTTPException(
+            status_code=400,
+            detail="LLM API key not configured. Complete the setup wizard first.",
+        )
+
+    is_reachable, is_model_match, actual_model_used, status_message, http_status_code = (
+        _test_ai_provider_connection(
+            ai_provider=ai.ai_provider,
+            model_name=ai.model_name,
+            credential_reference=ai.credential_reference,
+        )
+    )
+    return AIConnectionTestResponse(
+        is_reachable=is_reachable,
+        is_model_match=is_model_match,
+        configured_model=ai.model_name,
+        actual_model_used=actual_model_used,
+        status_message=status_message,
+        http_status_code=http_status_code,
+    )
 
 
 # ── Test Fixture Endpoints (for E2E testing) ──────────────────────────────────

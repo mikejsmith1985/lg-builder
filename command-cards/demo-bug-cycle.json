@@ -1,0 +1,17 @@
+{
+  "id": 102,
+  "description": "Demo: Introduce Bug",
+  "command": "DOCKERHUB_USER=mikejsmith993 INTRODUCE_BUG=true bash scripts/deploy-azure.sh",
+  "icon": "🐛",
+  "favorite": true,
+  "cardType": "toggle",
+  "toggle": {
+    "onLabel": "Introduce Bug",
+    "offLabel": "Fix Bug",
+    "offCommand": "DOCKERHUB_USER=mikejsmith993 INTRODUCE_BUG=false bash scripts/deploy-azure.sh",
+    "offMacroPayload": "# Bug fix deployed — monitoring scan should return clean on next run",
+    "offMacroDelay": 2000
+  },
+  "macroPayload": "# Bug deployed (INTRODUCE_BUG=true) — /hello will return HTTP 500\n# App Insights will capture the failed_request within ~2 min",
+  "macroDelay": 2000
+}

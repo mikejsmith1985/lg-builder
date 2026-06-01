@@ -160,6 +160,91 @@ class JiraApiClient:
             raise JiraApiError(f"Jira get issue connection failed: {url_error.reason}") from url_error
         return json.loads(response_payload)
 
+    def get_transitions(self, issue_key: str) -> list[dict[str, Any]]:
+        """Return the list of available workflow transitions for a Jira issue.
+
+        Each entry contains at minimum 'id' and 'name' so callers can locate
+        the transition that matches their target status name.
+        """
+        jira_endpoint_url = f"{self.base_url}/rest/api/2/issue/{issue_key}/transitions"
+        http_request = request.Request(
+            jira_endpoint_url,
+            headers=self._build_headers(),
+            method="GET",
+        )
+        try:
+            with request.urlopen(http_request, timeout=20) as response:
+                response_payload = response.read().decode("utf-8")
+        except error.HTTPError as http_error:
+            raise JiraApiError(
+                f"Jira get transitions failed with status {http_error.code} for issue {issue_key}."
+            ) from http_error
+        except error.URLError as url_error:
+            raise JiraApiError(
+                f"Jira get transitions connection failed: {url_error.reason}"
+            ) from url_error
+        return json.loads(response_payload).get("transitions", [])
+
+    def transition_issue(self, issue_key: str, transition_name: str) -> None:
+        """Transition a Jira issue to a new workflow status by transition name.
+
+        Performs a case-insensitive name lookup first, then falls back to a
+        partial-match so callers can use friendly names like "Done" or "Close"
+        without knowing the exact Jira workflow label.
+
+        Raises:
+            JiraApiError: If the transition name is not found or the API call fails.
+        """
+        available_transitions = self.get_transitions(issue_key)
+        # Prefer exact case-insensitive match.
+        resolved_transition_id = next(
+            (t["id"] for t in available_transitions if t["name"].lower() == transition_name.lower()),
+            None,
+        )
+        # Fall back to partial match (e.g. "done" matches "Done (Auto)").
+        if resolved_transition_id is None:
+            resolved_transition_id = next(
+                (
+                    t["id"]
+                    for t in available_transitions
+                    if transition_name.lower() in t["name"].lower()
+                ),
+                None,
+            )
+        if resolved_transition_id is None:
+            available_names = [t.get("name", "") for t in available_transitions]
+            raise JiraApiError(
+                f"No transition matching '{transition_name}' found for issue {issue_key}. "
+                f"Available transitions: {available_names}"
+            )
+
+        jira_endpoint_url = f"{self.base_url}/rest/api/2/issue/{issue_key}/transitions"
+        request_payload = json.dumps({"transition": {"id": resolved_transition_id}}).encode("utf-8")
+        http_request = request.Request(
+            jira_endpoint_url,
+            data=request_payload,
+            headers=self._build_headers(),
+            method="POST",
+        )
+        try:
+            with request.urlopen(http_request, timeout=20) as response:
+                # 204 No Content is the success response for transitions.
+                _ = response.read()
+        except error.HTTPError as http_error:
+            body = ""
+            try:
+                body = http_error.read().decode("utf-8", errors="replace")
+            except Exception:
+                pass
+            raise JiraApiError(
+                f"Jira transition failed with status {http_error.code} for issue {issue_key}. "
+                f"Body: {body[:300]}"
+            ) from http_error
+        except error.URLError as url_error:
+            raise JiraApiError(
+                f"Jira transition connection failed: {url_error.reason}"
+            ) from url_error
+
     def search_issues(self, jql: str, max_results: int = 100) -> list[dict[str, Any]]:
         """Execute a JQL search against the Jira REST API v3 endpoint and return the raw issue list."""
         from urllib.parse import urlencode

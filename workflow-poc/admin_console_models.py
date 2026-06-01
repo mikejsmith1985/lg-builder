@@ -723,6 +723,11 @@ class ConversationPolicyConfig:
     # (posts to a separate #poc-escalation-chat channel so the team can observe the flow).
     sim_hitl_enabled: bool = False
     sim_hitl_webhook_url: str = ""
+    # Controls which SimHITL persona responds when Discord is not available:
+    #   "normal"     — DBAI-TestBot responds immediately (default, no escalation)
+    #   "escalation" — DBAI-TestBot stays silent; SLA fires; DBAI-BossBot responds
+    #   "all"        — DBAI-TestBot responds on primary; DBAI-BossBot responds on escalation
+    sim_hitl_mode: str = "normal"
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize conversation-policy settings to JSON-friendly data."""
@@ -747,6 +752,7 @@ class ConversationPolicyConfig:
             escalation_channel_webhook_url=str(payload.get("escalation_channel_webhook_url", "")),
             sim_hitl_enabled=bool(payload.get("sim_hitl_enabled", False)),
             sim_hitl_webhook_url=str(payload.get("sim_hitl_webhook_url", "")),
+            sim_hitl_mode=str(payload.get("sim_hitl_mode", "normal")),
         )
 
 

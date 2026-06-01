@@ -116,6 +116,7 @@ class ProductionWorkflowOrchestrator:
         observability_tracer: Optional[Any] = None,
         production_config: Optional[Any] = None,
         intake_workflow_trigger: Optional[Callable] = None,
+        jira_client: Optional[Any] = None,
     ) -> None:
         """Initialise the orchestrator and compile the LangGraph workflow.
 
@@ -145,6 +146,9 @@ class ProductionWorkflowOrchestrator:
         self._observability_tracer = observability_tracer
         self._production_config = production_config
         self._intake_workflow_trigger = intake_workflow_trigger
+        # Optional Jira client: when provided, the orchestrator closes the Jira
+        # issue when the production run completes without defects.
+        self._jira_client = jira_client
         self._compiled_graph = self._build_graph()
 
     # ── Graph compilation ─────────────────────────────────────────────────────
@@ -616,6 +620,15 @@ class ProductionWorkflowOrchestrator:
             "PRODUCTION_COMPLETE",
             "Production workflow completed successfully.",
         )
+
+        # Close the Jira issue when monitoring is clean — no defects means the
+        # feature is live and done.  Skip closure when defects were detected so
+        # the issue stays open for the bug-fix cycle to close it later.
+        has_clean_monitoring = not bool(production_state.defects_detected)
+        if self._jira_client is not None and has_clean_monitoring and production_state.jira_issue_id:
+            self._close_jira_issue_safely(
+                production_state.jira_issue_id, state.get("run_id", "")
+            )
         self._emit_trace_event(
             state["run_id"],
             "PRODUCTION_WORKFLOW_COMPLETE",
@@ -688,6 +701,41 @@ class ProductionWorkflowOrchestrator:
         return {"production_state": production_state, "route_name": route_name}
 
     # ── Private helpers ───────────────────────────────────────────────────────
+
+    def _close_jira_issue_safely(self, jira_issue_id: str, run_id: str) -> None:
+        """Transition the Jira issue to Done, logging failures without raising.
+
+        Uses "Done" as the transition name; falls back to "Close Issue" for
+        classic Jira project schemes that use a different label.
+        """
+        for transition_name in ("Done", "Close Issue", "Closed"):
+            try:
+                self._jira_client.transition_issue(jira_issue_id, transition_name)
+                logger.info(
+                    "Jira issue %s transitioned to '%s' after production completion (run_id=%s).",
+                    jira_issue_id,
+                    transition_name,
+                    run_id,
+                )
+                self._record_log(
+                    jira_issue_id,
+                    LOG_LEVEL_SUCCESS,
+                    "JIRA_ISSUE_CLOSED",
+                    f"Jira issue {jira_issue_id} closed after successful production deployment.",
+                )
+                return
+            except Exception as close_error:
+                logger.debug(
+                    "Transition '%s' not available for %s: %s",
+                    transition_name,
+                    jira_issue_id,
+                    close_error,
+                )
+        logger.warning(
+            "Could not close Jira issue %s — no matching Done/Close transition found (run_id=%s).",
+            jira_issue_id,
+            run_id,
+        )
 
     def _is_defect_auto_spawn_enabled(self) -> bool:
         """Return True when production config permits automatic intake spawning for defects."""

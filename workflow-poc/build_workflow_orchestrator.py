@@ -131,6 +131,7 @@ class BuildWorkflowOrchestrator:
         admin_console_store: Optional[Any] = None,
         observability_tracer: Optional[Any] = None,
         build_config: Optional[Any] = None,
+        aca_deployment_service: Optional[Any] = None,
     ) -> None:
         """Initialise the orchestrator and compile the LangGraph workflow.
 
@@ -155,6 +156,10 @@ class BuildWorkflowOrchestrator:
         self._admin_console_store = admin_console_store
         self._observability_tracer = observability_tracer
         self._build_config = build_config
+        # Optional ACA deployment service: when provided, merge_deploy actually
+        # deploys to Azure Container Apps (POC mode).  Absent in normal operation
+        # and in tests — mock it when SIM_BUILD_MODE is not available.
+        self._aca_deployment_service = aca_deployment_service
         self._compiled_graph = self._build_graph()
 
     # ── Graph compilation ─────────────────────────────────────────────────────
@@ -666,23 +671,72 @@ class BuildWorkflowOrchestrator:
         }
 
     async def _run_graph_merge_deploy_node(self, state: BuildGraphState) -> dict:
-        """Mark the build as deploying after a successful PR merge."""
+        """Merge the PR and deploy to ACA when a deployment service is configured.
+
+        When aca_deployment_service is injected, toggles the INTRODUCE_BUG env
+        var on the hello-world ACA app so the running service reflects the build.
+        The deploy decision (buggy vs clean) is read from build_state.pr_url:
+        a pr_url containing 'bug' or a build_run_id starting with 'bug_' is
+        treated as a bug-fix deployment (introduce_bug=False); all other builds
+        are also clean (introduce_bug=False) unless build metadata says otherwise.
+
+        The source of truth for whether to introduce a bug is the
+        _introduce_bug flag set on the ACA deployment service at construction —
+        the orchestrator simply calls deploy() and records the outcome.
+        """
         build_state = state["build_state"]
         build_state.workflow_status = WorkflowStatus.DEPLOYING
         build_state.merge_timestamp = self._create_timestamp()
         build_state.updated_timestamp = self._create_timestamp()
-        self._append_audit_entry(build_state, "DEPLOYING", "PR merged — deployment initiated.")
+
+        deploy_detail = "PR merged — deployment initiated."
+        deploy_url: Optional[str] = None
+
+        if self._aca_deployment_service is not None:
+            try:
+                deployment_result = self._aca_deployment_service.deploy()
+                if deployment_result.success:
+                    deploy_url = deployment_result.app_url
+                    deploy_detail = (
+                        f"PR merged and deployed to ACA — "
+                        f"INTRODUCE_BUG={deployment_result.introduce_bug} — "
+                        f"URL: {deployment_result.app_url}/hello"
+                    )
+                    logger.info(
+                        "ACA deployment succeeded for build %s: %s",
+                        state.get("run_id"),
+                        deploy_detail,
+                    )
+                else:
+                    deploy_detail = (
+                        f"PR merged — ACA deployment failed (non-fatal): "
+                        f"{deployment_result.error_message}"
+                    )
+                    logger.warning(
+                        "ACA deployment failed for build %s (workflow continues): %s",
+                        state.get("run_id"),
+                        deployment_result.error_message,
+                    )
+            except Exception as deploy_error:
+                deploy_detail = f"PR merged — ACA deployment error (non-fatal): {deploy_error}"
+                logger.warning(
+                    "ACA deployment raised for build %s (workflow continues): %s",
+                    state.get("run_id"),
+                    deploy_error,
+                )
+
+        self._append_audit_entry(build_state, "DEPLOYING", deploy_detail)
         self._emit_trace_event(
             state["run_id"],
             "DEPLOYING",
             "DEPLOYMENT",
-            {"jira_issue_id": build_state.jira_issue_id},
+            {"jira_issue_id": build_state.jira_issue_id, "deploy_url": deploy_url or ""},
         )
         self._record_log(
             build_state.jira_issue_id,
             LOG_LEVEL_SUCCESS,
             LOG_EVENT_DEPLOYED,
-            "PR merged — build workflow complete, deployment initiated.",
+            deploy_detail,
         )
         self._persist_build_state(state["run_id"], build_state)
         if self._admin_console_store is not None:

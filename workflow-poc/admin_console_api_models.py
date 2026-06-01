@@ -1077,3 +1077,44 @@ class ProductionWorkflowConfigResponse(BaseModel):
     monitoring_provider_type: str
     azure_app_insights_app_id: str
     azure_app_insights_query_window_minutes: int
+
+
+# ── First-run setup wizard request / response models ──────────────────────────
+
+
+class SetupStatusResponse(BaseModel):
+    """Setup wizard status — tells the frontend whether first-run configuration is still needed."""
+
+    setup_required: bool = Field(
+        ..., description="True when an LLM API key has not yet been stored."
+    )
+    reason: str = Field(
+        ..., description="Human-readable explanation of why setup is (or is not) required."
+    )
+    supported_providers: list[str] = Field(
+        default_factory=lambda: ["anthropic", "openai", "gemini"],
+        description="Provider names the setup wizard accepts.",
+    )
+    default_provider: str = Field(
+        "anthropic", description="Pre-selected provider shown in the wizard."
+    )
+    default_model: str = Field(
+        "claude-haiku-4-5-20251001",
+        description="Pre-selected model name shown in the wizard.",
+    )
+
+
+class SetupConfigureLLMRequest(BaseModel):
+    """Inbound payload for the first-run LLM configuration step."""
+
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    provider: str = Field(
+        ..., min_length=1, description="Provider name: anthropic, openai, or gemini."
+    )
+    model_name: str = Field(
+        ..., min_length=1, description="Model identifier (e.g. claude-haiku-4-5-20251001)."
+    )
+    api_key: str = Field(
+        ..., min_length=1, description="Raw API key — stored obfuscated, never logged."
+    )

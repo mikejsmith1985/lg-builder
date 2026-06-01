@@ -154,12 +154,20 @@ def _find_reply_for_checkpoint(
         is_bot = bool(author.get("bot"))
 
         if is_bot:
-            if own_bot_user_id and author_id == own_bot_user_id:
-                continue  # never accept self-replies
+            # Self-reply exclusion is only meaningful when the reader token also POSTS
+            # to the channel. This bridge never posts to Discord (it writes resolutions
+            # to the store), so a message authored by the read token is not a loop risk.
+            # In SimHITL mode the escalation channel is read with DBAI-BossBot's own token
+            # AND DBAI-BossBot is the responder — applying self-exclusion here would skip
+            # exactly the reply we need. So skip the self-check when bot replies are allowed.
             if not allow_bot_replies:
-                continue
+                if own_bot_user_id and author_id == own_bot_user_id:
+                    continue  # never accept self-replies in human-responder (production) mode
+                continue  # in production, ignore all bot messages — humans are the responders
+            # Top-level bot posts are notifications (they carry the checkpoint id but are not
+            # answers); only threaded replies (message_reference set) are real responses.
             if not msg.get("message_reference"):
-                continue  # skip top-level bot posts (those are notifications, not replies)
+                continue
 
         content = str(msg.get("content") or "")
         ref_content = str((msg.get("referenced_message") or {}).get("content") or "")
