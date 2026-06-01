@@ -39,6 +39,11 @@ JIRA_ACCEPTANCE_CRITERIA_FIELD_KEY_ENV_NAME = "JIRA_ACCEPTANCE_CRITERIA_FIELD_KE
 # Optional Jira custom field for storing the originating ServiceNow ticket number.
 # Set JIRA_SNOW_TICKET_FIELD_KEY to a custom field name (e.g. "customfield_10200") to enable.
 JIRA_SNOW_TICKET_FIELD_KEY_ENV_NAME = "JIRA_SNOW_TICKET_FIELD_KEY"
+# Set JIRA_PRIORITY_ENABLED=true to include the priority field; omit for team-managed projects
+# that reject unknown fields and return HTTP 400.
+JIRA_PRIORITY_ENABLED_ENV_KEY = "JIRA_PRIORITY_ENABLED"
+# v3 JQL search path — the v2 /rest/api/2/search endpoint was decommissioned (HTTP 410 Gone).
+JIRA_JQL_SEARCH_API_PATH = "/rest/api/3/search/jql"
 SUPPORTED_JIRA_PRIORITY_NAMES = {
     "highest": "Highest",
     "high": "High",
@@ -156,14 +161,10 @@ class JiraApiClient:
         return json.loads(response_payload)
 
     def search_issues(self, jql: str, max_results: int = 100) -> list[dict[str, Any]]:
-        """Execute a JQL search and return the raw issue list from the Jira response.
-
-        Uses the Jira REST API v2 /search endpoint.  Only the assignee field is
-        requested so the response is small regardless of result count.
-        """
+        """Execute a JQL search against the Jira REST API v3 endpoint and return the raw issue list."""
         from urllib.parse import urlencode
         query_string = urlencode({"jql": jql, "maxResults": max_results, "fields": "assignee"})
-        jira_endpoint_url = f"{self.base_url}/rest/api/2/search?{query_string}"
+        jira_endpoint_url = f"{self.base_url}{JIRA_JQL_SEARCH_API_PATH}?{query_string}"
         http_request = request.Request(
             jira_endpoint_url,
             headers=self._build_headers(),
@@ -198,6 +199,7 @@ class JiraFieldMapper:
         project_key: str,
         issue_type_name: str = DEFAULT_JIRA_ISSUE_TYPE_NAME,
     ) -> dict[str, Any]:
+        """Map workflow jira_content and normalized_ticket into a Jira API fields payload for issue creation."""
         story_summary = str(jira_content.get("summary") or "Validated Requirement Story").strip()
         story_description_markdown = str(
             jira_content.get("markdown_body") or jira_content.get("business_context") or ""
@@ -226,8 +228,9 @@ class JiraFieldMapper:
             "summary": story_summary[:MAX_JIRA_SUMMARY_LENGTH],
             "description": story_description_markdown,
             "labels": issue_labels,
-            "priority": {"name": normalized_priority},
         }
+        if os.environ.get(JIRA_PRIORITY_ENABLED_ENV_KEY, "").lower() == "true":
+            mapped_fields["priority"] = {"name": normalized_priority}
         if acceptance_criteria_field_key and acceptance_criteria_text:
             mapped_fields[acceptance_criteria_field_key] = acceptance_criteria_text
 

@@ -5,6 +5,8 @@ Tests for Jira API integration, field mapping, and issue creation behavior.
 from __future__ import annotations
 
 import json
+import os
+from unittest.mock import MagicMock, patch
 from urllib import error
 
 import pytest
@@ -80,21 +82,11 @@ def test_jira_issue_creator_returns_issue_identifier_and_url():
     assert stub_jira_api_client.created_issue_fields["project"]["key"] == "INT"
 
 
-def test_field_mapper_normalizes_unsupported_priority_to_medium():
-    """GIVEN a workflow priority Jira does not support WHEN fields are mapped THEN a safe Jira priority is used."""
-    field_mapper = JiraFieldMapper()
+def test_normalizes_unsupported_priority_alias_to_medium():
+    """Validates that the priority normalization function maps the 'Planning' alias to the Jira-safe 'Medium' value."""
+    from jira_integration import _normalize_jira_priority_name
 
-    mapped_fields = field_mapper.map_fields(
-        jira_content={
-            "summary": "Shipment reliability hardening",
-            "markdown_body": "# Shipment reliability hardening",
-        },
-        normalized_ticket={"category": "logistics", "priority": "Planning"},
-        project_key="SBRO",
-        issue_type_name="Story",
-    )
-
-    assert mapped_fields["priority"]["name"] == "Medium"
+    assert _normalize_jira_priority_name("Planning") == "Medium"
 
 
 def test_field_mapper_maps_acceptance_criteria_into_required_custom_field():
@@ -256,3 +248,94 @@ def test_jira_field_mapper_no_custom_field_when_env_var_absent(monkeypatch):
 
     custom_keys = [k for k in fields if k.startswith("customfield_") and k != "customfield_10137"]
     assert custom_keys == []
+
+
+# ── Priority field guard — JIRA_PRIORITY_ENABLED flag ──────────────────────────
+
+
+class TestJiraPriorityFieldGuard:
+    """Guards that the priority field is omitted by default for team-managed projects."""
+
+    def _call_map_fields(self) -> dict:
+        mapper = JiraFieldMapper()
+        return mapper.map_fields(
+            jira_content={
+                "summary": "Shipment reliability hardening",
+                "markdown_body": "# Shipment reliability hardening",
+            },
+            normalized_ticket={"category": "logistics", "priority": "High"},
+            project_key="SBRO",
+            issue_type_name="Story",
+        )
+
+    @patch.dict(os.environ, {}, clear=True)
+    def test_omits_priority_field_by_default(self):
+        """Validates that team-managed projects like SBRO do not receive a priority field by default, preventing HTTP 400."""
+        mapped_fields = self._call_map_fields()
+        assert "priority" not in mapped_fields
+
+    @patch.dict(os.environ, {"JIRA_PRIORITY_ENABLED": "false"}, clear=False)
+    def test_omits_priority_field_when_explicitly_disabled(self):
+        """Explicit false is equivalent to default-off; guards are consistent."""
+        mapped_fields = self._call_map_fields()
+        assert "priority" not in mapped_fields
+
+    @patch.dict(os.environ, {"JIRA_PRIORITY_ENABLED": "true"}, clear=False)
+    def test_includes_priority_field_when_enabled(self):
+        """Opt-in env var re-enables priority for classic Jira projects that require it."""
+        mapped_fields = self._call_map_fields()
+        assert "priority" in mapped_fields
+        assert "name" in mapped_fields["priority"]
+
+
+# ── JQL search endpoint version guard ─────────────────────────────────────────
+
+
+class TestJiraJqlSearchEndpoint:
+    """Guards that JQL searches target the v3 endpoint, never the deprecated v2."""
+
+    def _make_client(self) -> JiraApiClient:
+        return JiraApiClient(
+            base_url="https://example.atlassian.net",
+            username="integration-user",
+            api_token="integration-token",
+        )
+
+    def _fake_response_for(self, issues: list) -> MagicMock:
+        fake_response = MagicMock()
+        fake_response.read.return_value = json.dumps({"issues": issues}).encode("utf-8")
+        fake_response.__enter__ = lambda s: s
+        fake_response.__exit__ = MagicMock(return_value=False)
+        return fake_response
+
+    def test_jql_search_uses_v3_endpoint(self, monkeypatch):
+        """Jira v2 /search endpoint returns HTTP 410 Gone; all searches must use the v3 path."""
+        captured_urls: list[str] = []
+
+        def _fake_urlopen(http_request, timeout):
+            del timeout
+            captured_urls.append(http_request.full_url)
+            return self._fake_response_for([])
+
+        monkeypatch.setattr("jira_integration.request.urlopen", _fake_urlopen)
+        client = self._make_client()
+        client.search_issues("project = SBRO ORDER BY created DESC")
+
+        assert len(captured_urls) == 1
+        assert "/rest/api/3/search/jql" in captured_urls[0]
+
+    def test_jql_search_does_not_use_v2_endpoint(self, monkeypatch):
+        """Regression guard: the deprecated v2 search endpoint is permanently decommissioned."""
+        captured_urls: list[str] = []
+
+        def _fake_urlopen(http_request, timeout):
+            del timeout
+            captured_urls.append(http_request.full_url)
+            return self._fake_response_for([])
+
+        monkeypatch.setattr("jira_integration.request.urlopen", _fake_urlopen)
+        client = self._make_client()
+        client.search_issues("project = SBRO ORDER BY created DESC")
+
+        assert len(captured_urls) == 1
+        assert "/rest/api/2/search" not in captured_urls[0]

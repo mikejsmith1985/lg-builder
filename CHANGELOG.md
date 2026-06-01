@@ -311,5 +311,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Updated the Docker image, entrypoint, compose settings, and team setup guides to support `demo`, `runner`, `full`, and `tui` startup modes
 
 ### Fixed
+- Jira integration: guard `priority` field behind `JIRA_PRIORITY_ENABLED` env var; team-managed projects (e.g. SBRO) return HTTP 400 if priority is sent (issue #28)
+- Jira integration: update JQL search endpoint from deprecated `/rest/api/2/search` to `/rest/api/3/search/jql` (issue #28)
+- Test suite: move module-level `os.environ` mutations in `test_e2e_simhitl_scenarios.py` into a module-scoped autouse fixture to prevent collection-time env var bleed causing 4 unrelated test failures (issue #28)
 
 ### Removed

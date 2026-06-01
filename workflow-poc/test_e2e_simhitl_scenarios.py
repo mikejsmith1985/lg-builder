@@ -63,14 +63,6 @@ from uuid import uuid4
 
 import pytest
 
-# ── Environment bootstrap (before any module import that reads env) ────────────
-
-os.environ.setdefault("JIRA_BASE_URL", "https://mikejsmith1985.atlassian.net")
-os.environ.setdefault("JIRA_PROJECT_KEY", "ACRP")
-os.environ.setdefault("INTEGRATION_MODE", "rest")
-# customfield_10137 (acceptance criteria) is not on the ACRP project screen — suppress it
-os.environ["JIRA_ACCEPTANCE_CRITERIA_FIELD_KEY"] = ""
-
 # ── Project imports ────────────────────────────────────────────────────────────
 
 from admin_console_models import BuildWorkflowConfig, ProductionWorkflowConfig
@@ -97,6 +89,29 @@ from sim_hitl import run_sim_hitl_pass
 from sla_enforcement import escalate_pending_checkpoints, enforce_pending_checkpoint_sla
 
 logger = logging.getLogger(__name__)
+
+
+# ── Env-var isolation fixture ──────────────────────────────────────────────────
+
+
+@pytest.fixture(autouse=True, scope="module")
+def isolate_simhitl_env_vars():
+    """Isolates env var mutations required by SimHITL e2e tests to this module only, preventing bleed into other test modules collected in the same pytest session."""
+    saved_values = {
+        "JIRA_BASE_URL": os.environ.get("JIRA_BASE_URL"),
+        "JIRA_ACCEPTANCE_CRITERIA_FIELD_KEY": os.environ.get("JIRA_ACCEPTANCE_CRITERIA_FIELD_KEY"),
+    }
+    os.environ.setdefault("JIRA_BASE_URL", "https://mikejsmith1985.atlassian.net")
+    os.environ.setdefault("JIRA_PROJECT_KEY", "ACRP")
+    os.environ.setdefault("INTEGRATION_MODE", "rest")
+    os.environ["JIRA_ACCEPTANCE_CRITERIA_FIELD_KEY"] = ""
+    yield
+    for env_key, original_value in saved_values.items():
+        if original_value is None:
+            os.environ.pop(env_key, None)
+        else:
+            os.environ[env_key] = original_value
+
 
 # ── Constants ─────────────────────────────────────────────────────────────────
 
