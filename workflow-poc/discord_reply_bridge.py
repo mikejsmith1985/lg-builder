@@ -137,6 +137,11 @@ class DiscordReplyBridge:
         self.reply_source_platform = "discord"
         # Track message IDs already handled as clarifications to avoid re-posting on each poll.
         self._processed_clarification_message_ids: set[str] = set()
+        # Track (checkpoint_id, reply_message_id) pairs already sent to the LLM classifier, so a
+        # stale reply for a still-pending checkpoint is not re-classified on every poll. Without
+        # this, leftover replies in the channel (e.g. from a previous run) make an expensive LLM
+        # call each cycle and starve the runner's other work.
+        self._classified_reply_keys: set[str] = set()
         # Cached bot user ID — populated on first use to exclude self-replies in test mode.
         self._own_bot_user_id: str | None = None
 
@@ -168,6 +173,19 @@ class DiscordReplyBridge:
         except Exception as log_error:
             logger.debug("Execution log write failed: %s", log_error)
 
+    def _should_classify_reply(
+        self, checkpoint_payload: dict[str, Any], checkpoint_id: str, reply_message_id: str
+    ) -> bool:
+        """Return False if this exact (checkpoint, reply) pair was already classified.
+
+        This prevents the same stale leftover reply from being re-sent to the LLM on every poll
+        (which starved the runner). It deliberately does NOT skip based on the checkpoint's
+        resolved status: a NEWER reply (different message id) must still be classified so the
+        latest-response / reopen policies in _can_apply_reply can override a prior decision.
+        The checkpoint_payload is accepted for future policy use and signature stability.
+        """
+        return f"{checkpoint_id}:{reply_message_id}" not in self._classified_reply_keys
+
     def refresh_checkpoint_resolution(self, checkpoint_directory: str, checkpoint_id: str) -> bool:
         """Update a pending checkpoint file from the latest matching Discord reply."""
         logger.debug("Polling Discord for replies to checkpoint %s.", checkpoint_id)
@@ -187,6 +205,13 @@ class DiscordReplyBridge:
 
         if checkpoint_payload is None:
             return False
+
+        # Guard against redundant work before the expensive LLM call: skip checkpoints that are
+        # already resolved, and skip a (checkpoint, reply) pair that has already been classified
+        # (a stale reply for a still-pending checkpoint must not be re-classified every poll).
+        if not self._should_classify_reply(checkpoint_payload, checkpoint_id, matching_reply.message_id):
+            return False
+        self._classified_reply_keys.add(f"{checkpoint_id}:{matching_reply.message_id}")
 
         # Refine the keyword-derived status with LLM intent classification when an LLM is
         # configured. Returns None for clarification requests and ambiguous messages — the
@@ -868,6 +893,8 @@ class TeamsReplyBridge(DiscordReplyBridge):
         self.llm_text_client = llm_text_client
         self.reply_source_platform = "teams"
         self._processed_clarification_message_ids: set[str] = set()
+        # Same redundant-classification guard as the Discord bridge (see DiscordReplyBridge).
+        self._classified_reply_keys: set[str] = set()
 
     def _fetch_recent_channel_messages(self) -> list[dict[str, Any]]:
         """Fetch recent root-level channel messages from Microsoft Graph."""
