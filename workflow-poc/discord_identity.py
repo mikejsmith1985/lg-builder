@@ -23,6 +23,10 @@ logger = logging.getLogger(__name__)
 # Discord "who am I" endpoint — returns the bot account the token authenticates as.
 DISCORD_WHOAMI_URL = "https://discord.com/api/v10/users/@me"
 
+# Discord's API (behind Cloudflare) rejects requests that omit a User-Agent with HTTP 403,
+# so identity verification MUST send a descriptive one.
+DISCORD_API_USER_AGENT = "DBAI-Harness (https://github.com/smithbros/ai-transformation-vision, 1.0)"
+
 # Expected SimHITL bot usernames per role (the names registered in the Discord app portal).
 EXPECTED_TESTBOT_USERNAME = "DBAI-TestBot"
 EXPECTED_BOSSBOT_USERNAME = "DBAI-BossBot"
@@ -41,7 +45,8 @@ def is_sim_hitl_mode(environ: Optional[dict] = None) -> bool:
 def _default_fetch_username(bot_token: str) -> str:
     """Call Discord /users/@me with the bot token and return its username."""
     request = urllib.request.Request(
-        DISCORD_WHOAMI_URL, headers={"Authorization": f"Bot {bot_token}"}
+        DISCORD_WHOAMI_URL,
+        headers={"Authorization": f"Bot {bot_token}", "User-Agent": DISCORD_API_USER_AGENT},
     )
     with urllib.request.urlopen(request, timeout=10) as response:  # noqa: S310 - fixed Discord URL
         payload = json.loads(response.read().decode("utf-8"))
@@ -60,26 +65,27 @@ def verify_bot_identity(
     Args:
         bot_token: The Discord bot token to verify.
         expected_username: The username the token MUST belong to (e.g. "DBAI-TestBot").
-        fail_fast: When True, a mismatch or an un-resolvable token raises
-            DiscordIdentityError so the process stops instead of running under the wrong
-            identity. When False, it only logs a warning and returns what it found.
+        fail_fast: When True, a CONFIRMED mismatch (the token belongs to a different bot)
+            raises DiscordIdentityError so the process stops instead of running under the
+            wrong identity. A fetch FAILURE (Discord unreachable) is never fatal — it only
+            warns and returns None, so a transient network blip cannot crash the stack.
         fetch_username: Injectable resolver (defaults to a real Discord API call).
 
     Returns:
-        The resolved username, or None when it could not be fetched and fail_fast is False.
+        The resolved username, or None when it could not be fetched.
 
     Raises:
-        DiscordIdentityError: On mismatch or fetch failure when fail_fast is True.
+        DiscordIdentityError: Only on a confirmed identity mismatch when fail_fast is True.
     """
     try:
         actual_username = fetch_username(bot_token)
     except Exception as fetch_error:
-        failure_message = (
-            f"Could not verify Discord bot identity (expected {expected_username!r}): {fetch_error}"
+        # Could not determine the identity — this is not proof of a wrong bot, so do not
+        # crash even under fail_fast; a confirmed mismatch below is the only fatal case.
+        logger.warning(
+            "Could not verify Discord bot identity (expected %r): %s. Continuing without "
+            "verification.", expected_username, fetch_error,
         )
-        if fail_fast:
-            raise DiscordIdentityError(failure_message) from fetch_error
-        logger.warning(failure_message)
         return None
 
     if actual_username != expected_username:

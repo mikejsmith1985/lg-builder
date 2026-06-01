@@ -59,27 +59,21 @@ def test_verify_bot_identity_warns_but_returns_on_mismatch_when_not_fail_fast():
     assert resolved == "GithubLink"
 
 
-def test_verify_bot_identity_raises_on_fetch_failure_when_fail_fast():
+def test_verify_bot_identity_does_not_raise_on_fetch_failure_even_when_fail_fast():
+    # A fetch failure is NOT proof of a wrong bot — it must never crash the stack (a transient
+    # Discord/network blip should not take down the runners). Only a confirmed mismatch is fatal.
     def _raise(_token):
         raise ConnectionError("discord unreachable")
 
-    with pytest.raises(identity.DiscordIdentityError):
+    assert (
         identity.verify_bot_identity(
-            "token-x",
-            identity.EXPECTED_TESTBOT_USERNAME,
-            fail_fast=True,
-            fetch_username=_raise,
+            "token-x", identity.EXPECTED_TESTBOT_USERNAME, fail_fast=True, fetch_username=_raise
         )
-
-
-def test_verify_bot_identity_returns_none_on_fetch_failure_when_not_fail_fast():
-    def _raise(_token):
-        raise ConnectionError("discord unreachable")
-
-    resolved = identity.verify_bot_identity(
-        "token-x",
-        identity.EXPECTED_TESTBOT_USERNAME,
-        fail_fast=False,
-        fetch_username=_raise,
+        is None
     )
-    assert resolved is None
+    assert (
+        identity.verify_bot_identity(
+            "token-x", identity.EXPECTED_TESTBOT_USERNAME, fail_fast=False, fetch_username=_raise
+        )
+        is None
+    )
