@@ -35,6 +35,12 @@ from admin_console_models import (
     WorkflowStopResponse,
 )
 from admin_console_store import AdminConsoleStore
+from discord_identity import (
+    EXPECTED_BOSSBOT_USERNAME,
+    EXPECTED_TESTBOT_USERNAME,
+    is_sim_hitl_mode,
+    verify_bot_identity,
+)
 from llm_text_client import TextLlmClient, build_text_llm_client_from_environment
 
 logger = logging.getLogger(__name__)
@@ -992,10 +998,22 @@ def build_discord_reply_bridge_from_environment() -> DiscordReplyBridge | None:
     (e.g. the DBAI-TestBot SimHITL bot in POC mode).  The bridge's own messages are
     always excluded regardless of this flag so there is no risk of a self-reply loop.
     """
-    bot_token = (os.getenv("DISCORD_BOT_TOKEN") or os.getenv("DBAI_TESTBOT", "")).strip()
+    # Resolve DBAI-TestBot's token by preference: the vault-injected DBAI_TESTBOT, then the
+    # team.env DISCORD_TEST_BOT_TOKEN (also DBAI-TestBot), and only as a last resort the legacy
+    # DISCORD_BOT_TOKEN — which has historically carried a stale/wrong (GithubLink) token.
+    bot_token = (
+        os.getenv("DBAI_TESTBOT")
+        or os.getenv("DISCORD_TEST_BOT_TOKEN")
+        or os.getenv("DISCORD_BOT_TOKEN", "")
+    ).strip()
     channel_id = os.getenv("DISCORD_CHANNEL_ID", "").strip()
     if not bot_token or not channel_id:
         return None
+    # Fail fast in SimHITL mode if the token does not belong to DBAI-TestBot — a wrong
+    # identity (e.g. a leftover GithubLink bot) must stop the run, not silently post as
+    # the wrong account in poc-chat.
+    if is_sim_hitl_mode():
+        verify_bot_identity(bot_token, EXPECTED_TESTBOT_USERNAME, fail_fast=True)
     allow_bot_replies = os.getenv("DISCORD_TEST_ALLOW_BOT_REPLIES", "").lower() in ("1", "true", "yes")
     allow_self_replies = os.getenv("DISCORD_ALLOW_SELF_REPLY", "").lower() in ("1", "true", "yes")
     admin_console_store = _build_admin_console_store_from_environment()
@@ -1024,6 +1042,9 @@ def build_escalation_discord_reply_bridge_from_environment() -> DiscordReplyBrid
     channel_id = os.getenv("DISCORD_ESCALATION_CHANNEL_ID", "").strip()
     if not bot_token or not channel_id:
         return None
+    # Fail fast in SimHITL mode if the escalation token does not belong to DBAI-BossBot.
+    if is_sim_hitl_mode():
+        verify_bot_identity(bot_token, EXPECTED_BOSSBOT_USERNAME, fail_fast=True)
     # In POC SimHITL mode DBAI-BossBot posts the reply — allow bot replies on this bridge.
     allow_bot_replies = os.getenv("DISCORD_TEST_ALLOW_BOT_REPLIES", "").lower() in ("1", "true", "yes")
     allow_self_replies = os.getenv("DISCORD_ALLOW_SELF_REPLY", "").lower() in ("1", "true", "yes")

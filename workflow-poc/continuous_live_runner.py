@@ -26,6 +26,8 @@ from admin_console_notifications import (
     build_escalation_notifier_from_environment,
 )
 from admin_console_store import AdminConsoleStore
+from discord_identity import is_sim_hitl_mode
+from sim_hitl_e2e import build_sim_hitl_poll_query
 from agent_service import AgentServiceConfig, AgentType
 from agent_services import GapAgentService, IntakeAgentService, JiraAgentService, ValidatorAgentService
 from checkpoint_maintenance import resolve_retention_days, run_checkpoint_maintenance
@@ -1141,6 +1143,15 @@ async def run_continuous_live_runner(
             "Could not load ServiceNow polling query settings from admin store; using defaults: %s",
             load_error,
         )
+
+    # Test-data isolation: in SimHITL mode, restrict the poll to incidents this harness created
+    # (tagged with the SIM_HITL_E2E correlation id) so ambient/foreign ServiceNow incidents can
+    # never be picked up and answered with the fixed SimHITL persona reply.
+    if is_sim_hitl_mode():
+        scoped_poll_query_filter = build_sim_hitl_poll_query(effective_poll_query_filter, is_sim_hitl_mode=True)
+        if scoped_poll_query_filter != effective_poll_query_filter:
+            logger.info("SimHITL mode: scoping ServiceNow poll to test-tagged incidents (%s).", scoped_poll_query_filter)
+        effective_poll_query_filter = scoped_poll_query_filter
 
     processed_ticket_identifiers: set[str] = set()
     resolved_checkpoint_directory = resolve_checkpoint_directory(checkpoint_directory)

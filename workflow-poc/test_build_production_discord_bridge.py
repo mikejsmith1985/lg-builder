@@ -288,7 +288,12 @@ class TestFactory:
     def test_returns_bridge_when_configured(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             store = _make_store(tmpdir)
+            # Clear the higher-precedence token vars so this exercises the legacy
+            # DISCORD_BOT_TOKEN fallback deterministically (no ambient leakage).
             env = {
+                "SIM_HITL_MODE": "",
+                "DBAI_TESTBOT": "",
+                "DISCORD_TEST_BOT_TOKEN": "",
                 "DISCORD_BOT_TOKEN": "fake-token",
                 "DISCORD_CHANNEL_ID": "123456789",
                 "DISCORD_TEST_ALLOW_BOT_REPLIES": "true",
@@ -299,6 +304,23 @@ class TestFactory:
             assert bridge._primary_token == "fake-token"
             assert bridge._primary_channel == "123456789"
             assert bridge._allow_bot_replies is True
+
+    def test_primary_token_prefers_dbai_testbot_over_legacy_discord_bot_token(self):
+        # Robust precedence: the correctly-named DBAI_TESTBOT must win over the legacy
+        # DISCORD_BOT_TOKEN, so a stale DISCORD_BOT_TOKEN can never hijack the bridge.
+        with tempfile.TemporaryDirectory() as tmpdir:
+            store = _make_store(tmpdir)
+            env = {
+                "SIM_HITL_MODE": "",
+                "DBAI_TESTBOT": "dbai-testbot-token",
+                "DISCORD_TEST_BOT_TOKEN": "team-env-testbot-token",
+                "DISCORD_BOT_TOKEN": "legacy-githublink-token",
+                "DISCORD_CHANNEL_ID": "123456789",
+            }
+            with patch.dict("os.environ", env):
+                bridge = build_discord_bridge_from_environment(store)
+            assert bridge is not None
+            assert bridge._primary_token == "dbai-testbot-token"
 
     def test_escalation_token_from_boss_nass_bot_token(self):
         with tempfile.TemporaryDirectory() as tmpdir:

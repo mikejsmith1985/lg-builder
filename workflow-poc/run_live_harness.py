@@ -390,8 +390,52 @@ def _parse_command_line_arguments(argument_list: Optional[list[str]] = None) -> 
         action="store_true",
         help="Make the initial build genuinely deploy the buggy hello-world (missing '!') so real App Insights detects the defect. Implies --sim-build.",
     )
+    argument_parser.add_argument(
+        "--reset",
+        action="store_true",
+        help="Reset to a clean baseline (clear local run state + close this harness's test incidents) and exit, without launching.",
+    )
     argument_parser.add_argument("--admin-api-port", type=int, default=8000, help="Port for the admin API (default 8000).")
     return argument_parser.parse_args(argument_list)
+
+
+def perform_reset(workflow_poc_directory: Path, repository_root: Path) -> int:
+    """Reset the harness to a clean baseline so the next drive starts from known-clean state.
+
+    Clears the local DB run state + pending checkpoints, then closes the ServiceNow incidents this
+    harness created (by correlation tag). Foreign/real incidents are never touched.
+    """
+    import harness_reset
+    from admin_console_store import AdminConsoleStore
+
+    base_environment = dict(os.environ)
+    for variable_name, variable_value in load_team_env_file(repository_root / "team.env").items():
+        base_environment.setdefault(variable_name, variable_value)
+
+    store = AdminConsoleStore()
+    checkpoint_directory = base_environment.get("HITL_CHECKPOINTS_DIR") or str(workflow_poc_directory / ".hitl_checkpoints")
+    local_summary = harness_reset.clear_local_run_state(store, checkpoint_directory)
+    print("Local run state cleared:")
+    for summary_key, summary_value in local_summary.items():
+        print(f"  {summary_key}: {summary_value}")
+
+    instance_url = base_environment.get("SERVICE_NOW_INSTANCE_URL") or base_environment.get("SNOW_DEV_ADMIN_URL", "")
+    username = base_environment.get("SERVICE_NOW_USERNAME") or base_environment.get("SNOW_DEV_ADMIN_USERNAME", "")
+    password = base_environment.get("SERVICE_NOW_PASSWORD") or base_environment.get("SNOW_DEV_ADMIN_PASSWORD", "")
+    if instance_url and username and password:
+        try:
+            snow_summary = harness_reset.close_tagged_servicenow_incidents(instance_url, username, password)
+            print(
+                f"ServiceNow test incidents: matched={snow_summary['matched']} "
+                f"closed={len(snow_summary['closed'])} failed={len(snow_summary['failed'])}"
+            )
+            if snow_summary["closed"]:
+                print(f"  closed: {', '.join(snow_summary['closed'])}")
+        except Exception as snow_error:
+            print(f"WARNING: could not close ServiceNow test incidents: {snow_error}", file=sys.stderr)
+    else:
+        print("ServiceNow credentials not found in env/team.env — skipped incident close.", file=sys.stderr)
+    return 0
 
 
 def main(argument_list: Optional[list[str]] = None) -> int:
@@ -399,6 +443,8 @@ def main(argument_list: Optional[list[str]] = None) -> int:
     parsed_arguments = _parse_command_line_arguments(argument_list)
     workflow_poc_directory = Path(__file__).resolve().parent
     repository_root = workflow_poc_directory.parent
+    if parsed_arguments.reset:
+        return perform_reset(workflow_poc_directory, repository_root)
     # --introduce-defect implies --sim-build: there is no buggy deploy to detect unless the
     # build phase actually deploys the hello-world app.
     is_sim_build_enabled = parsed_arguments.sim_build or parsed_arguments.introduce_defect
