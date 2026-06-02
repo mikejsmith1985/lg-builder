@@ -118,6 +118,30 @@ services:
         condition: service_completed_successfully
     restart: unless-stopped
 
+  # Production workflow runner — drives production runs through verification,
+  # monitoring scan, and defect detection. Spawns bug-fix intake runs when
+  # the monitoring provider surfaces a failed_request.
+  production-runner:
+    build:
+      context: ./workflow-poc
+      dockerfile: Dockerfile
+    container_name: production-runner
+    entrypoint: ["python", "production_workflow_runner.py"]
+    env_file:
+      - team.env
+    environment:
+      ADMIN_CONSOLE_DB_PATH: /data/admin.sqlite3
+      PYTHONUNBUFFERED: "1"
+    volumes:
+      - admin_db:/data
+      - workflow_checkpoints:/app/.hitl_checkpoints
+    depends_on:
+      admin-api:
+        condition: service_healthy
+      db-init:
+        condition: service_completed_successfully
+    restart: unless-stopped
+
 # Named volumes for persistent data
 volumes:
   admin_db:
