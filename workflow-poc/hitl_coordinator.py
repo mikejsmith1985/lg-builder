@@ -266,8 +266,18 @@ class HITLCoordinator:
             except (json.JSONDecodeError, TypeError):
                 pass
 
-            ticket_id = str(checkpoint_state.get("ticket_id") or checkpoint.task_name).strip()
-            raw_title = str(checkpoint_state.get("raw_title") or "").strip()
+            # intake workflows set ticket_id/raw_title; build/production workflows
+            # use intake_ticket_id and jira_issue_id — try all variants.
+            ticket_id = str(
+                checkpoint_state.get("ticket_id")
+                or checkpoint_state.get("intake_ticket_id")
+                or checkpoint.task_name
+            ).strip()
+            raw_title = str(
+                checkpoint_state.get("raw_title")
+                or checkpoint_state.get("jira_issue_id")
+                or ""
+            ).strip()
             workflow_name = f"{ticket_id} — {raw_title}" if raw_title else ticket_id
 
             custom_summary = checkpoint_state.get("_checkpoint_summary", "")

@@ -110,6 +110,7 @@ services:
     volumes:
       - admin_db:/data
       - workflow_checkpoints:/app/.hitl_checkpoints
+      - build_workflow_state:/app/.build_workflow_state
     depends_on:
       admin-api:
         condition: service_healthy
@@ -122,4 +123,6 @@ volumes:
   admin_db:
     driver: local
   workflow_checkpoints:
+    driver: local
+  build_workflow_state:
     driver: local

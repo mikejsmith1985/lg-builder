@@ -422,7 +422,7 @@ class BuildWorkflowOrchestrator:
                 {"developer": build_state.assigned_developer},
             )
             self._record_log(
-                build_state.jira_issue_id,
+                build_state.intake_ticket_id,
                 LOG_LEVEL_INFO,
                 LOG_EVENT_BUILD_ASSIGNED,
                 f"Developer assigned: {build_state.assigned_developer}",
@@ -581,7 +581,7 @@ class BuildWorkflowOrchestrator:
                 {"pr_url": pr_url},
             )
             self._record_log(
-                build_state.jira_issue_id,
+                build_state.intake_ticket_id,
                 LOG_LEVEL_INFO,
                 LOG_EVENT_PR_SUBMITTED,
                 f"Pull request submitted: {pr_url}",
@@ -657,7 +657,7 @@ class BuildWorkflowOrchestrator:
                 {"decision": raw_decision},
             )
             self._record_log(
-                build_state.jira_issue_id,
+                build_state.intake_ticket_id,
                 LOG_LEVEL_SUCCESS if raw_decision == "approve" else LOG_LEVEL_WARNING,
                 LOG_EVENT_PR_REVIEWED,
                 f"PR review decision: {raw_decision}",

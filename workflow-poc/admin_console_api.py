@@ -2729,6 +2729,15 @@ _STAGE_BY_EVENT_TYPE: dict[str, str] = {
     "checkpoint_resolved": "hitl",
     "clarification_sent": "hitl",
     "sla_breach": "hitl",
+    # Build phase events (logged by build_workflow_orchestrator)
+    "build_assigned": "build",
+    "ai_plan_generated": "build",
+    "pr_submitted": "build",
+    "pr_reviewed": "build",
+    "merged": "build",
+    "deployed": "production",
+    "defect_detected": "production",
+    "production_verified": "production",
 }
 
 _STATUS_BY_LEVEL: dict[str, str] = {
