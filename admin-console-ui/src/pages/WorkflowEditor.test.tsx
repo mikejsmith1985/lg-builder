@@ -92,6 +92,10 @@ const { mockAdminConfig } = vi.hoisted(() => {
 vi.mock('../api/client', () => ({
   getAdminConfig: vi.fn().mockResolvedValue(mockAdminConfig),
   saveWorkflowFullDefinition: vi.fn().mockResolvedValue(mockAdminConfig),
+  // Template Gallery rendered at the top of the editor — return no templates by default
+  // so existing editor assertions are unaffected (the gallery renders nothing when empty).
+  getWorkflowTemplates: vi.fn().mockResolvedValue([]),
+  applyWorkflowTemplate: vi.fn().mockResolvedValue(mockAdminConfig),
   // Kept for backward compat — not called by the new WorkflowEditor
   saveValidationConfig: vi.fn().mockResolvedValue({}),
   saveWorkflowBlueprintConfig: vi.fn().mockResolvedValue({}),

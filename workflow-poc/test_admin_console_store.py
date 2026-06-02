@@ -273,3 +273,124 @@ def test_field_mapping_config_survives_store_restart():
         )
         restored = AdminConsoleStore(database_path=db_path).get_field_mapping_config()
         assert restored.snow_write_fields[0].snow_field_name == "u_jira_key"
+
+
+# ── Workflow template gallery ──────────────────────────────────────────────────
+
+
+def test_store_seeds_four_builtin_templates_on_init():
+    """GIVEN a fresh store WHEN it initializes THEN the four built-in templates are present."""
+    with tempfile.TemporaryDirectory() as tmp:
+        store = AdminConsoleStore(database_path=f"{tmp}/admin.sqlite3")
+
+        templates = store.list_workflow_templates()
+
+        template_ids = {template.template_id for template in templates}
+        assert template_ids == {
+            "sdlc_feature_delivery",
+            "itsm_incident_response",
+            "bpa_approval",
+            "customer_request",
+        }
+        assert all(template.is_builtin for template in templates)
+
+
+def test_seed_builtin_templates_is_idempotent_and_refreshes():
+    """GIVEN built-in templates already seeded WHEN re-seeded THEN the count stays four (no duplicates)."""
+    with tempfile.TemporaryDirectory() as tmp:
+        db_path = f"{tmp}/admin.sqlite3"
+        store = AdminConsoleStore(database_path=db_path)
+
+        store.seed_builtin_templates()
+        store.seed_builtin_templates()
+
+        assert len(store.list_workflow_templates()) == 4
+        # A second store opening the same DB (simulating a redeploy) also stays at four.
+        assert len(AdminConsoleStore(database_path=db_path).list_workflow_templates()) == 4
+
+
+def test_get_workflow_template_returns_named_template_and_none_for_unknown():
+    """GIVEN seeded templates WHEN fetched by ID THEN the right template returns; unknown IDs return None."""
+    with tempfile.TemporaryDirectory() as tmp:
+        store = AdminConsoleStore(database_path=f"{tmp}/admin.sqlite3")
+
+        sdlc = store.get_workflow_template("sdlc_feature_delivery")
+        assert sdlc is not None
+        assert sdlc.name == "Software Feature Delivery"
+        assert "workflow_blueprint" in sdlc.config
+
+        assert store.get_workflow_template("does_not_exist") is None
+
+
+def test_apply_workflow_template_writes_all_sections_and_preserves_credentials():
+    """GIVEN an active config holding operator credentials WHEN a template is applied
+    THEN the structural sections are overwritten but the ServiceNow/Jira credentials survive."""
+    from admin_console_models import (
+        AdminConsoleConfig,
+        JiraConnectionConfig,
+        ServiceNowConnectionConfig,
+    )
+
+    with tempfile.TemporaryDirectory() as tmp:
+        store = AdminConsoleStore(database_path=f"{tmp}/admin.sqlite3")
+        store.upsert_full_config(
+            AdminConsoleConfig(
+                config_id="default",
+                config_name="operator-config",
+                servicenow=ServiceNowConnectionConfig(
+                    instance_url="https://acme.service-now.com",
+                    username="svc_account",
+                    password="super-secret",
+                ),
+                jira=JiraConnectionConfig(
+                    base_url="https://acme.atlassian.net",
+                    username="bot@acme.com",
+                    api_token="jira-secret-token",
+                ),
+            )
+        )
+
+        applied_config = store.apply_workflow_template("bpa_approval")
+
+        # Structural section came from the BPA template (straight-through, no HITL path).
+        assert applied_config.workflow_blueprint.is_not_ready_path_enabled is False
+        # Operator credentials are preserved, never wiped by the template.
+        assert applied_config.servicenow is not None
+        assert applied_config.servicenow.password == "super-secret"
+        assert applied_config.jira is not None
+        assert applied_config.jira.api_token == "jira-secret-token"
+        # Build and production configs were written from the template.
+        assert store.get_build_workflow_config().ai_planning_enabled is False
+        assert store.get_production_workflow_config().monitoring_enabled is False
+        # The active-config identity is preserved (same row updated in place).
+        assert store.get_active_config().config_id == "default"
+
+
+def test_apply_workflow_template_preserves_existing_github_token():
+    """GIVEN a stored GitHub token WHEN a template is applied THEN the secret token is preserved."""
+    from admin_console_models import AdminConsoleConfig, BuildWorkflowConfig
+
+    with tempfile.TemporaryDirectory() as tmp:
+        store = AdminConsoleStore(database_path=f"{tmp}/admin.sqlite3")
+        store.upsert_full_config(AdminConsoleConfig(config_id="default", config_name="cfg"))
+        store.save_build_workflow_config(
+            BuildWorkflowConfig(github_api_token="ghp_secret", github_repo_url="https://github.com/acme/app")
+        )
+
+        store.apply_workflow_template("sdlc_feature_delivery")
+
+        build_config = store.get_build_workflow_config()
+        assert build_config.github_api_token == "ghp_secret"
+        assert build_config.github_repo_url == "https://github.com/acme/app"
+        # Template structural fields still applied on top of the preserved secret.
+        assert build_config.ai_planning_enabled is True
+
+
+def test_apply_unknown_workflow_template_raises_key_error():
+    """GIVEN no matching template WHEN apply is called THEN a KeyError is raised."""
+    import pytest
+
+    with tempfile.TemporaryDirectory() as tmp:
+        store = AdminConsoleStore(database_path=f"{tmp}/admin.sqlite3")
+        with pytest.raises(KeyError):
+            store.apply_workflow_template("nonexistent_template")

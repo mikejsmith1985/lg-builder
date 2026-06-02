@@ -68,6 +68,7 @@ from admin_console_api_models import (
     WorkflowBlueprintConfigRequest,
     WorkflowBlueprintConfigResponse,
     WorkflowFullDefinitionRequest,
+    WorkflowTemplateResponse,
     PipelineEventResponse,
     PipelineWorkItemResponse,
     WatcherRequest,
@@ -1702,6 +1703,45 @@ async def get_full_config(store: StoreDep) -> FullConfigResponse:
     logger.info("GET /api/config")
     active_config = _get_or_create_default_full_config(store)
     return _full_config_to_response(active_config)
+
+
+# ── Workflow template gallery endpoints ────────────────────────────────────────
+
+
+@app.get("/api/config/workflow-templates", response_model=list[WorkflowTemplateResponse])
+async def list_workflow_templates(store: StoreDep) -> list[WorkflowTemplateResponse]:
+    """List the pre-built workflow templates available in the Template Gallery."""
+    logger.info("GET /api/config/workflow-templates")
+    return [
+        WorkflowTemplateResponse(
+            template_id=template.template_id,
+            name=template.name,
+            category=template.category,
+            description=template.description,
+            icon=template.icon,
+            is_builtin=template.is_builtin,
+        )
+        for template in store.list_workflow_templates()
+    ]
+
+
+@app.post("/api/config/workflow-templates/{template_id}/apply", response_model=FullConfigResponse)
+async def apply_workflow_template(template_id: str, store: StoreDep) -> FullConfigResponse:
+    """Apply a Template Gallery template to the active configuration and return the result.
+
+    Templates carry only structural settings, so the operator's existing connection
+    credentials are preserved. Returns the merged configuration so the Workflow Builder
+    can refresh its draft immediately from the response.
+    """
+    logger.info("POST /api/config/workflow-templates/%s/apply", template_id)
+    try:
+        merged_config = store.apply_workflow_template(template_id)
+    except KeyError:
+        raise HTTPException(
+            status_code=404,
+            detail=f"No workflow template found with id '{template_id}'.",
+        )
+    return _full_config_to_response(merged_config)
 
 
 @app.put("/api/config/servicenow", response_model=ServiceNowConfigResponse)

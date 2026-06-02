@@ -1115,3 +1115,48 @@ class AdminConsoleConfig:
             workflow_blueprint=workflow_blueprint,
             notification_channels=channels,
         )
+
+
+# ── Workflow template gallery models ──────────────────────────────────────────
+# A workflow template is a pre-built, one-click configuration shown in the Template
+# Gallery. It bundles the *structural* workflow settings (blueprint, validation,
+# runner timing, runtime policy, build pipeline, production monitoring) but never
+# carries credentials — secrets stay with the operator and are preserved on apply.
+
+
+@dataclass(frozen=True)
+class WorkflowTemplate:
+    """A selectable, pre-built workflow configuration for the Template Gallery.
+
+    The ``config`` dictionary holds JSON-friendly sub-config sections keyed by name
+    (``workflow_blueprint``, ``validation``, ``runner``, ``runtime``,
+    ``build_workflow_config``, ``production_workflow_config``). Sections are optional;
+    only the sections present are overlaid onto the active configuration when applied.
+    """
+
+    template_id: str
+    name: str
+    category: str
+    description: str
+    icon: str
+    config: dict[str, Any] = field(default_factory=dict)
+    is_builtin: bool = True
+    created_at: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize the template, including its config bundle, to JSON-friendly data."""
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, payload: dict[str, Any]) -> WorkflowTemplate:
+        """Rehydrate a workflow template from a JSON-compatible payload."""
+        return cls(
+            template_id=str(payload["template_id"]),
+            name=str(payload["name"]),
+            category=str(payload["category"]),
+            description=str(payload["description"]),
+            icon=str(payload["icon"]),
+            config=dict(payload.get("config", {})),
+            is_builtin=bool(payload.get("is_builtin", True)),
+            created_at=str(payload.get("created_at", datetime.now(timezone.utc).isoformat())),
+        )

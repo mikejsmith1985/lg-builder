@@ -672,6 +672,25 @@ class FullConfigResponse(BaseModel):
     notification_channels: list[NotificationChannelResponse]
 
 
+# ── Workflow template gallery response models ─────────────────────────────────
+
+
+class WorkflowTemplateResponse(BaseModel):
+    """A selectable Template Gallery entry returned by the templates list endpoint.
+
+    Carries only the gallery presentation metadata, not the full config bundle — the
+    bundle is applied server-side when the operator selects a template, so the client
+    never needs to download or interpret it.
+    """
+
+    template_id: str = Field(..., description="Stable identifier used to apply the template.")
+    name: str = Field(..., description="Display name shown on the template card.")
+    category: str = Field(..., description="Category used by the gallery's filter pills.")
+    description: str = Field(..., description="One-line summary of what the template configures.")
+    icon: str = Field(..., description="Icon glyph shown on the template card.")
+    is_builtin: bool = Field(..., description="True for catalog-provided templates the system manages.")
+
+
 # ── Connection test response model ────────────────────────────────────────────
 
 

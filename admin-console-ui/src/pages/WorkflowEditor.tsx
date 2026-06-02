@@ -5,6 +5,7 @@
 import React, { useEffect, useState } from 'react';
 import { getAdminConfig, saveWorkflowFullDefinition } from '../api/client';
 import type {
+  AdminConsoleConfig,
   WorkflowFullDefinitionPayload,
   WorkflowStepId,
   ServiceNowConfig,
@@ -12,6 +13,7 @@ import type {
   ValidationConfig,
   WorkflowBlueprintConfig,
 } from '../types';
+import TemplateGallery from '../components/TemplateGallery';
 import { IntakeStepCard } from '../components/step-cards/IntakeStepCard';
 import { ValidationStepCard } from '../components/step-cards/ValidationStepCard';
 import { GapAnalysisStepCard } from '../components/step-cards/GapAnalysisStepCard';
@@ -54,6 +56,17 @@ const EMPTY_DRAFT: WorkflowFullDefinitionPayload = {
   validation: DEFAULT_VALIDATION,
   blueprint: DEFAULT_BLUEPRINT,
 };
+
+/** Project a full admin config (from load or from an applied template) into the editor draft. */
+function configToDraft(config: AdminConsoleConfig): WorkflowFullDefinitionPayload {
+  return {
+    servicenow: config.servicenow ?? null,
+    jira: config.jira ?? null,
+    runner: config.runner,
+    validation: config.validation,
+    blueprint: config.workflowBlueprint ?? DEFAULT_BLUEPRINT,
+  };
+}
 
 // ── Optional step ID list (used for ordering / move logic) ────────────────────
 
@@ -257,13 +270,7 @@ export default function WorkflowEditor() {
       setLoadError(null);
       try {
         const cfg = await getAdminConfig();
-        setDraft({
-          servicenow: cfg.servicenow ?? null,
-          jira: cfg.jira ?? null,
-          runner: cfg.runner,
-          validation: cfg.validation,
-          blueprint: cfg.workflowBlueprint ?? DEFAULT_BLUEPRINT,
-        });
+        setDraft(configToDraft(cfg));
       } catch {
         setLoadError('Failed to load workflow configuration. Using defaults.');
       } finally {
@@ -314,6 +321,19 @@ export default function WorkflowEditor() {
           Configure every step of your intake pipeline — Intake, Validation, and optional steps — then save as a single definition.
         </p>
       </div>
+
+      {/* Template Gallery — one-click starting points. Applying a template refreshes the
+          draft below; "Start from scratch" resets it to the empty default. */}
+      <TemplateGallery
+        onTemplateApplied={(config) => {
+          setDraft(configToDraft(config));
+          setSaveStatus('idle');
+        }}
+        onStartFromScratch={() => {
+          setDraft(EMPTY_DRAFT);
+          setSaveStatus('idle');
+        }}
+      />
 
       {loadError && (
         <div className="bg-rose-400/10 border border-rose-400/30 text-rose-400 px-4 py-3 rounded-xl text-sm">

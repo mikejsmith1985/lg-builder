@@ -8,7 +8,7 @@ human responses in one place so the control plane can survive process restarts.
 from __future__ import annotations
 
 from contextlib import closing
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from datetime import datetime, timezone
 import json
 import os
@@ -35,9 +35,11 @@ from admin_console_models import (
     WorkflowRuleSetDefinition,
     WorkflowStopEvent,
     WorkflowStopResponse,
+    WorkflowTemplate,
     WorkflowWatcherDefinition,
 )
 from schemas import BuildState, ProductionState
+from workflow_template_catalog import build_builtin_templates
 
 
 DEFAULT_ADMIN_CONSOLE_STORAGE_DIRECTORY = ".workflow_admin"
@@ -69,6 +71,9 @@ class AdminConsoleStore:
         if database_directory:
             os.makedirs(database_directory, exist_ok=True)
         self._initialize_database()
+        # Seed (and refresh) the built-in gallery templates on every cold start so a
+        # redeploy always carries the latest template definitions. This is idempotent.
+        self.seed_builtin_templates()
 
     def _initialize_database(self) -> None:
         with closing(sqlite3.connect(self.database_path)) as database_connection:
@@ -222,6 +227,20 @@ class AdminConsoleStore:
                     config_id TEXT PRIMARY KEY,
                     config_json TEXT NOT NULL,
                     updated_at TEXT NOT NULL
+                )
+                """
+            )
+            database_connection.execute(
+                """
+                CREATE TABLE IF NOT EXISTS workflow_templates (
+                    template_id TEXT PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    category TEXT NOT NULL,
+                    description TEXT NOT NULL,
+                    icon TEXT NOT NULL,
+                    config_json TEXT NOT NULL,
+                    is_builtin INTEGER NOT NULL DEFAULT 1,
+                    created_at TEXT NOT NULL
                 )
                 """
             )
@@ -1181,3 +1200,170 @@ class AdminConsoleStore:
                 (config_json, now_iso),
             )
             database_connection.commit()
+
+    # ── Workflow template gallery CRUD ───────────────────────────────────────
+
+    def upsert_workflow_template(self, template: WorkflowTemplate) -> None:
+        """Store or replace a workflow template, keyed by template_id.
+
+        Built-in templates are re-seeded on every cold start, so an upsert (rather than
+        insert-or-ignore) keeps their definitions in sync with the latest catalog.
+        """
+        config_json = json.dumps(template.config, sort_keys=True)
+        with closing(sqlite3.connect(self.database_path)) as database_connection:
+            database_connection.execute(
+                """
+                INSERT INTO workflow_templates (
+                    template_id, name, category, description, icon,
+                    config_json, is_builtin, created_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(template_id) DO UPDATE SET
+                    name = excluded.name,
+                    category = excluded.category,
+                    description = excluded.description,
+                    icon = excluded.icon,
+                    config_json = excluded.config_json,
+                    is_builtin = excluded.is_builtin
+                """,
+                (
+                    template.template_id,
+                    template.name,
+                    template.category,
+                    template.description,
+                    template.icon,
+                    config_json,
+                    int(template.is_builtin),
+                    template.created_at,
+                ),
+            )
+            database_connection.commit()
+
+    def list_workflow_templates(self) -> list[WorkflowTemplate]:
+        """Return all workflow templates, built-in templates first then alphabetical by name."""
+        with closing(sqlite3.connect(self.database_path)) as database_connection:
+            selected_rows = database_connection.execute(
+                """
+                SELECT template_id, name, category, description, icon,
+                       config_json, is_builtin, created_at
+                FROM workflow_templates
+                ORDER BY is_builtin DESC, name ASC
+                """
+            ).fetchall()
+        return [self._deserialize_template_row(row) for row in selected_rows]
+
+    def get_workflow_template(self, template_id: str) -> WorkflowTemplate | None:
+        """Return a single workflow template by ID, or None when no such template exists."""
+        with closing(sqlite3.connect(self.database_path)) as database_connection:
+            selected_row = database_connection.execute(
+                """
+                SELECT template_id, name, category, description, icon,
+                       config_json, is_builtin, created_at
+                FROM workflow_templates
+                WHERE template_id = ?
+                """,
+                (template_id,),
+            ).fetchone()
+        if selected_row is None:
+            return None
+        return self._deserialize_template_row(selected_row)
+
+    def _deserialize_template_row(self, row: tuple) -> WorkflowTemplate:
+        """Convert a workflow_templates database row into a WorkflowTemplate domain object."""
+        (template_id, name, category, description, icon, config_json, is_builtin_int, created_at) = row
+        return WorkflowTemplate(
+            template_id=template_id,
+            name=name,
+            category=category,
+            description=description,
+            icon=icon,
+            config=json.loads(config_json),
+            is_builtin=bool(is_builtin_int),
+            created_at=created_at,
+        )
+
+    def seed_builtin_templates(self) -> None:
+        """Seed (and refresh) the built-in template catalog. Idempotent across restarts."""
+        for builtin_template in build_builtin_templates():
+            self.upsert_workflow_template(builtin_template)
+
+    def apply_workflow_template(self, template_id: str) -> AdminConsoleConfig:
+        """Apply a template to the active configuration and return the merged result.
+
+        Full-fidelity apply: the template's structural sections (blueprint, validation,
+        runner, runtime, build pipeline, production monitoring) are written across the
+        full_config, build_workflow_config, and production_workflow_config tables. The
+        operator's connection credentials (ServiceNow, Jira, GitHub token) are always
+        PRESERVED — templates never carry secrets, so applying one combines the chosen
+        structure with the credentials the operator already entered.
+
+        Raises KeyError when no template matches template_id.
+        """
+        template = self.get_workflow_template(template_id)
+        if template is None:
+            raise KeyError(f"No workflow template found with id '{template_id}'.")
+        config_bundle = template.config
+
+        # ── Overlay full-config structural sections onto the active config ──────
+        # Start from the active config so credentials, identity, and notification
+        # channels carry through untouched; fall back to a fresh default if none exists.
+        active_config = self.get_active_config()
+        if active_config is None:
+            active_config = AdminConsoleConfig(config_id="default", config_name="default")
+
+        merged_config = replace(
+            active_config,
+            workflow_blueprint=(
+                WorkflowBlueprintConfig.from_dict(config_bundle["workflow_blueprint"])
+                if "workflow_blueprint" in config_bundle
+                else active_config.workflow_blueprint
+            ),
+            validation=(
+                ValidationKeywordConfig.from_dict(config_bundle["validation"])
+                if "validation" in config_bundle
+                else active_config.validation
+            ),
+            runner=(
+                RunnerConfig.from_dict(config_bundle["runner"])
+                if "runner" in config_bundle
+                else active_config.runner
+            ),
+            runtime=(
+                RuntimeExperienceConfig.from_dict(config_bundle["runtime"])
+                if "runtime" in config_bundle
+                else active_config.runtime
+            ),
+        )
+        self.upsert_full_config(merged_config)
+
+        # ── Write the build pipeline config, preserving the GitHub secret/repo ──
+        if "build_workflow_config" in config_bundle:
+            existing_build_config = self.get_build_workflow_config()
+            template_build_config = BuildWorkflowConfig.from_dict(
+                config_bundle["build_workflow_config"]
+            )
+            self.save_build_workflow_config(
+                replace(
+                    template_build_config,
+                    github_api_token=existing_build_config.github_api_token
+                    or template_build_config.github_api_token,
+                    github_repo_url=existing_build_config.github_repo_url
+                    or template_build_config.github_repo_url,
+                )
+            )
+
+        # ── Write the production monitoring config, preserving the App ID ───────
+        if "production_workflow_config" in config_bundle:
+            existing_production_config = self.get_production_workflow_config()
+            template_production_config = ProductionWorkflowConfig.from_dict(
+                config_bundle["production_workflow_config"]
+            )
+            self.save_production_workflow_config(
+                replace(
+                    template_production_config,
+                    azure_app_insights_app_id=existing_production_config.azure_app_insights_app_id
+                    or template_production_config.azure_app_insights_app_id,
+                )
+            )
+
+        return merged_config

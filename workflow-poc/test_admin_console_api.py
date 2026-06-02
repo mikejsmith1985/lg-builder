@@ -2073,3 +2073,75 @@ def test_pipeline_work_items_filter_by_status(test_client_and_store):
     ticket_ids = {i["ticket_id"] for i in items}
     assert "INC0010085" in ticket_ids
     assert "INC0010084" not in ticket_ids
+
+
+# ── Workflow template gallery endpoints ────────────────────────────────────────
+
+
+def test_list_workflow_templates_returns_four_builtins(test_client_and_store):
+    """GIVEN a seeded store WHEN listing templates THEN the four built-in templates are returned."""
+    api_client, _store = test_client_and_store
+
+    response = api_client.get("/api/config/workflow-templates")
+
+    assert response.status_code == 200
+    templates = response.json()
+    template_ids = {template["template_id"] for template in templates}
+    assert template_ids == {
+        "sdlc_feature_delivery",
+        "itsm_incident_response",
+        "bpa_approval",
+        "customer_request",
+    }
+    # Each card carries the presentation metadata the gallery needs.
+    sdlc_card = next(t for t in templates if t["template_id"] == "sdlc_feature_delivery")
+    assert sdlc_card["name"] == "Software Feature Delivery"
+    assert sdlc_card["category"]
+    assert sdlc_card["icon"]
+    assert sdlc_card["is_builtin"] is True
+
+
+def test_apply_workflow_template_returns_updated_full_config(test_client_and_store):
+    """GIVEN a template WHEN applied THEN the response is the merged FullConfigResponse."""
+    api_client, store = test_client_and_store
+
+    response = api_client.post("/api/config/workflow-templates/bpa_approval/apply")
+
+    assert response.status_code == 200
+    config_body = response.json()
+    # BPA is the straight-through template: no not-ready clarification path.
+    assert config_body["workflow_blueprint"]["is_not_ready_path_enabled"] is False
+    # The change is persisted: the active config now reflects the applied blueprint.
+    assert store.get_active_config().workflow_blueprint.is_not_ready_path_enabled is False
+    # Build/production sections were written too (full-fidelity apply).
+    assert store.get_build_workflow_config().ai_planning_enabled is False
+    assert store.get_production_workflow_config().monitoring_enabled is False
+
+
+def test_apply_workflow_template_preserves_existing_servicenow_credentials(test_client_and_store):
+    """GIVEN saved ServiceNow credentials WHEN a template is applied THEN the credentials survive."""
+    api_client, _store = test_client_and_store
+    api_client.put(
+        "/api/config/servicenow",
+        json={
+            "instance_url": "https://acme.service-now.com",
+            "username": "svc_account",
+            "password": "super-secret",
+        },
+    )
+
+    apply_response = api_client.post("/api/config/workflow-templates/sdlc_feature_delivery/apply")
+
+    assert apply_response.status_code == 200
+    config_after = api_client.get("/api/config").json()
+    assert config_after["servicenow"] is not None
+    assert config_after["servicenow"]["instance_url"] == "https://acme.service-now.com"
+
+
+def test_apply_unknown_workflow_template_returns_404(test_client_and_store):
+    """GIVEN no matching template WHEN apply is called THEN the API returns 404 Not Found."""
+    api_client, _store = test_client_and_store
+
+    response = api_client.post("/api/config/workflow-templates/nonexistent/apply")
+
+    assert response.status_code == 404

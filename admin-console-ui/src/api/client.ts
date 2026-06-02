@@ -35,6 +35,7 @@ import type {
   ResumeProductionRunPayload,
   ProductionWorkflowConfig,
   WorkflowFullDefinitionPayload,
+  WorkflowTemplate,
   PipelineWorkItem,
   PipelineEvent,
 } from '../types';
@@ -678,11 +679,9 @@ function mapStopEventFromApi(raw: Record<string, unknown>): StopEvent {
 
 // ── Config API ────────────────────────────────────────────────────────────
 
-/** Retrieves the full admin console configuration, including all sub-sections */
-export async function getAdminConfig(): Promise<AdminConsoleConfig> {
-  const response = await httpClient.get<Record<string, unknown>>('/config');
-  const raw = response.data;
-
+/** Maps a snake_case FullConfigResponse body into the camelCase AdminConsoleConfig shape.
+ *  Shared by GET /config and the template-apply endpoint, which return the same shape. */
+function mapFullConfigFromApi(raw: Record<string, unknown>): AdminConsoleConfig {
   return {
     configId: String(raw['config_id'] ?? ''),
     configName: String(raw['config_name'] ?? 'Default Config'),
@@ -707,6 +706,46 @@ export async function getAdminConfig(): Promise<AdminConsoleConfig> {
       ? (raw['notification_channels'] as Record<string, unknown>[]).map(mapChannelFromApi)
       : [],
   };
+}
+
+/** Retrieves the full admin console configuration, including all sub-sections */
+export async function getAdminConfig(): Promise<AdminConsoleConfig> {
+  const response = await httpClient.get<Record<string, unknown>>('/config');
+  return mapFullConfigFromApi(response.data);
+}
+
+// ── Workflow template gallery API ───────────────────────────────────────────
+
+/** Maps a snake_case WorkflowTemplateResponse card into the camelCase WorkflowTemplate shape. */
+function mapWorkflowTemplateFromApi(raw: Record<string, unknown>): WorkflowTemplate {
+  return {
+    templateId: String(raw['template_id'] ?? ''),
+    name: String(raw['name'] ?? ''),
+    category: String(raw['category'] ?? ''),
+    description: String(raw['description'] ?? ''),
+    icon: String(raw['icon'] ?? ''),
+    isBuiltin: Boolean(raw['is_builtin'] ?? true),
+  };
+}
+
+/** Lists the pre-built workflow templates shown in the Template Gallery. */
+export async function getWorkflowTemplates(): Promise<WorkflowTemplate[]> {
+  return callWithMockFallback(
+    async () => {
+      const response = await httpClient.get<Record<string, unknown>[]>('/config/workflow-templates');
+      return response.data.map(mapWorkflowTemplateFromApi);
+    },
+    [],
+  );
+}
+
+/** Applies a template to the active configuration and returns the merged config so the
+ *  Workflow Builder can refresh its draft immediately. Operator credentials are preserved. */
+export async function applyWorkflowTemplate(templateId: string): Promise<AdminConsoleConfig> {
+  const response = await httpClient.post<Record<string, unknown>>(
+    `/config/workflow-templates/${encodeURIComponent(templateId)}/apply`,
+  );
+  return mapFullConfigFromApi(response.data);
 }
 
 /** Saves the ServiceNow connection settings and returns the updated config */

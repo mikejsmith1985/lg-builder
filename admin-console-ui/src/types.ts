@@ -414,3 +414,17 @@ export interface WorkflowFullDefinitionPayload {
   validation: ValidationConfig;
   blueprint: WorkflowBlueprintConfig;
 }
+
+/**
+ * A pre-built workflow configuration selectable from the Template Gallery.
+ * Carries only the gallery card metadata — the full config bundle stays server-side
+ * and is applied (preserving the operator's credentials) when the template is chosen.
+ */
+export interface WorkflowTemplate {
+  templateId: string;
+  name: string;
+  category: string;
+  description: string;
+  icon: string;
+  isBuiltin: boolean;
+}
