@@ -1053,6 +1053,8 @@ function mapBuildWorkflowConfigFromApi(raw: Record<string, unknown>): BuildWorkf
       ? (raw['developer_roster'] as unknown[]).map(String)
       : [],
     githubRepoUrl: String(raw['github_repo_url'] ?? ''),
+    githubApiToken: String(raw['github_api_token'] ?? ''),
+    githubBranchPattern: String(raw['github_branch_pattern'] ?? '{jira_id}'),
     aiPlanningEnabled: Boolean(raw['ai_planning_enabled'] ?? true),
     aiPlanningModelOverride: String(raw['ai_planning_model_override'] ?? ''),
     planNotificationChannel: String(raw['plan_notification_channel'] ?? ''),
@@ -1075,6 +1077,8 @@ export async function saveBuildWorkflowConfig(config: BuildWorkflowConfig): Prom
     default_developer: config.defaultDeveloper,
     developer_roster: config.developerRoster,
     github_repo_url: config.githubRepoUrl,
+    github_api_token: config.githubApiToken,
+    github_branch_pattern: config.githubBranchPattern,
     ai_planning_enabled: config.aiPlanningEnabled,
     ai_planning_model_override: config.aiPlanningModelOverride,
     plan_notification_channel: config.planNotificationChannel,

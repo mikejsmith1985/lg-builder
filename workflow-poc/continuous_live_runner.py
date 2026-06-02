@@ -48,6 +48,39 @@ from servicenow_integration import ServiceNowOutboundIntegration
 logger = logging.getLogger(__name__)
 
 
+def _notify_jira_created(outcome: "ContinuousRunnerTicketOutcome") -> None:
+    """Post a one-way Discord notification when a Jira issue is created.
+
+    Tells the developer where to find the ticket and what branch naming
+    convention the GitHub PR auto-detection expects. This is purely informational
+    — no HITL pause, no checkpoint. The workflow advances when the developer
+    opens a PR with the Jira ID in the branch name.
+    """
+    webhook_url = os.getenv("DISCORD_WEBHOOK_URL", "").strip()
+    if not webhook_url or not outcome.jira_issue_id:
+        return
+    try:
+        import requests as _requests
+        jira_link = (
+            f"[{outcome.jira_issue_id}]({outcome.jira_issue_url})"
+            if outcome.jira_issue_url
+            else outcome.jira_issue_id
+        )
+        message = (
+            f"✅ **Jira issue created** — {jira_link}\n"
+            f"Ticket: {outcome.ticket_identifier}\n"
+            f"Open a PR with **`{outcome.jira_issue_id}`** in the branch name "
+            f"and the workflow will auto-detect it."
+        )
+        _requests.post(
+            webhook_url,
+            json={"content": message, "username": "DBAI Workflow"},
+            timeout=10.0,
+        )
+    except Exception as notify_error:
+        logger.debug("Jira-created notification failed: %s", notify_error)
+
+
 def _maybe_trigger_build_run(
     store: "AdminConsoleStore",
     outcome: "ContinuousRunnerTicketOutcome",
@@ -1363,9 +1396,10 @@ async def run_continuous_live_runner(
                     is_auto_reject_enabled=store_is_auto_reject_enabled,
                     external_resolution_refresh=external_resolution_refresh,
                 )
-                # Handoff 1: Intake → Build — auto-create build runs for completed tickets.
+                # Handoff 1: Intake → Build — auto-create build runs and notify Discord.
                 for completed_outcome in completed_outcomes:
                     _maybe_trigger_build_run(execution_log_store, completed_outcome)
+                    _notify_jira_created(completed_outcome)
             except KeyboardInterrupt:
                 raise
             except Exception as polling_error:

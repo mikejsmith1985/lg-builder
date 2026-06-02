@@ -295,7 +295,12 @@ export interface BuildWorkflowConfig {
   assignmentMode: string;
   defaultDeveloper: string;
   developerRoster: string[];
+  /** GitHub repo in owner/repo format — used to display PR links and poll for open PRs */
   githubRepoUrl: string;
+  /** GitHub personal access token for PR auto-detection polling. Returned as "***" when set. */
+  githubApiToken: string;
+  /** Branch naming pattern for matching PRs to Jira issues. {jira_id} is replaced with the issue key. */
+  githubBranchPattern: string;
   aiPlanningEnabled: boolean;
   aiPlanningModelOverride: string;
   planNotificationChannel: string;

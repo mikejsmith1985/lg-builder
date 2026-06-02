@@ -891,6 +891,10 @@ class BuildWorkflowConfig:
     default_developer: str = ""
     developer_roster: tuple = field(default_factory=tuple)
     github_repo_url: str = ""
+    # GitHub PR auto-detection — the runner polls the API for an open PR whose branch
+    # contains the Jira issue ID so developers don't need to manually post their PR URL.
+    github_api_token: str = ""
+    github_branch_pattern: str = "{jira_id}"
     ai_planning_enabled: bool = True
     ai_planning_model_override: str = ""
     plan_notification_channel: str = ""
@@ -914,6 +918,8 @@ class BuildWorkflowConfig:
             default_developer=str(payload.get("default_developer", "")),
             developer_roster=tuple(payload.get("developer_roster", ())),
             github_repo_url=str(payload.get("github_repo_url", "")),
+            github_api_token=str(payload.get("github_api_token", "")),
+            github_branch_pattern=str(payload.get("github_branch_pattern", "{jira_id}")),
             ai_planning_enabled=bool(payload.get("ai_planning_enabled", True)),
             ai_planning_model_override=str(payload.get("ai_planning_model_override", "")),
             plan_notification_channel=str(payload.get("plan_notification_channel", "")),

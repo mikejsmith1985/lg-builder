@@ -2673,12 +2673,18 @@ def _production_run_to_response(
 
 
 def _build_workflow_config_to_response(config: BuildWorkflowConfig) -> BuildWorkflowConfigResponse:
-    """Convert a BuildWorkflowConfig domain object to its API response shape."""
+    """Convert a BuildWorkflowConfig domain object to its API response shape.
+
+    The GitHub API token is masked in responses so it never appears in logs or
+    browser history — the same sentinel pattern used for ServiceNow and Jira.
+    """
     return BuildWorkflowConfigResponse(
         assignment_mode=config.assignment_mode,
         default_developer=config.default_developer,
         developer_roster=list(config.developer_roster),
         github_repo_url=config.github_repo_url,
+        github_api_token=MASKED_SECRET_SENTINEL if config.github_api_token else "",
+        github_branch_pattern=config.github_branch_pattern,
         ai_planning_enabled=config.ai_planning_enabled,
         ai_planning_model_override=config.ai_planning_model_override,
         plan_notification_channel=config.plan_notification_channel,
@@ -2793,11 +2799,20 @@ async def update_build_workflow_config(
 ) -> BuildWorkflowConfigResponse:
     """Save the build workflow operational configuration."""
     logger.info("PUT /api/config/build-workflow — assignment_mode=%s", request.assignment_mode)
+    # Resolve GitHub token sentinel — keep the stored value when the UI submits '***'.
+    existing_build_config = store.get_build_workflow_config()
+    resolved_github_token = (
+        existing_build_config.github_api_token
+        if request.github_api_token == MASKED_SECRET_SENTINEL
+        else request.github_api_token
+    )
     new_config = BuildWorkflowConfig(
         assignment_mode=request.assignment_mode,
         default_developer=request.default_developer,
         developer_roster=tuple(request.developer_roster),
         github_repo_url=request.github_repo_url,
+        github_api_token=resolved_github_token,
+        github_branch_pattern=request.github_branch_pattern,
         ai_planning_enabled=request.ai_planning_enabled,
         ai_planning_model_override=request.ai_planning_model_override,
         plan_notification_channel=request.plan_notification_channel,

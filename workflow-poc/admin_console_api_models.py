@@ -937,7 +937,14 @@ class BuildWorkflowConfigRequest(BaseModel):
         description="Ordered developer list used when assignment_mode is 'round_robin'.",
     )
     github_repo_url: str = Field(
-        "", description="Repository URL shown to developers when they raise a PR."
+        "", description="GitHub repository in owner/repo format (e.g. smithbros/ai-transformation-vision)."
+    )
+    github_api_token: str = Field(
+        "", description="GitHub personal access token for PR polling. Stored masked (submit new value to change)."
+    )
+    github_branch_pattern: str = Field(
+        "{jira_id}",
+        description="Pattern used to match PR branches to Jira issues. {jira_id} is replaced with the issue key.",
     )
     ai_planning_enabled: bool = Field(
         True, description="Whether the AI planning agent generates an implementation brief."
@@ -974,6 +981,8 @@ class BuildWorkflowConfigResponse(BaseModel):
     default_developer: str
     developer_roster: list[str]
     github_repo_url: str
+    github_api_token: str
+    github_branch_pattern: str
     ai_planning_enabled: bool
     ai_planning_model_override: str
     plan_notification_channel: str

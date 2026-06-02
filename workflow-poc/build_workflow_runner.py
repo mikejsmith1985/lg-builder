@@ -29,6 +29,7 @@ from datetime import datetime, timezone
 from typing import Any, Optional
 
 from admin_console_models import BuildWorkflowConfig
+from github_integration import GithubPrPoller
 from schemas import BuildState, ProductionState, WorkflowStatus
 from build_production_discord_bridge import BuildProductionDiscordBridge, build_discord_bridge_from_environment
 from uuid import uuid4
@@ -339,6 +340,78 @@ async def run_single_build_poll(
     return {"started": started, "resumed": resumed, "errors": errors}
 
 
+def _poll_github_for_pr_and_inject(
+    store: AdminConsoleStore,
+    build_config: BuildWorkflowConfig,
+    all_build_runs: list[BuildState],
+) -> int:
+    """Check GitHub for open PRs matching any build run in WAITING_DEV status.
+
+    When a matching PR is found the PR URL is injected into the build run's
+    resume-pending slot so the orchestrator advances automatically on the next
+    poll cycle — no manual Discord reply needed from the developer.
+
+    Returns the count of PRs detected and injected this cycle.
+    """
+    if not build_config.github_api_token or not build_config.github_repo_url:
+        return 0
+
+    poller = GithubPrPoller(
+        api_token=build_config.github_api_token,
+        repo=build_config.github_repo_url,
+    )
+    injected = 0
+
+    for build_state in all_build_runs:
+        if build_state.workflow_status not in (WorkflowStatus.WAITING_DEV, "WAITING_DEV"):
+            continue
+        # Skip runs that already have a resume queued — don't overwrite a human reply.
+        if store.get_build_resume_pending(build_state.build_run_id) is not None:
+            continue
+        if not build_state.jira_issue_id:
+            continue
+
+        pr_url = poller.find_pr_url_for_jira_id(build_state.jira_issue_id)
+        if pr_url:
+            store.set_build_resume_pending(
+                build_state.build_run_id, "build_waiting_dev", pr_url
+            )
+            logger.info(
+                "[%s] GitHub PR detected for %s → %s — queued for resume",
+                _now_str(), build_state.jira_issue_id, pr_url,
+            )
+            _send_pr_detected_notification(build_state, pr_url)
+            injected += 1
+
+    return injected
+
+
+def _send_pr_detected_notification(build_state: BuildState, pr_url: str) -> None:
+    """Post a one-way Discord notification when a PR is auto-detected for a build run."""
+    webhook_url = os.getenv("DISCORD_WEBHOOK_URL", "").strip()
+    if not webhook_url:
+        return
+    try:
+        import requests as _requests
+        jira_link = (
+            f"[{build_state.jira_issue_id}]({build_state.jira_issue_url})"
+            if build_state.jira_issue_url
+            else build_state.jira_issue_id
+        )
+        message = (
+            f"🔍 **PR auto-detected** for {jira_link}\n"
+            f"PR: {pr_url}\n"
+            f"Ticket: {build_state.intake_ticket_id} — entering code review."
+        )
+        _requests.post(
+            webhook_url,
+            json={"content": message, "username": "DBAI Workflow"},
+            timeout=10.0,
+        )
+    except Exception as notify_error:
+        logger.debug("PR-detected notification failed: %s", notify_error)
+
+
 # ── SLA helpers ───────────────────────────────────────────────────────────────
 
 
@@ -519,6 +592,19 @@ async def run_build_workflow_runner(
                 # must be running for HITL checkpoints to be resolved. SimHITL store
                 # shortcuts are not used here; they exist only in pytest unit tests.
                 logger.debug("Discord bridge not configured — HITL checkpoints await Discord bot replies.")
+
+            # GitHub PR auto-detection — runs every cycle before the build poll
+            # so that a detected PR is in the resume-pending slot before
+            # run_single_build_poll picks it up and advances the workflow.
+            try:
+                all_runs_for_github = active_store.list_build_runs()
+                pr_injected = _poll_github_for_pr_and_inject(
+                    active_store, current_build_config, all_runs_for_github
+                )
+                if pr_injected:
+                    logger.info("[%s] GitHub: %d PR(s) detected and queued for resume.", _now_str(), pr_injected)
+            except Exception as github_poll_error:
+                logger.warning("GitHub PR poll failed: %s", github_poll_error)
 
             try:
                 summary = await run_single_build_poll(active_store, orchestrator, jira_adapter)
