@@ -368,13 +368,17 @@ def _poll_github_for_pr_and_inject(
         # Skip runs that already have a resume queued — don't overwrite a human reply.
         if store.get_build_resume_pending(build_state.build_run_id) is not None:
             continue
+        # Skip if the PR URL was already detected and injected — prevents re-injection
+        # on every poll cycle which causes a notification loop.
+        if build_state.pr_url:
+            continue
         if not build_state.jira_issue_id:
             continue
 
         pr_url = poller.find_pr_url_for_jira_id(build_state.jira_issue_id)
         if pr_url:
             store.set_build_resume_pending(
-                build_state.build_run_id, "build_waiting_dev", pr_url
+                build_state.build_run_id, "dev_submitted_pr", pr_url
             )
             logger.info(
                 "[%s] GitHub PR detected for %s → %s — queued for resume",

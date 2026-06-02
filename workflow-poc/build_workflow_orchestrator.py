@@ -681,17 +681,19 @@ class BuildWorkflowOrchestrator:
             }
 
         # First entry — pause for PR review.
+        pr_link = build_state.pr_url or "PR URL not recorded"
         checkpoint_id = self._create_checkpoint(
             build_state=build_state,
             task_name="build_waiting_pr_review",
             run_id=state["run_id"],
+            extra_summary=f"PR ready for review: {pr_link}\nReply with: approve | reject_code | reject_requirements",
         )
         build_state.workflow_status = WorkflowStatus.WAITING_PR_REVIEW
         build_state.updated_timestamp = self._create_timestamp()
         self._append_audit_entry(
             build_state,
             "WAITING_PR_REVIEW",
-            f"Workflow paused awaiting PR review decision. Checkpoint: {checkpoint_id}",
+            f"Workflow paused awaiting PR review decision. PR: {pr_link}. Checkpoint: {checkpoint_id}",
         )
         self._emit_trace_event(
             state["run_id"],
@@ -861,19 +863,30 @@ class BuildWorkflowOrchestrator:
     # ── Private helpers ───────────────────────────────────────────────────────
 
     def _create_checkpoint(
-        self, build_state: BuildState, task_name: str, run_id: str
+        self, build_state: BuildState, task_name: str, run_id: str,
+        extra_summary: str | None = None,
     ) -> str:
         """Create a HITL checkpoint and return its ID.
 
         Falls back to a generated ID when no `hitl_coordinator` is configured.
+        extra_summary is injected into task_output so it appears in notifications.
         """
         if self._hitl_coordinator is None:
             return f"checkpoint_{uuid4().hex[:12]}"
         try:
+            task_output = build_state.model_dump_json()
+            if extra_summary:
+                import json as _json
+                try:
+                    payload = _json.loads(task_output)
+                    payload["_checkpoint_summary"] = extra_summary
+                    task_output = _json.dumps(payload)
+                except Exception:
+                    pass
             checkpoint = self._hitl_coordinator.create_checkpoint(
                 task_name=task_name,
                 agent_role="BuildWorkflowOrchestrator",
-                task_output=build_state.model_dump_json(),
+                task_output=task_output,
                 requires_approval=True,
             )
             return checkpoint if isinstance(checkpoint, str) else checkpoint.checkpoint_id

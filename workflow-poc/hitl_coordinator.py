@@ -270,11 +270,13 @@ class HITLCoordinator:
             raw_title = str(checkpoint_state.get("raw_title") or "").strip()
             workflow_name = f"{ticket_id} — {raw_title}" if raw_title else ticket_id
 
+            custom_summary = checkpoint_state.get("_checkpoint_summary", "")
             stop_event = WorkflowStopEvent(
                 workflow_name=workflow_name,
                 stop_reason="hitl_checkpoint",
                 stop_summary=(
-                    f"Workflow paused for Product Owner input. Checkpoint: {checkpoint.checkpoint_id}"
+                    custom_summary if custom_summary
+                    else f"Workflow paused for Product Owner input. Checkpoint: {checkpoint.checkpoint_id}"
                 ),
                 checkpoint_id=checkpoint.checkpoint_id,
                 stop_event_id=checkpoint.checkpoint_id,
