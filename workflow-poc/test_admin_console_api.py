@@ -1165,10 +1165,10 @@ def test_build_live_scenario_payload_keeps_ready_path_context_when_description_f
     )
 
     assert "short_description" in incident_payload
-    assert "as a product owner" in incident_payload["short_description"].lower()
+    assert "as a developer" in incident_payload["short_description"].lower()
     assert "acceptance criteria" in incident_payload["short_description"].lower()
-    assert "rate limit" in incident_payload["short_description"].lower()
-    assert "rbac" in incident_payload["short_description"].lower()
+    assert "hello, world!" in incident_payload["short_description"].lower()
+    assert "system constraints" in incident_payload["short_description"].lower()
     assert "" not in incident_payload
 
 
@@ -1191,11 +1191,40 @@ def test_build_live_scenario_payload_includes_dor_ready_persona_and_constraints(
     )
 
     assert "description" in incident_payload
-    assert "as a product owner" in incident_payload["description"].lower()
+    assert "as a developer" in incident_payload["description"].lower()
     assert "acceptance criteria" in incident_payload["description"].lower()
-    assert "dependency" in incident_payload["description"].lower()
-    assert "rate limit" in incident_payload["description"].lower()
-    assert "rbac" in incident_payload["description"].lower()
+    assert "business value" in incident_payload["description"].lower()
+    assert "hello, world!" in incident_payload["description"].lower()
+    assert "system constraints" in incident_payload["description"].lower()
+
+
+def test_build_live_scenario_payload_hitl_path_is_vague_hello_world():
+    """The HITL-path scenario must be hello-world themed (coherent with the SimHITL testbot and
+    the build/deploy) yet deliberately VAGUE — no acceptance criteria — so Definition-of-Ready
+    validation fails and the PO-clarification checkpoint fires."""
+    import admin_console_api
+    from admin_console_models import ServiceNowConnectionConfig
+
+    service_now_config = ServiceNowConnectionConfig(
+        instance_url="https://example.service-now.com",
+        username="admin",
+        password="password",
+        field_title="short_description",
+        field_description="description",
+    )
+
+    incident_payload = admin_console_api._build_live_scenario_ticket_payload(
+        service_now_config,
+        admin_console_api.LIVE_TEST_SCENARIO_HITL_PATH,
+    )
+
+    combined_text = " ".join(incident_payload.values()).lower()
+    # Coherent with the rest of the chain (hello-world), but missing DoR specifics.
+    assert "hello world" in combined_text
+    assert "acceptance criteria" not in combined_text
+    # No Slack/expense content — the old incoherent scenario is gone.
+    assert "slack" not in combined_text
+    assert "expense" not in combined_text
 
 
 # ── AI connection test endpoint tests ─────────────────────────────────────────

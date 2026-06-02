@@ -21,6 +21,10 @@ class WorkflowStatus(str, Enum):
     READY = "READY"
     CREATING_JIRA = "CREATING_JIRA"
     COMPLETED = "COMPLETED"
+    # Terminal state reached when the clarification budget is exhausted without the
+    # ticket meeting the Definition of Ready — the request is parked for senior/human
+    # review instead of looping the Product Owner forever.
+    BLOCKED = "BLOCKED"
     ERROR = "ERROR"
     # ── Build workflow states ──
     ASSIGNED = "ASSIGNED"
@@ -285,6 +289,14 @@ class TicketState(BaseModel):
     po_response_timestamp: Optional[str] = Field(
         default=None,
         description="ISO 8601 timestamp of PO response"
+    )
+    clarification_round: int = Field(
+        default=0,
+        description=(
+            "How many Product Owner clarification cycles this ticket has completed. "
+            "Incremented on each HITL resume; used to bound the clarify→validate loop so "
+            "an unsatisfiable ticket is parked for review rather than re-questioned forever."
+        )
     )
 
     # ── Jira Creation Phase ──

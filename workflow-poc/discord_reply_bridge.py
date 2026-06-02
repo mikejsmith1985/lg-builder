@@ -35,6 +35,12 @@ from admin_console_models import (
     WorkflowStopResponse,
 )
 from admin_console_store import AdminConsoleStore
+from discord_identity import (
+    EXPECTED_BOSSBOT_USERNAME,
+    EXPECTED_TESTBOT_USERNAME,
+    is_sim_hitl_mode,
+    verify_bot_identity,
+)
 from llm_text_client import TextLlmClient, build_text_llm_client_from_environment
 
 logger = logging.getLogger(__name__)
@@ -131,6 +137,11 @@ class DiscordReplyBridge:
         self.reply_source_platform = "discord"
         # Track message IDs already handled as clarifications to avoid re-posting on each poll.
         self._processed_clarification_message_ids: set[str] = set()
+        # Track (checkpoint_id, reply_message_id) pairs already sent to the LLM classifier, so a
+        # stale reply for a still-pending checkpoint is not re-classified on every poll. Without
+        # this, leftover replies in the channel (e.g. from a previous run) make an expensive LLM
+        # call each cycle and starve the runner's other work.
+        self._classified_reply_keys: set[str] = set()
         # Cached bot user ID — populated on first use to exclude self-replies in test mode.
         self._own_bot_user_id: str | None = None
 
@@ -162,6 +173,19 @@ class DiscordReplyBridge:
         except Exception as log_error:
             logger.debug("Execution log write failed: %s", log_error)
 
+    def _should_classify_reply(
+        self, checkpoint_payload: dict[str, Any], checkpoint_id: str, reply_message_id: str
+    ) -> bool:
+        """Return False if this exact (checkpoint, reply) pair was already classified.
+
+        This prevents the same stale leftover reply from being re-sent to the LLM on every poll
+        (which starved the runner). It deliberately does NOT skip based on the checkpoint's
+        resolved status: a NEWER reply (different message id) must still be classified so the
+        latest-response / reopen policies in _can_apply_reply can override a prior decision.
+        The checkpoint_payload is accepted for future policy use and signature stability.
+        """
+        return f"{checkpoint_id}:{reply_message_id}" not in self._classified_reply_keys
+
     def refresh_checkpoint_resolution(self, checkpoint_directory: str, checkpoint_id: str) -> bool:
         """Update a pending checkpoint file from the latest matching Discord reply."""
         logger.debug("Polling Discord for replies to checkpoint %s.", checkpoint_id)
@@ -181,6 +205,13 @@ class DiscordReplyBridge:
 
         if checkpoint_payload is None:
             return False
+
+        # Guard against redundant work before the expensive LLM call: skip checkpoints that are
+        # already resolved, and skip a (checkpoint, reply) pair that has already been classified
+        # (a stale reply for a still-pending checkpoint must not be re-classified every poll).
+        if not self._should_classify_reply(checkpoint_payload, checkpoint_id, matching_reply.message_id):
+            return False
+        self._classified_reply_keys.add(f"{checkpoint_id}:{matching_reply.message_id}")
 
         # Refine the keyword-derived status with LLM intent classification when an LLM is
         # configured. Returns None for clarification requests and ambiguous messages — the
@@ -224,10 +255,11 @@ class DiscordReplyBridge:
         # If the workflow needs more input a new checkpoint will appear in the channel;
         # this acknowledgment bridges the gap so the thread doesn't go silent.
         if matching_reply.approval_status != "rejected":
-            self.post_bot_message(
+            # Posted under the WORKFLOW identity (not the PO bot token) so the PO never
+            # appears to speak the system's acknowledgment line.
+            self.post_workflow_system_message(
                 "✅ Got it — processing your response now. "
-                "If more input is needed I'll post a follow-up in this channel.",
-                reply_to_message_id=matching_reply.message_id,
+                "If more input is needed I'll post a follow-up in this channel."
             )
         return True
 
@@ -647,6 +679,53 @@ class DiscordReplyBridge:
         except Exception as post_error:
             logger.warning("Failed to post message to Discord: %s", post_error)
 
+    def _resolve_system_webhook_url(self) -> str:
+        """Return the workflow's outbound webhook URL, or '' when none is configured.
+
+        Prefers the DISCORD_WEBHOOK_URL environment variable (the same webhook the workflow
+        posts checkpoint questions through), then the admin-console SimHITL webhook setting.
+        """
+        env_webhook_url = (os.getenv("DISCORD_WEBHOOK_URL") or "").strip()
+        if env_webhook_url:
+            return env_webhook_url
+        if self.admin_console_store is not None:
+            try:
+                active_config = self.admin_console_store.get_active_config()
+                if active_config is not None and active_config.runtime is not None:
+                    conversation_policy = active_config.runtime.conversation_policy
+                    configured_webhook_url = (getattr(conversation_policy, "sim_hitl_webhook_url", "") or "").strip()
+                    if configured_webhook_url:
+                        return configured_webhook_url
+            except Exception as config_error:
+                logger.debug("Could not resolve system webhook URL from store: %s", config_error)
+        return ""
+
+    def post_workflow_system_message(self, content: str) -> None:
+        """Post a system/workflow message under the WORKFLOW identity, not the Product Owner's.
+
+        Acknowledgments, rephrasings, and clarification nudges are the workflow speaking — not
+        the PO. In single-token SimHITL mode the bridge reads and posts with the PO's bot token,
+        so posting these via that token makes the PO appear to speak the system's lines. Routing
+        them through the workflow's outbound webhook keeps them under the workflow identity (e.g.
+        SBrosWorkflowPOC). Falls back to a bot-token channel post only when no webhook is
+        configured (e.g. real deployments where the bridge bot is itself a system identity).
+        """
+        webhook_url = self._resolve_system_webhook_url()
+        if not webhook_url:
+            self.post_bot_message(content)
+            return
+        try:
+            response = requests.post(
+                webhook_url,
+                headers={"Content-Type": "application/json"},
+                data=json.dumps({"content": content}).encode("utf-8"),
+                timeout=self.timeout_seconds,
+            )
+            response.raise_for_status()
+            logger.info("Posted workflow system message via webhook: %.120s", content)
+        except Exception as post_error:
+            logger.warning("Failed to post workflow system message via webhook: %s", post_error)
+
     def _answer_embedded_questions(
         self,
         reply_text: str,
@@ -665,7 +744,7 @@ class DiscordReplyBridge:
         try:
             answer_text = self.llm_text_client.generate_text(prompt).strip()
             if answer_text and answer_text.upper() != "NONE" and answer_text:
-                self.post_bot_message(
+                self.post_workflow_system_message(
                     f"I noticed a question in your response — here is some context:\n\n{answer_text}\n\n"
                     "Your other answers have been recorded. The workflow will continue once all "
                     "requirements are confirmed."
@@ -702,7 +781,7 @@ class DiscordReplyBridge:
             if matching_reply.approval_status == "pending":
                 if matching_reply.message_id not in self._processed_clarification_message_ids:
                     self._processed_clarification_message_ids.add(matching_reply.message_id)
-                    self.post_bot_message(
+                    self.post_workflow_system_message(
                         "I wasn't sure what to do with that response — try answering the questions directly, "
                         "or say something like **'looks good'**, **'not approved'**, or share what's missing. "
                         f"Make sure to use Discord's Reply feature or include `{checkpoint_id}` in your message."
@@ -735,11 +814,10 @@ class DiscordReplyBridge:
             rephrased_question = self._generate_rephrased_question(
                 primary_question, matching_reply.content
             )
-            self.post_bot_message(
+            self.post_workflow_system_message(
                 f"Let me rephrase: **{rephrased_question}**\n\n"
                 "Just reply naturally with your answer or decision — no special keywords needed.\n"
-                f"_(Checkpoint: `{checkpoint_id}`)_",
-                reply_to_message_id=matching_reply.message_id,
+                f"_(Checkpoint: `{checkpoint_id}`)_"
             )
             self._record_log(
                 checkpoint_id, LOG_LEVEL_WARNING, LOG_EVENT_CLARIFICATION_SENT,
@@ -752,12 +830,11 @@ class DiscordReplyBridge:
 
         if classified_intent == "pending":
             self._processed_clarification_message_ids.add(matching_reply.message_id)
-            self.post_bot_message(
+            self.post_workflow_system_message(
                 "I wasn't quite sure how to interpret that — could you share a bit more? "
                 "You can answer the questions directly, say the work looks good to proceed, "
                 "or let me know if something is missing or out of scope.\n"
-                f"_(Checkpoint: `{checkpoint_id}`)_",
-                reply_to_message_id=matching_reply.message_id,
+                f"_(Checkpoint: `{checkpoint_id}`)_"
             )
             self._record_log(
                 checkpoint_id, LOG_LEVEL_WARNING, LOG_EVENT_CLARIFICATION_SENT,
@@ -862,6 +939,8 @@ class TeamsReplyBridge(DiscordReplyBridge):
         self.llm_text_client = llm_text_client
         self.reply_source_platform = "teams"
         self._processed_clarification_message_ids: set[str] = set()
+        # Same redundant-classification guard as the Discord bridge (see DiscordReplyBridge).
+        self._classified_reply_keys: set[str] = set()
 
     def _fetch_recent_channel_messages(self) -> list[dict[str, Any]]:
         """Fetch recent root-level channel messages from Microsoft Graph."""
@@ -992,10 +1071,22 @@ def build_discord_reply_bridge_from_environment() -> DiscordReplyBridge | None:
     (e.g. the DBAI-TestBot SimHITL bot in POC mode).  The bridge's own messages are
     always excluded regardless of this flag so there is no risk of a self-reply loop.
     """
-    bot_token = (os.getenv("DISCORD_BOT_TOKEN") or os.getenv("DBAI_TESTBOT", "")).strip()
+    # Resolve DBAI-TestBot's token by preference: the vault-injected DBAI_TESTBOT, then the
+    # team.env DISCORD_TEST_BOT_TOKEN (also DBAI-TestBot), and only as a last resort the legacy
+    # DISCORD_BOT_TOKEN — which has historically carried a stale/wrong (GithubLink) token.
+    bot_token = (
+        os.getenv("DBAI_TESTBOT")
+        or os.getenv("DISCORD_TEST_BOT_TOKEN")
+        or os.getenv("DISCORD_BOT_TOKEN", "")
+    ).strip()
     channel_id = os.getenv("DISCORD_CHANNEL_ID", "").strip()
     if not bot_token or not channel_id:
         return None
+    # Fail fast in SimHITL mode if the token does not belong to DBAI-TestBot — a wrong
+    # identity (e.g. a leftover GithubLink bot) must stop the run, not silently post as
+    # the wrong account in poc-chat.
+    if is_sim_hitl_mode():
+        verify_bot_identity(bot_token, EXPECTED_TESTBOT_USERNAME, fail_fast=True)
     allow_bot_replies = os.getenv("DISCORD_TEST_ALLOW_BOT_REPLIES", "").lower() in ("1", "true", "yes")
     allow_self_replies = os.getenv("DISCORD_ALLOW_SELF_REPLY", "").lower() in ("1", "true", "yes")
     admin_console_store = _build_admin_console_store_from_environment()
@@ -1024,6 +1115,9 @@ def build_escalation_discord_reply_bridge_from_environment() -> DiscordReplyBrid
     channel_id = os.getenv("DISCORD_ESCALATION_CHANNEL_ID", "").strip()
     if not bot_token or not channel_id:
         return None
+    # Fail fast in SimHITL mode if the escalation token does not belong to DBAI-BossBot.
+    if is_sim_hitl_mode():
+        verify_bot_identity(bot_token, EXPECTED_BOSSBOT_USERNAME, fail_fast=True)
     # In POC SimHITL mode DBAI-BossBot posts the reply — allow bot replies on this bridge.
     allow_bot_replies = os.getenv("DISCORD_TEST_ALLOW_BOT_REPLIES", "").lower() in ("1", "true", "yes")
     allow_self_replies = os.getenv("DISCORD_ALLOW_SELF_REPLY", "").lower() in ("1", "true", "yes")

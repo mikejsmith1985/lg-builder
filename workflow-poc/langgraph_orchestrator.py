@@ -160,6 +160,13 @@ class SQLiteStateCheckpointer:
 
 _PO_APPROVAL_PREFIXES = ("approve", "approved", "lgtm", "looks good", "go ahead", "proceed")
 
+# How many Product Owner clarification cycles a ticket may go through before the workflow
+# stops re-questioning and parks the ticket as BLOCKED for senior/human review. Without this
+# bound a ticket whose answers never satisfy the Definition of Ready loops forever, posting a
+# fresh checkpoint and burning LLM tokens on every cycle. Three rounds is generous for a real
+# Product Owner conversation while still guaranteeing the loop terminates.
+MAX_CLARIFICATION_ROUNDS = 3
+
 
 def _is_explicit_po_approval(po_response_text: str) -> bool:
     """Return True when a PO reply is an unambiguous explicit approval.
@@ -332,6 +339,9 @@ class LangGraphWorkflowOrchestrator:
             )
         else:
             ticket_state.po_responses = product_owner_response_text
+        # Count this clarification cycle so the post-validation router can bound the
+        # clarify→re-question loop (see MAX_CLARIFICATION_ROUNDS).
+        ticket_state.clarification_round += 1
         logger.info(
             "HITL resume received for run_id=%s; po_responses length=%d",
             run_id,
@@ -466,6 +476,7 @@ class LangGraphWorkflowOrchestrator:
         workflow_graph.add_node("jira_create_node", self._run_graph_jira_create_node)
         workflow_graph.add_node("servicenow_writeback_node", self._run_graph_servicenow_writeback_node)
         workflow_graph.add_node("error_node", self._run_graph_error_node)
+        workflow_graph.add_node("blocked_node", self._run_graph_blocked_node)
         workflow_graph.set_entry_point("intake_node")
         workflow_graph.add_edge("intake_node", "validation_node")
         ready_path_entry_node_name = ready_path_node_names[0] if ready_path_node_names else "error_node"
@@ -477,11 +488,17 @@ class LangGraphWorkflowOrchestrator:
         workflow_graph.add_conditional_edges(
             "validation_node",
             self._determine_post_validation_route,
-            {"ready_path": ready_path_entry_node_name, "not_ready_path": not_ready_path_entry_node_name, "error_path": "error_node"},
+            {
+                "ready_path": ready_path_entry_node_name,
+                "not_ready_path": not_ready_path_entry_node_name,
+                "blocked_path": "blocked_node",
+                "error_path": "error_node",
+            },
         )
         self._add_linear_path_edges(workflow_graph, ready_path_node_names)
         self._add_linear_path_edges(workflow_graph, not_ready_path_node_names)
         workflow_graph.add_edge("error_node", END)
+        workflow_graph.add_edge("blocked_node", END)
         return workflow_graph.compile()
 
     def _add_linear_path_edges(self, workflow_graph: StateGraph, path_node_names: list[str]) -> None:
@@ -541,9 +558,54 @@ class LangGraphWorkflowOrchestrator:
         graph_state["interruption_checkpoint_id"] = None
         return graph_state
 
+    async def _run_graph_blocked_node(self, graph_state: OrchestrationGraphState) -> OrchestrationGraphState:
+        """Park a ticket that exhausted its clarification budget without meeting the DoR.
+
+        Reached only after MAX_CLARIFICATION_ROUNDS Product Owner cycles still leave the ticket
+        not ready. Instead of posting another checkpoint (which would loop forever), the workflow
+        marks the ticket BLOCKED so the admin console surfaces it for senior/human review and the
+        runner stops auto-resuming it.
+        """
+        ticket_state = graph_state["ticket_state"]
+        ticket_state.workflow_status = WorkflowStatus.BLOCKED
+        outstanding_criteria = ", ".join(ticket_state.missing_requirements) or "unspecified Definition of Ready criteria"
+        blocked_reason = (
+            f"Parked for senior review after {ticket_state.clarification_round} Product Owner "
+            f"clarification round(s) without meeting the Definition of Ready "
+            f"(still missing: {outstanding_criteria})."
+        )
+        self._append_audit_entry(ticket_state, "CLARIFICATION_EXHAUSTED", blocked_reason)
+        self._emit_trace_event(
+            ticket_state.ticket_id,
+            "CLARIFICATION_EXHAUSTED",
+            "VALIDATION",
+            {
+                "clarification_round": ticket_state.clarification_round,
+                "missing_requirements": list(ticket_state.missing_requirements),
+            },
+        )
+        self._record_log(
+            ticket_state.ticket_id, LOG_LEVEL_WARNING, LOG_EVENT_DOR_VALIDATION,
+            blocked_reason,
+            detail={
+                "clarification_round": ticket_state.clarification_round,
+                "missing": list(ticket_state.missing_requirements),
+            },
+        )
+        graph_state["route_name"] = "blocked_path"
+        graph_state["is_interrupted"] = False
+        graph_state["interruption_checkpoint_id"] = None
+        return graph_state
+
     def _determine_post_validation_route(self, graph_state: OrchestrationGraphState) -> str:
-        if graph_state["ticket_state"].is_ready:
+        ticket_state = graph_state["ticket_state"]
+        if ticket_state.is_ready:
             return "ready_path"
+        # Bound the clarification loop: once the Product Owner has been questioned the
+        # maximum number of times and the ticket still is not ready, park it for senior
+        # review instead of posting yet another checkpoint and looping forever.
+        if ticket_state.clarification_round >= MAX_CLARIFICATION_ROUNDS:
+            return "blocked_path"
         if self.workflow_blueprint.is_not_ready_path_enabled:
             return "not_ready_path"
         return "error_path"
@@ -614,6 +676,10 @@ class LangGraphWorkflowOrchestrator:
                 "ticket_title": ticket_state.raw_title,
                 "ticket_description": self._build_validation_description(ticket_state),
                 "missing_criteria": ticket_state.missing_requirements,
+                # Conversation context so a follow-up round asks about what is STILL missing
+                # rather than re-posting the same questions the PO already answered.
+                "prior_questions": list(ticket_state.po_questions),
+                "prior_answers": ticket_state.po_responses or "",
             }
         )
         if not gap_response.get("success"):

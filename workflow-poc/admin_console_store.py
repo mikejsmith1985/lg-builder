@@ -547,6 +547,28 @@ class AdminConsoleStore:
             database_connection.commit()
         return cursor.rowcount
 
+    def delete_all_build_runs(self) -> int:
+        """Remove every build workflow run. Returns the number of runs deleted.
+
+        Used by the harness reset to give the build phase a clean slate between drives so
+        stale WAITING_DEV/DEPLOYING runs from a previous drive are not re-driven.
+        """
+        with closing(sqlite3.connect(self.database_path)) as database_connection:
+            cursor = database_connection.execute("DELETE FROM build_workflow_runs")
+            database_connection.commit()
+        return cursor.rowcount
+
+    def delete_all_production_runs(self) -> int:
+        """Remove every production workflow run. Returns the number of runs deleted.
+
+        Used by the harness reset so the production phase starts each drive with no leftover
+        runs from a previous chain.
+        """
+        with closing(sqlite3.connect(self.database_path)) as database_connection:
+            cursor = database_connection.execute("DELETE FROM production_workflow_runs")
+            database_connection.commit()
+        return cursor.rowcount
+
     def purge_resolved_stop_events_older_than(self, cutoff_timestamp_iso: str) -> int:
         """Delete resolved (no-longer-pending) stop events created before the cutoff.
 

@@ -102,6 +102,7 @@ from admin_console_models import (
     WorkflowWatcherDefinition,
 )
 from admin_console_store import AdminConsoleStore, resolve_default_database_path
+from sim_hitl_e2e import SIM_HITL_E2E_CORRELATION_ID
 
 # ── Constants ──────────────────────────────────────────────────────────────────
 
@@ -1181,22 +1182,31 @@ def _build_live_scenario_ticket_payload(servicenow_config: ServiceNowConfig, sce
     description_field_name = servicenow_config.field_description.strip()
     requester_role_field_name = servicenow_config.field_requester_role.strip()
 
+    # Both scenarios describe the SAME hello-world feature so the entire chain is coherent:
+    # intake -> SimHITL PO answer -> build (writes hello_world.py) -> deploy -> the missing-'!'
+    # defect -> bug-fix. The ready path is fully specified (DoR passes, no HITL); the hitl path
+    # is deliberately vague so DoR fails and the PO-clarification checkpoint fires.
     if scenario_name == LIVE_TEST_SCENARIO_READY_PATH:
-        incident_title = "PO-UAT Ready Scenario: automated acceptance should pass"
+        incident_title = "Build a Hello World onboarding CLI"
         incident_description = (
-            "As a Product Owner, I want ServiceNow incident intake automation so that customer trust is protected by reducing triage time.\n"
-            "Business value: Protect customer trust by reducing incident triage time.\n"
-            "Acceptance criteria: create test coverage, publish rollback plan, and confirm audit logging.\n"
-            "System constraints: workflow depends on ServiceNow API dependency limits, must respect rate limit and SLA boundaries, and must enforce encryption with RBAC compliance controls."
+            "As a developer, I want a Hello World command-line app so that new team members have a "
+            "minimal, known-good reference example during onboarding.\n"
+            "Business value: faster onboarding by giving new engineers a working minimal example.\n"
+            "Acceptance criteria: the app prints 'Hello, World!' with an exclamation mark; it runs via "
+            "'python hello_world.py'; it exits with status code 0.\n"
+            "System constraints: Python 3.8+, standard library only, no third-party packages, no external "
+            "API calls, no rate limit needed."
         )
         requester_role_value = "Product Owner"
     else:
-        incident_title = "Enable Slack approval flow for manager expense sign-off"
+        # Vague hello-world request — intentionally missing acceptance criteria, measurable business
+        # value, and constraints, so Definition-of-Ready validation fails and intake raises the
+        # PO-clarification (waiting_po_input) checkpoint that the SimHITL testbot then answers.
+        incident_title = "We want a little hello world app for the team"
         incident_description = (
-            "Managers are currently required to log into the finance portal to approve employee expense reports. "
-            "We want to route pending approvals to a Slack DM so managers can approve or reject without leaving Slack. "
-            "The integration needs to pull expense data from Workday and post a summary card to the manager's Slack. "
-            "Target rollout is the North America team in Q3."
+            "Someone mentioned it would be nice to have a small hello world program for the team. "
+            "We're not totally sure what it needs to do exactly or what counts as 'done' yet — could the "
+            "team figure out the details? We just want something simple to show new folks during onboarding."
         )
         requester_role_value = "Business Stakeholder"
 
@@ -1207,12 +1217,18 @@ def _build_live_scenario_ticket_payload(servicenow_config: ServiceNowConfig, sce
         # In that case, fold essential DOR-ready details into the title so the
         # ready-path scenario still carries enough validation context.
         title_field_value = (
-            "PO-UAT Ready Scenario: as a Product Owner, protect customer trust; acceptance criteria include test coverage, rollback, and audit logging; system depends on ServiceNow API rate limit, SLA, encryption, and RBAC compliance."
+            "Build a Hello World onboarding CLI: as a developer I want a minimal reference app; "
+            "acceptance criteria: prints 'Hello, World!' with an exclamation mark, runs via "
+            "'python hello_world.py', exits 0; system constraints: Python 3.8+, standard library only, "
+            "no third-party packages, no external API calls."
         )
 
     incident_payload: dict[str, str] = {
         title_field_name: title_field_value,
         requester_role_field_name: requester_role_value,
+        # Tag every harness-created incident so the SimHITL runner can scope its poll to only
+        # these (ignoring ambient/foreign incidents) and the reset can identify what it owns.
+        "correlation_id": SIM_HITL_E2E_CORRELATION_ID,
     }
     if has_description_field_mapping:
         incident_payload[description_field_name] = incident_description

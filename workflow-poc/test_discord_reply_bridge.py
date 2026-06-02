@@ -466,8 +466,13 @@ def test_post_bot_message_includes_message_reference_when_reply_to_id_given(monk
     assert posted_payload[0]["content"] == "Got it!"
 
 
-def test_resolve_checkpoint_posts_acknowledgment_reply_to_users_message(monkeypatch, tmp_path):
-    """GIVEN a successfully resolved checkpoint WHEN resolved THEN an ack is posted as a reply to the user."""
+def test_resolve_checkpoint_posts_acknowledgment_via_workflow_webhook_not_po_identity(monkeypatch, tmp_path):
+    """GIVEN a configured workflow webhook WHEN a checkpoint resolves THEN the system acknowledgment
+    is posted via the webhook (workflow identity) — NOT via the PO bot token — so the Product Owner
+    never appears to speak the system's line."""
+    system_webhook_url = "https://discord.test/api/webhooks/workflow/abc123"
+    monkeypatch.setenv("DISCORD_WEBHOOK_URL", system_webhook_url)
+
     checkpoint_id = "chk-ack-003"
     checkpoint_file_path = tmp_path / f"{checkpoint_id}.json"
     checkpoint_file_path.write_text(
@@ -487,20 +492,44 @@ def test_resolve_checkpoint_posts_acknowledgment_reply_to_users_message(monkeypa
             "author": {"bot": False, "username": "po_user"},
         }
     ]
-    posted_payloads: list[dict] = []
+    posted_calls: list[dict] = []
 
     monkeypatch.setattr("discord_reply_bridge.requests.get", lambda *a, **kw: _FakeDiscordResponse(discord_messages))
     monkeypatch.setattr("discord_reply_bridge.requests.post", lambda url, headers, data, timeout: (
-        posted_payloads.append(json.loads(data.decode())) or _FakeDiscordResponse([])
+        posted_calls.append({"url": url, "payload": json.loads(data.decode()), "headers": headers}) or _FakeDiscordResponse([])
     ))
 
     bridge = DiscordReplyBridge(bot_token="tok", channel_id="ch", llm_text_client=None)
     was_resolved = bridge.refresh_checkpoint_resolution(str(tmp_path), checkpoint_id)
 
     assert was_resolved is True
-    # Acknowledgment must be posted as a reply to the user's specific message
-    assert len(posted_payloads) == 1
-    assert posted_payloads[0]["message_reference"]["message_id"] == "user-msg-ack-id"
+    assert len(posted_calls) == 1
+    acknowledgment_call = posted_calls[0]
+    # The acknowledgment goes to the workflow webhook, not the PO bot's channel endpoint.
+    assert acknowledgment_call["url"] == system_webhook_url
+    assert "/channels/" not in acknowledgment_call["url"]
+    # Webhook posts carry no bot Authorization header and no PO-thread message_reference.
+    assert "Authorization" not in acknowledgment_call["headers"]
+    assert "message_reference" not in acknowledgment_call["payload"]
+    assert "processing" in acknowledgment_call["payload"]["content"].lower()
+
+
+def test_workflow_system_message_falls_back_to_bot_token_when_no_webhook(monkeypatch):
+    """GIVEN no workflow webhook configured WHEN posting a system message THEN it falls back to the
+    bot-token channel post (correct for real deployments where the bridge bot is a system identity)."""
+    monkeypatch.delenv("DISCORD_WEBHOOK_URL", raising=False)
+    posted_calls: list[dict] = []
+    monkeypatch.setattr("discord_reply_bridge.requests.post", lambda url, headers, data, timeout: (
+        posted_calls.append({"url": url, "headers": headers, "payload": json.loads(data.decode())}) or _FakeDiscordResponse([])
+    ))
+
+    bridge = DiscordReplyBridge(bot_token="tok", channel_id="ch")
+    bridge.post_workflow_system_message("system note")
+
+    assert len(posted_calls) == 1
+    assert "/channels/ch/messages" in posted_calls[0]["url"]
+    assert posted_calls[0]["headers"]["Authorization"] == "Bot tok"
+    assert posted_calls[0]["payload"]["content"] == "system note"
 
 
 # ── Multi-cycle po_responses accumulation ────────────────────────────────────

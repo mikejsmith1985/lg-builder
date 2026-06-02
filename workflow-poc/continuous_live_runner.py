@@ -26,6 +26,8 @@ from admin_console_notifications import (
     build_escalation_notifier_from_environment,
 )
 from admin_console_store import AdminConsoleStore
+from discord_identity import is_sim_hitl_mode
+from sim_hitl_e2e import build_sim_hitl_poll_query
 from agent_service import AgentServiceConfig, AgentType
 from agent_services import GapAgentService, IntakeAgentService, JiraAgentService, ValidatorAgentService
 from checkpoint_maintenance import resolve_retention_days, run_checkpoint_maintenance
@@ -385,8 +387,13 @@ def _apply_runtime_live_integration_environment_settings(active_config: AdminCon
             os.environ["JIRA_API_TOKEN"] = configured_jira_api_token
             environment_update_summary["was_jira_api_token_set_from_store"] = True
 
+        # The admin console is the source of truth for WHICH Jira project receives issues, so the
+        # configured project key always wins — overriding any stale JIRA_PROJECT_KEY env value (for
+        # example a leftover team.env default like 'SDLC') that would otherwise route issues to a
+        # wrong or non-existent project and fail issue creation with a 400. Base URL / credentials
+        # above are only filled when missing, since those are deployment secrets, not routing config.
         configured_jira_project_key = jira_config.project_key.strip()
-        if configured_jira_project_key and not os.getenv("JIRA_PROJECT_KEY"):
+        if configured_jira_project_key:
             os.environ["JIRA_PROJECT_KEY"] = configured_jira_project_key
             environment_update_summary["was_jira_project_key_set_from_store"] = True
 
@@ -727,11 +734,20 @@ def _build_resume_response_from_checkpoint(
 
     if checkpoint_status == "rejected":
         return None
+
+    # An explicit approval is a decision to proceed. The reply bridge strips the approval
+    # keyword out of approval_notes, so re-attach a leading "Approved." marker here when the
+    # checkpoint was approved — the orchestrator's explicit-approval bypass keys off that
+    # leading phrase, and without it an approved ticket would be re-validated (and could loop).
+    approval_prefix = "Approved. " if checkpoint_status == "approved" else ""
+
     if approval_notes:
         if "Questions addressed:" in approval_notes:
-            return approval_notes
+            return f"{approval_prefix}{approval_notes}"
         question_summary = "; ".join(gap_questions) if gap_questions else "No additional clarifications requested."
-        return f"{approval_notes}\nQuestions addressed: {question_summary}"
+        return f"{approval_prefix}{approval_notes}\nQuestions addressed: {question_summary}"
+    if approval_prefix:
+        return f"{approval_prefix}{default_resume_response}"
     return default_resume_response
 
 
@@ -1141,6 +1157,15 @@ async def run_continuous_live_runner(
             "Could not load ServiceNow polling query settings from admin store; using defaults: %s",
             load_error,
         )
+
+    # Test-data isolation: in SimHITL mode, restrict the poll to incidents this harness created
+    # (tagged with the SIM_HITL_E2E correlation id) so ambient/foreign ServiceNow incidents can
+    # never be picked up and answered with the fixed SimHITL persona reply.
+    if is_sim_hitl_mode():
+        scoped_poll_query_filter = build_sim_hitl_poll_query(effective_poll_query_filter, is_sim_hitl_mode=True)
+        if scoped_poll_query_filter != effective_poll_query_filter:
+            logger.info("SimHITL mode: scoping ServiceNow poll to test-tagged incidents (%s).", scoped_poll_query_filter)
+        effective_poll_query_filter = scoped_poll_query_filter
 
     processed_ticket_identifiers: set[str] = set()
     resolved_checkpoint_directory = resolve_checkpoint_directory(checkpoint_directory)

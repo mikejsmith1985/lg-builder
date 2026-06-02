@@ -194,7 +194,11 @@ _BUILD_PRODUCTION_REPLY_INSTRUCTIONS: dict[str, str] = {
         "   `reject_code` — reject: implementation issue, developer should fix\n"
         "   `reject_requirements` — reject: requirements unclear, route back to intake"
     ),
-    "production_verification": (
+    # Keyed by the checkpoint task_name the production orchestrator actually creates
+    # ("production_waiting_verify"), so the structured "HITL Checkpoint" format (with a parseable
+    # Stage token) is used for production verification — not the free-text intake format, which the
+    # SimHITL bots cannot parse and which therefore caused production verification to be auto-rejected.
+    "production_waiting_verify": (
         "↩️ **Reply with your verification decision** — one of:\n"
         "   `verified` — deployment looks good in production\n"
         "   `issue_found` — there is a problem, do not proceed"

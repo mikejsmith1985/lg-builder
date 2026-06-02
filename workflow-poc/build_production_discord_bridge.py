@@ -56,6 +56,12 @@ from typing import Optional
 import requests
 
 from admin_console_store import AdminConsoleStore
+from discord_identity import (
+    EXPECTED_BOSSBOT_USERNAME,
+    EXPECTED_TESTBOT_USERNAME,
+    is_sim_hitl_mode,
+    verify_bot_identity,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -365,13 +371,26 @@ def build_discord_bridge_from_environment(store: AdminConsoleStore) -> Optional[
       DISCORD_ESCALATION_CHANNEL_ID  — numeric channel ID for poc-escalation-chat (1510437633455558717)
       DISCORD_TEST_ALLOW_BOT_REPLIES — "true" to accept bot replies (needed for DBAI-TestBot/DBAI-BossBot)
     """
-    bot_token = os.getenv("DISCORD_BOT_TOKEN", "").strip()
+    # Resolve DBAI-TestBot's token by preference: vault-injected DBAI_TESTBOT, then the team.env
+    # DISCORD_TEST_BOT_TOKEN (also DBAI-TestBot), then the legacy DISCORD_BOT_TOKEN (which has
+    # historically carried a stale/wrong GithubLink token).
+    bot_token = (
+        os.getenv("DBAI_TESTBOT", "").strip()
+        or os.getenv("DISCORD_TEST_BOT_TOKEN", "").strip()
+        or os.getenv("DISCORD_BOT_TOKEN", "").strip()
+    )
     channel_id = os.getenv("DISCORD_CHANNEL_ID", "").strip()
     if not bot_token or not channel_id:
         logger.debug(
-            "Discord bridge not configured — set DISCORD_BOT_TOKEN and DISCORD_CHANNEL_ID to enable."
+            "Discord bridge not configured — set DBAI_TESTBOT (or DISCORD_BOT_TOKEN) and DISCORD_CHANNEL_ID to enable."
         )
         return None
+
+    # Fail fast in SimHITL mode if the primary/escalation tokens are not the expected bots —
+    # a wrong identity (e.g. a leftover GithubLink bot) must stop the run, not silently read
+    # and post under the wrong account.
+    if is_sim_hitl_mode():
+        verify_bot_identity(bot_token, EXPECTED_TESTBOT_USERNAME, fail_fast=True)
 
     allow_bot_replies = os.getenv("DISCORD_TEST_ALLOW_BOT_REPLIES", "").lower() in ("1", "true", "yes")
 
@@ -381,6 +400,8 @@ def build_discord_bridge_from_environment(store: AdminConsoleStore) -> Optional[
         or os.getenv("DBAI_BOSSBOT", "").strip()
         or bot_token
     )
+    if is_sim_hitl_mode() and escalation_bot_token != bot_token:
+        verify_bot_identity(escalation_bot_token, EXPECTED_BOSSBOT_USERNAME, fail_fast=True)
 
     # Escalation channel ID — hardcoded default is poc-escalation-chat; override via env var.
     escalation_channel_id = (

@@ -75,7 +75,10 @@ def _apply_jira_credentials_from_store(store: AdminConsoleStore) -> None:
         _set_env_if_missing("JIRA_BASE_URL", jira_cfg.base_url)
         _set_env_if_missing("JIRA_USERNAME", jira_cfg.username)
         _set_env_if_missing("JIRA_API_TOKEN", jira_cfg.api_token)
-        _set_env_if_missing("JIRA_PROJECT_KEY", jira_cfg.project_key)
+        # The admin console is authoritative for the Jira target project, so the configured key
+        # overrides any stale JIRA_PROJECT_KEY env value (e.g. a leftover team.env default).
+        if jira_cfg.project_key and jira_cfg.project_key.strip():
+            os.environ["JIRA_PROJECT_KEY"] = jira_cfg.project_key.strip()
     except Exception as hydration_error:
         logger.warning("Could not hydrate Jira credentials from store: %s", hydration_error)
 

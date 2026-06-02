@@ -9,12 +9,68 @@ from pathlib import Path
 from dataclasses import replace
 
 from admin_console_models import GapQuestionTemplateDefinition, WorkflowRuleSetDefinition
-from gap_logic import LlmGapQuestionGenerator, RequirementsGapQuestionGenerator, _parse_numbered_question_list
+from gap_logic import (
+    LlmGapQuestionGenerator,
+    RequirementsGapQuestionGenerator,
+    _build_gap_followup_context,
+    _parse_numbered_question_list,
+)
 
 
 def _load_incomplete_ticket_samples() -> dict:
     sample_file_path = Path(__file__).with_name("gap_sample_incomplete_tickets.json")
     return json.loads(sample_file_path.read_text(encoding="utf-8"))
+
+
+class _PromptCapturingLlmClient:
+    """Fake text LLM client that records the prompt it was given and returns a fixed answer."""
+
+    def __init__(self, response_text: str):
+        self.response_text = response_text
+        self.captured_prompt = ""
+
+    def generate_text(self, prompt: str) -> str:
+        self.captured_prompt = prompt
+        return self.response_text
+
+
+def test_gap_followup_context_is_empty_on_first_round():
+    """GIVEN no prior conversation WHEN building follow-up context THEN it is empty."""
+    assert _build_gap_followup_context((), "") == ""
+
+
+def test_llm_gap_generator_weaves_prior_conversation_into_followup_prompt():
+    """GIVEN prior questions and PO answers WHEN generating questions THEN the prompt tells the
+    model not to repeat answered questions and includes the prior answer text."""
+    fake_client = _PromptCapturingLlmClient("1. What is the exact output format?")
+    generator = LlmGapQuestionGenerator(llm_text_client=fake_client)
+
+    questions = generator.generate_questions(
+        ticket_title="Hello world app",
+        ticket_description="We need a hello world app.",
+        missing_criteria=["Acceptance Criteria"],
+        prior_questions=["What are the acceptance criteria?"],
+        prior_answers="It should print something.",
+    )
+
+    assert questions == ["What is the exact output format?"]
+    assert "FOLLOW-UP" in fake_client.captured_prompt
+    assert "What are the acceptance criteria?" in fake_client.captured_prompt
+    assert "It should print something." in fake_client.captured_prompt
+
+
+def test_llm_gap_generator_first_round_prompt_has_no_followup_section():
+    """GIVEN no prior conversation WHEN generating questions THEN the prompt omits the follow-up section."""
+    fake_client = _PromptCapturingLlmClient("1. What business outcome is expected?")
+    generator = LlmGapQuestionGenerator(llm_text_client=fake_client)
+
+    generator.generate_questions(
+        ticket_title="Hello world app",
+        ticket_description="We need a hello world app.",
+        missing_criteria=["Business Value"],
+    )
+
+    assert "FOLLOW-UP" not in fake_client.captured_prompt
 
 
 def test_question_generator_limits_output_to_four_questions():

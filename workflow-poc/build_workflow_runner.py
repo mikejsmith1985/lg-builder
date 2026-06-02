@@ -81,7 +81,10 @@ def _apply_jira_credentials_from_store(store: AdminConsoleStore) -> None:
         _set_env_if_missing("JIRA_BASE_URL", jira_cfg.base_url)
         _set_env_if_missing("JIRA_USERNAME", jira_cfg.username)
         _set_env_if_missing("JIRA_API_TOKEN", jira_cfg.api_token)
-        _set_env_if_missing("JIRA_PROJECT_KEY", jira_cfg.project_key)
+        # The admin console is authoritative for the Jira target project, so the configured key
+        # overrides any stale JIRA_PROJECT_KEY env value (e.g. a leftover team.env default).
+        if jira_cfg.project_key and jira_cfg.project_key.strip():
+            os.environ["JIRA_PROJECT_KEY"] = jira_cfg.project_key.strip()
     except Exception as hydration_error:
         logger.warning("Could not hydrate Jira credentials from store: %s", hydration_error)
 
@@ -179,6 +182,13 @@ def build_orchestrator_from_store(
         except Exception as aca_init_error:
             logger.warning("Could not initialise ACA deployment service: %s", aca_init_error)
 
+    # Demo gate: when DEMO_INTRODUCE_BUG is on, the initial feature build genuinely deploys
+    # the buggy hello-world so real App Insights detects a failed_request; bug-fix builds
+    # always deploy clean. Off in normal operation (every deploy clean).
+    is_demo_defect_enabled = os.getenv("DEMO_INTRODUCE_BUG", "").lower() in ("true", "1", "yes")
+    if is_demo_defect_enabled:
+        logger.info("Demo defect gate enabled (DEMO_INTRODUCE_BUG=true) — initial build will deploy the buggy app.")
+
     return BuildWorkflowOrchestrator(
         assignment_service=assignment_service,
         planning_service=planning_service,
@@ -188,6 +198,7 @@ def build_orchestrator_from_store(
         observability_tracer=observability_tracer,
         build_config=build_config,
         aca_deployment_service=aca_deployment_service,
+        is_demo_defect_enabled=is_demo_defect_enabled,
     )
 
 
