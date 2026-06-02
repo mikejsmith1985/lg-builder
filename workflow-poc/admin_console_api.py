@@ -2868,9 +2868,21 @@ def _derive_overall_status(
         if "ERROR" in status_val:
             return "error"
         return "building"
+    # Derive status from execution log event types when no run object is linked.
+    # This covers work items whose build/production events were logged under the
+    # Jira ID rather than the SNow INC number (pre-fix logs).
     event_types = {e.event_type for e in log_events}
     if "workflow_failed" in event_types:
         return "error"
+    _production_event_types = {"deployed", "production_verified", "defect_detected", "verified"}
+    _build_event_types = {"build_assigned", "ai_plan_generated", "pr_submitted", "pr_reviewed", "merged"}
+    if _production_event_types & event_types:
+        # Has production events — check if it completed clean or has defects
+        if "defect_detected" in event_types:
+            return "in_production"
+        return "complete"
+    if _build_event_types & event_types:
+        return "building"
     if "workflow_completed" in event_types:
         return "building"
     return "intake"
@@ -2883,7 +2895,11 @@ def _aggregate_pipeline_work_items(store: "AdminConsoleStore") -> list[PipelineW
     all_production_runs = store.list_production_runs()
     pending_stop_events = store.list_pending_stop_events()
 
+    # Primary key: intake_ticket_id (SNow INC number).
+    # Fallback key: jira_issue_id — covers work items whose execution log
+    # entries were written under the Jira ID before the intake_ticket_id fix.
     build_by_ticket: dict[str, Any] = {b.intake_ticket_id: b for b in all_build_runs}
+    build_by_jira: dict[str, Any] = {b.jira_issue_id: b for b in all_build_runs}
     prod_by_build: dict[str, Any] = {p.build_run_id: p for p in all_production_runs}
     pending_ticket_ids: set[str] = set()
     for stop_event in pending_stop_events:
@@ -2898,7 +2914,7 @@ def _aggregate_pipeline_work_items(store: "AdminConsoleStore") -> list[PipelineW
     work_items: list[PipelineWorkItemResponse] = []
     for ticket_id, entries in entries_by_ticket.items():
         sorted_entries = sorted(entries, key=lambda e: e.created_at)
-        build = build_by_ticket.get(ticket_id)
+        build = build_by_ticket.get(ticket_id) or build_by_jira.get(ticket_id)
         prod = prod_by_build.get(build.build_run_id) if build else None
         has_pending_hitl = ticket_id in pending_ticket_ids
 
