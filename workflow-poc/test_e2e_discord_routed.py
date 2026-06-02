@@ -82,6 +82,7 @@ from admin_console_models import BuildWorkflowConfig, ProductionWorkflowConfig
 from admin_console_store import AdminConsoleStore
 from agent_service import AgentServiceConfig, AgentType
 from agent_services import GapAgentService, IntakeAgentService, JiraAgentService, ValidatorAgentService
+from e2e_jira_fake import FakeJiraIssueCreator
 from build_agent_services import (
     AIPlanningAgentService,
     BuildAssignmentAgentService,
@@ -302,11 +303,16 @@ def _cfg(name: str, atype: AgentType) -> AgentServiceConfig:
 def _intake_orchestrator(env: dict) -> LangGraphWorkflowOrchestrator:
     store: AdminConsoleStore = env["store"]
     checkpoint_dir: str = env["checkpoint_dir"]
+    # Use a deterministic in-memory Jira creator so the suite never makes a live Jira call.
+    # Discord is already mocked in these tests; this gives the Jira layer the same isolation,
+    # removing the dependency on real credentials, the network, and ambient JIRA_* env vars.
+    jira_service = JiraAgentService(_cfg("e2e_jira", AgentType.JIRA))
+    jira_service.jira_issue_creator = FakeJiraIssueCreator(JIRA_PROJECT_KEY)
     return LangGraphWorkflowOrchestrator(
         intake_service=IntakeAgentService(_cfg("e2e_intake", AgentType.INTAKE)),
         validator_service=ValidatorAgentService(_cfg("e2e_validator", AgentType.VALIDATOR)),
         gap_service=GapAgentService(_cfg("e2e_gap", AgentType.GAP)),
-        jira_service=JiraAgentService(_cfg("e2e_jira", AgentType.JIRA)),
+        jira_service=jira_service,
         state_checkpointer=SQLiteStateCheckpointer(
             database_path=str(Path(checkpoint_dir) / "intake_state.db")
         ),

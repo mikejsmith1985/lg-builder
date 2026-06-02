@@ -125,6 +125,22 @@ vi.mock('../api/client', () => ({
     }
     return { models: ['claude-opus-4-8', 'claude-sonnet-4.5'], errorMessage: null };
   }),
+  // The Runtime page loads and saves Langfuse observability settings on mount; these must be
+  // mocked or the page renders an error banner instead of its content (timeline, readiness).
+  getLangfuseConfig: vi.fn().mockResolvedValue({
+    isEnabled: false,
+    publicKey: '',
+    secretKey: '',
+    host: 'https://cloud.langfuse.com',
+    dashboardUrl: '',
+  }),
+  saveLangfuseConfig: vi.fn().mockResolvedValue({
+    isEnabled: false,
+    publicKey: '',
+    secretKey: '',
+    host: 'https://cloud.langfuse.com',
+    dashboardUrl: '',
+  }),
 }));
 
 describe('Runtime page', () => {

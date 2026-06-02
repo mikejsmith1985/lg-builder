@@ -69,6 +69,7 @@ from admin_console_models import BuildWorkflowConfig, ProductionWorkflowConfig
 from admin_console_store import AdminConsoleStore
 from agent_service import AgentServiceConfig, AgentType
 from agent_services import GapAgentService, IntakeAgentService, JiraAgentService, ValidatorAgentService
+from e2e_jira_fake import FakeJiraIssueCreator
 from build_agent_services import (
     AIPlanningAgentService,
     BuildAssignmentAgentService,
@@ -225,17 +226,23 @@ def env():
 
 
 def _intake_orchestrator(env: dict) -> LangGraphWorkflowOrchestrator:
-    """Create a LangGraphWorkflowOrchestrator wired for real Jira issue creation."""
+    """Create a LangGraphWorkflowOrchestrator with a hermetic, fake Jira issue creator.
+
+    The Jira layer is faked (like Discord) so the suite never makes a live Jira call,
+    removing the dependency on real credentials, the network, and ambient JIRA_* env vars.
+    """
     store: AdminConsoleStore = env["store"]
     checkpoint_dir: str = env["checkpoint_dir"]
     _cfg = lambda name, atype: AgentServiceConfig(  # noqa: E731
         service_name=name, agent_type=atype, version="1.0.0", environment="development"
     )
+    jira_service = JiraAgentService(_cfg("e2e_jira", AgentType.JIRA))
+    jira_service.jira_issue_creator = FakeJiraIssueCreator(JIRA_PROJECT_KEY)
     return LangGraphWorkflowOrchestrator(
         intake_service=IntakeAgentService(_cfg("e2e_intake", AgentType.INTAKE)),
         validator_service=ValidatorAgentService(_cfg("e2e_validator", AgentType.VALIDATOR)),
         gap_service=GapAgentService(_cfg("e2e_gap", AgentType.GAP)),
-        jira_service=JiraAgentService(_cfg("e2e_jira", AgentType.JIRA)),
+        jira_service=jira_service,
         state_checkpointer=SQLiteStateCheckpointer(
             database_path=str(Path(checkpoint_dir) / "intake_state.db")
         ),
