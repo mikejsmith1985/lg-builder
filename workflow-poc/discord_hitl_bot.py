@@ -99,6 +99,26 @@ def _derive_stage_from_checkpoint_id(checkpoint_id: str) -> str | None:
     return None
 
 
+def is_sim_hitl_response_enabled(admin_console_store: Any) -> bool:
+    """Return True only when the admin console's SimHITL toggle (sim_hitl_enabled) is on.
+
+    This makes the Runtime → "Simulated HITL" toggle authoritative at runtime: an operator can
+    turn auto-responses off (for real human-in-the-loop testing) and the bot goes silent on the
+    next checkpoint without needing a restart, even though the bot process keeps running. Fails
+    safe — a missing store/config or any read error returns False (stay silent) so a transient
+    misread never auto-resolves a checkpoint a human intended to answer.
+    """
+    if admin_console_store is None:
+        return False
+    try:
+        active_config = admin_console_store.get_active_config()
+        if active_config is None or active_config.runtime is None:
+            return False
+        return bool(active_config.runtime.conversation_policy.sim_hitl_enabled)
+    except Exception:
+        return False
+
+
 # ── PO LLM-answer helpers (pure, unit-testable, no bot runtime required) ─────
 
 
@@ -251,6 +271,7 @@ def _build_discord_client(
     testbot_responds: bool,
     is_escalation_role: bool,
     po_answer_llm_client: Optional[Any] = None,
+    admin_console_store: Any = None,
 ) -> discord.Client:
     """Create and configure a Discord client for the given role.
 
@@ -278,6 +299,17 @@ def _build_discord_client(
         compose_po_reply so the simulated PO responds to the actual questions asked.
         All other stages keep the scripted template reply (decisions, not Q&A).
         """
+        # Honor the admin-console SimHITL toggle at runtime. When an operator turns SimHITL off
+        # (Runtime → Simulated HITL), the bot leaves the checkpoint for a real human to answer —
+        # without needing a bot restart. Checked here (the single point both the standard and
+        # escalation paths funnel through) and re-read per checkpoint so the toggle is live.
+        if not is_sim_hitl_response_enabled(admin_console_store):
+            print(
+                f"[{bot_display_name}] SimHITL is OFF in the admin console — leaving checkpoint "
+                f"'{checkpoint_id}' for a human to answer."
+            )
+            return
+
         reply_template = active_replies.get(stage_name)
         if reply_template is None:
             # The message's Stage token is the checkpoint task_name, which for production
@@ -441,6 +473,18 @@ if __name__ == "__main__":
     # uses a scripted escalation-override reply so its client stays None.
     _po_answer_llm_client = build_text_llm_client_from_environment() if _bot_role == "testbot" else None
 
+    # Admin-console store: the bot reads the SimHITL toggle (Runtime → Simulated HITL) from here on
+    # each checkpoint, so an operator can enable/disable auto-responses live for real HITL testing.
+    try:
+        from admin_console_store import AdminConsoleStore
+        _admin_console_store = AdminConsoleStore()
+    except Exception as store_init_error:
+        print(
+            f"[discord-hitl-bot] WARNING: could not open the admin console store ({store_init_error}); "
+            "SimHITL auto-responses stay OFF until it is reachable."
+        )
+        _admin_console_store = None
+
     # SIM_HITL_TESTBOT_RESPONDS controls the demo path:
     #   true  (default) → DBAI-TestBot answers in poc-chat; no escalation (happy path)
     #   false           → DBAI-TestBot stays silent; SLA fires; DBAI-BossBot handles
@@ -457,5 +501,6 @@ if __name__ == "__main__":
         testbot_responds=_testbot_responds,
         is_escalation_role=_is_escalation_role,
         po_answer_llm_client=_po_answer_llm_client,
+        admin_console_store=_admin_console_store,
     )
     _client.run(_bot_token)

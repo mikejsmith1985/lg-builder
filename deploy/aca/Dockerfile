@@ -39,6 +39,11 @@ COPY workflow-poc/entrypoint.sh ./
 # Built admin console static assets from the UI build stage.
 COPY --from=ui-builder /build/dist /usr/share/nginx/html
 
+# Pre-built SDLC Diagram Viewer static site — the admin console embeds it in an iframe at
+# /diagrams-viewer/, which the API mounts (StaticFiles) and nginx proxies. Without this COPY the
+# API can't find the directory and the iframe falls through to the admin SPA (the bug this fixes).
+COPY docs/ ./docs/
+
 # Combined-container nginx + supervisor configuration.
 COPY deploy/aca/nginx.conf /etc/nginx/nginx.conf
 COPY deploy/aca/supervisord.conf /etc/supervisor/supervisord.conf
@@ -46,6 +51,9 @@ COPY deploy/aca/supervisord.conf /etc/supervisor/supervisord.conf
 # SQLite lives on the container's ephemeral filesystem by design — the AI key and config are
 # entered per session and intentionally not persisted across scale-to-zero restarts.
 ENV ADMIN_CONSOLE_DB_PATH=/data/admin.sqlite3
+# Where the API finds the pre-built diagram viewer (COPYed to /app/docs above); without this the
+# path defaults to /docs (outside WORKDIR) and the viewer is not served.
+ENV DIAGRAMS_VIEWER_DIR=/app/docs
 RUN mkdir -p /data
 
 # Azure Container Apps ingress targets nginx on this port.

@@ -8,6 +8,8 @@ runtime, and no real LLM — a stub client replaces any real provider.
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import pytest
 
 from discord_hitl_bot import (
@@ -16,7 +18,46 @@ from discord_hitl_bot import (
     build_po_answer_prompt,
     compose_po_reply,
     extract_po_questions,
+    is_sim_hitl_response_enabled,
 )
+
+
+def _store_with_sim_hitl_toggle(enabled: bool):
+    """Build a minimal fake admin-console store exposing the sim_hitl_enabled toggle."""
+    active_config = SimpleNamespace(
+        runtime=SimpleNamespace(conversation_policy=SimpleNamespace(sim_hitl_enabled=enabled))
+    )
+    return SimpleNamespace(get_active_config=lambda: active_config)
+
+
+def test_sim_hitl_response_enabled_when_toggle_on():
+    """GIVEN the admin console has SimHITL enabled THEN the bot is allowed to auto-respond."""
+    assert is_sim_hitl_response_enabled(_store_with_sim_hitl_toggle(True)) is True
+
+
+def test_sim_hitl_response_disabled_when_toggle_off():
+    """GIVEN an operator turned SimHITL off THEN the bot must stay silent (real human HITL)."""
+    assert is_sim_hitl_response_enabled(_store_with_sim_hitl_toggle(False)) is False
+
+
+def test_sim_hitl_response_disabled_when_store_is_none():
+    """GIVEN no store is wired THEN auto-response is disabled (fail safe)."""
+    assert is_sim_hitl_response_enabled(None) is False
+
+
+def test_sim_hitl_response_disabled_when_no_active_config():
+    """GIVEN the store returns no active config THEN auto-response is disabled (fail safe)."""
+    assert is_sim_hitl_response_enabled(SimpleNamespace(get_active_config=lambda: None)) is False
+
+
+def test_sim_hitl_response_disabled_on_store_error():
+    """GIVEN reading the config raises THEN auto-response is disabled (fail safe — never auto-resolve)."""
+
+    class _ExplodingStore:
+        def get_active_config(self):
+            raise RuntimeError("store unavailable")
+
+    assert is_sim_hitl_response_enabled(_ExplodingStore()) is False
 
 
 def test_derive_stage_maps_production_verify_checkpoint_to_reply_stage():

@@ -373,6 +373,55 @@ async def test_defect_intake_auto_spawn_calls_intake_trigger(orchestrator_compon
 
 
 @pytest.mark.asyncio
+async def test_duplicate_defect_signals_spawn_only_one_bugfix(orchestrator_components):
+    """GIVEN a monitoring scan that returns many identical defect signals (one per failed-request row)
+    WHEN the workflow auto-spawns bug-fix intakes
+    THEN the signals collapse to one distinct defect and exactly one bug-fix intake is spawned
+    (a single recurring fault must not create dozens of identical bug-fix runs).
+    """
+    with tempfile.TemporaryDirectory() as temporary_directory:
+        state_checkpointer = FileStateCheckpointer(checkpoint_directory=temporary_directory)
+        identical_signal = {
+            "type": "failed_request",
+            "severity": "medium",
+            "description": "GET /hello failed with 500",
+            "environment": "production",
+            "source_provider": "azure_app_insights",
+            "raw_data": {},
+        }
+        orchestrator_components["monitoring_service"].process_request = AsyncMock(
+            return_value={
+                "success": True,
+                "defects_found": True,
+                "defect_signals": [dict(identical_signal) for _ in range(50)],
+            }
+        )
+        mock_intake_trigger = AsyncMock(return_value="bugfix_run_001")
+        orchestrator = _build_orchestrator(
+            orchestrator_components, state_checkpointer, intake_workflow_trigger=mock_intake_trigger
+        )
+
+        first_result = await orchestrator.run_workflow(
+            build_run_id=_BUILD_RUN_ID,
+            jira_issue_id=_JIRA_ISSUE_ID,
+        )
+        final_result = await orchestrator.resume_workflow(
+            run_id=first_result.run_id,
+            responder_input="verified",
+            resume_context="production_verified",
+        )
+
+        assert len(final_result.production_state.defects_detected) == 1, (
+            "50 identical signals should collapse to 1 distinct defect; got "
+            f"{len(final_result.production_state.defects_detected)}"
+        )
+        assert mock_intake_trigger.call_count == 1, (
+            f"one distinct defect must spawn exactly one bug-fix intake; got {mock_intake_trigger.call_count}"
+        )
+        assert final_result.production_state.spawned_intake_run_ids == ["bugfix_run_001"]
+
+
+@pytest.mark.asyncio
 async def test_no_auto_spawn_when_intake_trigger_is_none(orchestrator_components):
     """GIVEN a monitoring service that returns defects but no intake_workflow_trigger
     WHEN the workflow completes

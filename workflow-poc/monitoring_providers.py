@@ -51,6 +51,7 @@ union
      | project signal_type="failed_request",
                severity="medium",
                description=strcat(name, " failed with ", tostring(resultCode)))
+| summarize occurrence_count=count() by signal_type, severity, description
 | limit 50
 """
 

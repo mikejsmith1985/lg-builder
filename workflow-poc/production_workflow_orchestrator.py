@@ -508,11 +508,16 @@ class ProductionWorkflowOrchestrator:
             return {"production_state": production_state}
 
         if has_defects and defect_signals:
+            # Collapse duplicate signals to one per distinct defect (same type + description) so a
+            # single recurring fault — e.g. 50 identical "/hello failed with 500" rows — yields ONE
+            # bug-fix intake, not 50. The monitoring KQL already aggregates, but this guards against
+            # any provider that returns raw per-occurrence rows.
+            defect_signals = self._dedupe_defect_signals(defect_signals)
             production_state.defects_detected = list(defect_signals)
             self._append_audit_entry(
                 production_state,
                 "DEFECTS_DETECTED",
-                f"Monitoring scan detected {len(defect_signals)} defect signal(s).",
+                f"Monitoring scan detected {len(defect_signals)} distinct defect signal(s).",
             )
             self._emit_trace_event(
                 state["run_id"],
@@ -841,6 +846,25 @@ class ProductionWorkflowOrchestrator:
                 "details": details,
             }
         )
+
+    @staticmethod
+    def _dedupe_defect_signals(defect_signals: list) -> list:
+        """Collapse defect signals to one per distinct (type, description) signature.
+
+        Monitoring backends can report the same fault many times (one row per failed request),
+        and the workflow spawns one bug-fix intake per signal — so without de-duplication a single
+        recurring defect would create dozens of identical bug-fix runs. Keeps the first signal for
+        each distinct signature and preserves order.
+        """
+        deduped_signals: list = []
+        seen_signatures: set = set()
+        for defect_signal in defect_signals:
+            signature = (str(defect_signal.get("type", "")), str(defect_signal.get("description", "")))
+            if signature in seen_signatures:
+                continue
+            seen_signatures.add(signature)
+            deduped_signals.append(defect_signal)
+        return deduped_signals
 
     def _emit_trace_event(
         self,
