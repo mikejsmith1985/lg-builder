@@ -118,6 +118,28 @@ services:
         condition: service_completed_successfully
     restart: unless-stopped
 
+  # Invoice processor — the SBRO-28 deliverable. Runs on port 8001.
+  # App Insights telemetry enabled so the production monitoring scanner can
+  # detect the zero-quantity ZeroDivisionError via KQL failed_requests query.
+  invoice-processor:
+    build:
+      context: ./apps/invoice-processor
+      dockerfile: Dockerfile
+    container_name: invoice-processor
+    ports:
+      - "8001:8001"
+    environment:
+      INVOICE_API_KEY: "dev-key-change-in-production"
+      APPLICATIONINSIGHTS_CONNECTION_STRING: "InstrumentationKey=89cd945d-13d5-4b58-96d7-04227ff740b6;IngestionEndpoint=https://eastus-8.in.applicationinsights.azure.com/;LiveEndpoint=https://eastus.livediagnostics.monitor.azure.com/;ApplicationId=7c2ab045-87c5-47bb-ae20-349fea31357d"
+      PYTHONUNBUFFERED: "1"
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://localhost:8001/health')\" || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+
   # Production workflow runner — drives production runs through verification,
   # monitoring scan, and defect detection. Spawns bug-fix intake runs when
   # the monitoring provider surfaces a failed_request.
