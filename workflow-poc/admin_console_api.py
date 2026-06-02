@@ -1678,13 +1678,15 @@ async def get_status(store: StoreDep) -> StatusResponse:
     overview without making four separate API calls.
     """
     logger.info("GET /api/status")
-    pending_stop_events = store.list_pending_stop_events()
+    # Count only events that still genuinely await a response (excludes response-stamped
+    # events) so the dashboard badge clears once everything is handled.
+    pending_stop_events_count = store.count_pending_stop_events()
     all_watchers = store.list_watchers()
     all_workflows = store.list_workflow_definitions()
     all_routes = store.list_notification_routes()
     active_watcher_count = sum(1 for watcher in all_watchers if watcher.is_enabled)
     return StatusResponse(
-        pending_stop_events_count=len(pending_stop_events),
+        pending_stop_events_count=pending_stop_events_count,
         active_watchers_count=active_watcher_count,
         total_workflows_count=len(all_workflows),
         total_routes_count=len(all_routes),
@@ -3002,6 +3004,17 @@ def _aggregate_pipeline_work_items(store: "AdminConsoleStore") -> list[PipelineW
     entries_by_ticket: dict[str, list[Any]] = {}
     for entry in all_log_entries:
         entries_by_ticket.setdefault(entry.ticket_id, []).append(entry)
+
+    # Merge Jira-keyed entry groups into their ServiceNow-keyed counterpart. Early build
+    # execution-log entries were written under the Jira ID (e.g. SBRO-28) before the
+    # intake_ticket_id fix, so the same build run showed up as two cards — one keyed by the
+    # INC number, one by the Jira key. Fold the Jira-keyed entries into the INC-keyed group
+    # (keyed by the build run's intake_ticket_id) and drop the duplicate.
+    for build_run in all_build_runs:
+        jira_key = build_run.jira_issue_id
+        intake_key = build_run.intake_ticket_id
+        if jira_key and intake_key and jira_key != intake_key and jira_key in entries_by_ticket:
+            entries_by_ticket.setdefault(intake_key, []).extend(entries_by_ticket.pop(jira_key))
 
     work_items: list[PipelineWorkItemResponse] = []
     for ticket_id, entries in entries_by_ticket.items():

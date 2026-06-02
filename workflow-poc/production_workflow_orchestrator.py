@@ -261,6 +261,15 @@ class ProductionWorkflowOrchestrator:
                 production_state=production_state,
             )
 
+    def has_persisted_state(self, run_id: str) -> bool:
+        """Return True if resumable LangGraph state exists for the run.
+
+        Lets the runner detect an orphaned run — one whose resume is queued but whose
+        state was lost (e.g. after an ephemeral-storage restart) — and fail it gracefully
+        instead of calling resume_workflow and raising on every poll cycle.
+        """
+        return self._state_checkpointer.load_state(run_id) is not None
+
     async def resume_workflow(
         self,
         run_id: str,

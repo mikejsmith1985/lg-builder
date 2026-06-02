@@ -287,6 +287,38 @@ class AdminConsoleStore:
                     database_connection.execute(
                         f"ALTER TABLE production_workflow_runs ADD COLUMN {migration_column} TEXT"
                     )
+            # One-time backfill: older build HITL stop events stored an internal stage name
+            # (build_waiting_pr_review / build_waiting_dev) as their workflow_name, so the
+            # Review Queue showed the stage instead of the ticket. Rewrite those to the
+            # ticket-ID form hitl_coordinator now uses, sourcing the ticket id from the event
+            # payload. Idempotent: once rewritten no rows match the build_waiting_% prefix.
+            legacy_stage_rows = database_connection.execute(
+                "SELECT stop_event_id, payload_json FROM workflow_stop_events "
+                "WHERE workflow_name LIKE 'build_waiting_%'"
+            ).fetchall()
+            for legacy_stop_event_id, legacy_payload_json in legacy_stage_rows:
+                try:
+                    legacy_payload = json.loads(legacy_payload_json)
+                except (TypeError, ValueError):
+                    continue
+                inner_payload = legacy_payload.get("payload") or {}
+                ticket_id = str(inner_payload.get("ticket_id") or "").strip()
+                if not ticket_id:
+                    continue
+                ticket_title = str(
+                    inner_payload.get("raw_title") or inner_payload.get("ticket_title") or ""
+                ).strip()
+                rewritten_workflow_name = f"{ticket_id} — {ticket_title}" if ticket_title else ticket_id
+                legacy_payload["workflow_name"] = rewritten_workflow_name
+                database_connection.execute(
+                    "UPDATE workflow_stop_events SET workflow_name = ?, payload_json = ? "
+                    "WHERE stop_event_id = ?",
+                    (
+                        rewritten_workflow_name,
+                        json.dumps(legacy_payload, indent=2, sort_keys=True),
+                        legacy_stop_event_id,
+                    ),
+                )
             database_connection.commit()
 
     def seed_default_configuration(self) -> WorkflowDefinition:
@@ -475,6 +507,29 @@ class AdminConsoleStore:
                 """
             ).fetchall()
         return [WorkflowStopEvent(**json.loads(selected_row[0])) for selected_row in selected_rows]
+
+    def count_pending_stop_events(self) -> int:
+        """Count stop events that still genuinely await a human response.
+
+        Excludes events that already have a recorded response: an event that has been
+        responded to is no longer pending even if a resolution step failed to flip its
+        requires_response flag (e.g. a runner-side resolution that recorded a response but
+        did not resolve the admin event). That stale-but-stamped case is what left the
+        Dashboard "Pending Approvals" badge stuck above zero after everything was handled.
+        """
+        with closing(sqlite3.connect(self.database_path)) as database_connection:
+            (pending_count,) = database_connection.execute(
+                """
+                SELECT COUNT(*)
+                FROM workflow_stop_events event
+                WHERE event.requires_response = 1
+                  AND NOT EXISTS (
+                      SELECT 1 FROM workflow_stop_responses response
+                      WHERE response.stop_event_id = event.stop_event_id
+                  )
+                """
+            ).fetchone()
+        return int(pending_count)
 
     def _upsert_named_record(
         self,

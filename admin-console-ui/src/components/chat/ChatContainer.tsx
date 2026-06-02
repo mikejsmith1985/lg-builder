@@ -7,6 +7,7 @@
 import { useChat } from '../../contexts/ChatContext';
 import ChatWidget from './ChatWidget';
 import ChatPanel from './ChatPanel';
+import WorkflowEditor from '../../pages/WorkflowEditor';
 
 const CONTAINER_CLASS_BY_MODE: Record<string, string> = {
   float:
@@ -17,17 +18,26 @@ const CONTAINER_CLASS_BY_MODE: Record<string, string> = {
 };
 
 export default function ChatContainer() {
-  const { dockMode } = useChat();
+  const { dockMode, messages, isStreaming } = useChat();
 
   if (dockMode === 'closed') {
     return <ChatWidget />;
   }
 
   if (dockMode === 'fullscreen') {
+    // Split view: chat on the left, a live Workflow Builder preview on the right so the
+    // operator watches the configuration change as the assistant applies it. The preview
+    // re-mounts (and re-fetches) at the end of each turn — keyed by message count + the
+    // streaming flag — so it reflects whatever the assistant just changed.
+    const previewRefreshKey = `${messages.length}-${isStreaming ? 'streaming' : 'idle'}`;
     return (
-      <div className="fixed inset-0 z-50 bg-gray-950/80 backdrop-blur-sm flex items-stretch justify-center">
-        <div className="w-full max-w-4xl h-full">
+      <div className="fixed inset-0 z-50 bg-gray-950 flex items-stretch">
+        <div className="w-full max-w-xl h-full border-r border-gray-800 shrink-0">
           <ChatPanel />
+        </div>
+        <div className="flex-1 h-full overflow-auto bg-gray-950 p-6">
+          <div className="mb-4 text-xs uppercase tracking-wider text-gray-500">Live preview — Workflow Builder</div>
+          <WorkflowEditor key={previewRefreshKey} />
         </div>
       </div>
     );

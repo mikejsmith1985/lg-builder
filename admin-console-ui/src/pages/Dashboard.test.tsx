@@ -5,6 +5,8 @@ import { MemoryRouter } from 'react-router-dom';
 import Dashboard from './Dashboard';
 
 vi.mock('../api/client', () => ({
+  // Recent Completions fetches its own data; return none so the section stays hidden in tests.
+  getPipelineWorkItems: vi.fn().mockResolvedValue([]),
   getWorkflows: vi.fn().mockResolvedValue([
     { id: 'wf-1', name: 'Test Workflow', validationRules: ['rule-a'], gapQuestions: [], createdAt: '', updatedAt: '' },
   ]),
@@ -108,5 +110,35 @@ describe('Dashboard page', () => {
     render(<MemoryRouter><Dashboard /></MemoryRouter>);
     await screen.findByText('Pending Approvals');
     expect(screen.getByText('Questions posted to Discord.')).toBeInTheDocument();
+  });
+
+  it('shows Recent Completions when completed work items exist (A3)', async () => {
+    const { getPipelineWorkItems } = await import('../api/client');
+    vi.mocked(getPipelineWorkItems).mockResolvedValueOnce([
+      {
+        ticketId: 'INC0010050',
+        ticketTitle: 'Invoice line-item API',
+        jiraIssueId: 'SBRO-28',
+        jiraIssueUrl: 'https://example.atlassian.net/browse/SBRO-28',
+        overallStatus: 'complete',
+        hasPendingHitl: false,
+        hasDefect: false,
+        prUrl: null,
+        createdAt: '2026-06-02T09:00:00Z',
+        updatedAt: '2026-06-02T10:00:00Z',
+        buildRunId: null,
+        productionRunId: null,
+        events: [],
+      },
+    ]);
+
+    render(<MemoryRouter><Dashboard /></MemoryRouter>);
+
+    expect(await screen.findByText('Recent Completions')).toBeInTheDocument();
+    expect(screen.getByText('INC0010050')).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'SBRO-28' })).toHaveAttribute(
+      'href',
+      'https://example.atlassian.net/browse/SBRO-28',
+    );
   });
 });

@@ -25,12 +25,14 @@ import TabBar from '../components/TabBar';
 import PasswordInput from '../components/PasswordInput';
 import TagListEditor from '../components/TagListEditor';
 import { InfoTip } from '../components/Tooltip';
+import GitHubConfigSection from '../components/config/GitHubConfigSection';
 
 // ── Constants ───────────────────────────────────────────────────────────────
 
 const CONFIGURATION_TABS = [
   { id: 'servicenow', label: 'ServiceNow' },
   { id: 'jira', label: 'Jira' },
+  { id: 'github', label: 'GitHub' },
   { id: 'runner', label: 'Runner Settings' },
   { id: 'test', label: 'Test' },
 ] as const;
@@ -1123,6 +1125,7 @@ export default function WatcherManager() {
       {activeTabId === 'jira' && (
         <JiraTab initialConfig={adminConfig?.jira} isSaving={isSaving} onSave={handleSaveJira} />
       )}
+      {activeTabId === 'github' && <GitHubConfigSection />}
       {activeTabId === 'runner' && (
         <RunnerTab initialConfig={adminConfig?.runner ?? DEFAULT_RUNNER_CONFIG} isSaving={isSaving} onSave={handleSaveRunner} />
       )}

@@ -1,9 +1,8 @@
 // Build Pipeline — lists build workflow runs and surfaces HITL resume actions
 
 import React, { useCallback, useEffect, useState } from 'react';
-import { getBuildRuns, startBuildRun, resumeBuildRun, getBuildWorkflowConfig, saveBuildWorkflowConfig } from '../api/client';
-import type { BuildRun, StartBuildRunPayload, ResumeBuildRunPayload, BuildWorkflowConfig } from '../types';
-import PasswordInput from '../components/PasswordInput';
+import { getBuildRuns, startBuildRun, resumeBuildRun } from '../api/client';
+import type { BuildRun, StartBuildRunPayload, ResumeBuildRunPayload } from '../types';
 
 // ── Constants ──────────────────────────────────────────────────────────────
 
@@ -317,141 +316,6 @@ function RunRow({ run, onResume }: RunRowProps) {
   );
 }
 
-// ── GitHub Config Section ──────────────────────────────────────────────────
-
-const INPUT_CLS = 'w-full px-3 py-2 rounded-lg text-sm bg-white border border-gray-300 text-gray-900 dark:bg-gray-800 dark:border-gray-700 dark:text-gray-100 focus:outline-none focus:ring-2 focus:ring-cyan-500 focus:border-cyan-500 disabled:opacity-50';
-
-function GitHubConfigFields({
-  config,
-  onChange,
-}: {
-  config: BuildWorkflowConfig;
-  onChange: (updated: Partial<BuildWorkflowConfig>) => void;
-}) {
-  return (
-    <div className="space-y-4">
-      <div>
-        <label className="block text-xs font-medium text-gray-500 dark:text-gray-400 mb-1">
-          GitHub Repository
-        </label>
-        <input
-          type="text"
-          value={config.githubRepoUrl}
-          onChange={(e) => onChange({ githubRepoUrl: e.target.value })}
-          placeholder="owner/repo"
-          className={INPUT_CLS}
-        />
-      </div>
-      <div>
-        <label className="block text-xs font-medium text-gray-500 dark:text-gray-400 mb-1">
-          Personal Access Token
-        </label>
-        <PasswordInput
-          id="github-api-token"
-          value={config.githubApiToken}
-          onChange={(e) => onChange({ githubApiToken: e.target.value })}
-          className={INPUT_CLS}
-        />
-      </div>
-      <div>
-        <label className="block text-xs font-medium text-gray-500 dark:text-gray-400 mb-1">
-          Branch Pattern
-        </label>
-        <input
-          type="text"
-          value={config.githubBranchPattern}
-          onChange={(e) => onChange({ githubBranchPattern: e.target.value })}
-          placeholder="{jira_id}"
-          className={INPUT_CLS}
-        />
-        <p className="mt-1 text-xs text-gray-400">
-          Use {'{jira_id}'} as a placeholder — e.g. feature/{'{jira_id}'}-my-change
-        </p>
-      </div>
-    </div>
-  );
-}
-
-function GitHubConfigSection() {
-  const [isOpen, setIsOpen] = useState(false);
-  const [config, setConfig] = useState<BuildWorkflowConfig | null>(null);
-  const [isSaving, setIsSaving] = useState(false);
-  const [saveResult, setSaveResult] = useState<'saved' | string | null>(null);
-
-  useEffect(() => {
-    void getBuildWorkflowConfig().then(setConfig).catch(() => null);
-  }, []);
-
-  function handleChange(partial: Partial<BuildWorkflowConfig>) {
-    setConfig((prev) => (prev ? { ...prev, ...partial } : prev));
-  }
-
-  async function handleSave() {
-    if (!config) return;
-    setIsSaving(true);
-    setSaveResult(null);
-    try {
-      const saved = await saveBuildWorkflowConfig(config);
-      setConfig(saved);
-      setSaveResult('saved');
-      setTimeout(() => setSaveResult(null), 3000);
-    } catch (err) {
-      setSaveResult(err instanceof Error ? err.message : 'Save failed.');
-    } finally {
-      setIsSaving(false);
-    }
-  }
-
-  return (
-    <div className="bg-gray-50 dark:bg-gray-800/30 border border-gray-200 dark:border-gray-800 rounded-xl p-5">
-      <button
-        type="button"
-        onClick={() => setIsOpen((v) => !v)}
-        className="flex items-center justify-between w-full text-left"
-      >
-        <div>
-          <span className="text-sm font-semibold text-gray-900 dark:text-gray-100">
-            GitHub PR Detection
-          </span>
-          <span className="ml-3 text-xs text-gray-400">
-            Auto-detect PRs by branch name — no webhooks needed.
-          </span>
-        </div>
-        <svg
-          className={`w-4 h-4 text-gray-400 transition-transform ${isOpen ? 'rotate-180' : ''}`}
-          fill="none"
-          viewBox="0 0 24 24"
-          stroke="currentColor"
-          strokeWidth={2}
-        >
-          <path strokeLinecap="round" strokeLinejoin="round" d="M19 9l-7 7-7-7" />
-        </svg>
-      </button>
-      {isOpen && config && (
-        <div className="mt-5 space-y-5">
-          <GitHubConfigFields config={config} onChange={handleChange} />
-          <div className="flex items-center gap-4">
-            <button
-              type="button"
-              onClick={() => void handleSave()}
-              disabled={isSaving}
-              className="px-4 py-2 text-sm font-medium rounded-lg bg-cyan-500 hover:bg-cyan-400 text-white disabled:opacity-50 transition-colors"
-            >
-              {isSaving ? 'Saving…' : 'Save GitHub Config'}
-            </button>
-            {saveResult === 'saved' && (
-              <span className="text-sm text-emerald-400">Saved</span>
-            )}
-            {saveResult !== null && saveResult !== 'saved' && (
-              <span className="text-sm text-rose-400">{saveResult}</span>
-            )}
-          </div>
-        </div>
-      )}
-    </div>
-  );
-}
-
 // ── Page ───────────────────────────────────────────────────────────────────
 
 export default function BuildPipeline() {
@@ -521,8 +385,6 @@ export default function BuildPipeline() {
           </button>
         </div>
       </div>
-
-      <GitHubConfigSection />
 
       {/* Content */}
       <div className="bg-white dark:bg-gray-900 rounded-xl border border-gray-200 dark:border-gray-800 shadow-lg shadow-black/20 overflow-hidden">

@@ -2016,6 +2016,37 @@ def test_pipeline_work_item_includes_jira_id_from_build_run(test_client_and_stor
     assert inc_item["jira_issue_url"] == "https://example.atlassian.net/browse/SBRO-28"
 
 
+def test_pipeline_merges_jira_keyed_entries_into_snow_item(test_client_and_store):
+    """GIVEN log entries written under both the Jira id and the INC id for one build run
+    WHEN GET /api/pipeline/work-items THEN they collapse into a single INC-keyed work item
+    (no duplicate Jira-keyed card)."""
+    from admin_console_models import WorkflowExecutionLogEntry
+    from schemas import BuildState, WorkflowStatus
+    api_client, store = test_client_and_store
+
+    # Early entry written under the Jira id (pre-fix), later entry under the INC id.
+    store.record_execution_log_entry(WorkflowExecutionLogEntry(
+        ticket_id="SBRO-28", level="info", event_type="pr_submitted", message="PR opened", detail={},
+    ))
+    store.record_execution_log_entry(WorkflowExecutionLogEntry(
+        ticket_id="INC0010082", level="info", event_type="workflow_started", message="Build invoice API", detail={},
+    ))
+    now_iso = "2026-06-02T14:57:00Z"
+    store.upsert_build_run(BuildState(
+        build_run_id="build_run_merge_1",
+        intake_ticket_id="INC0010082",
+        jira_issue_id="SBRO-28",
+        workflow_status=WorkflowStatus.ASSIGNED,
+        created_timestamp=now_iso,
+        updated_timestamp=now_iso,
+    ))
+
+    items = api_client.get("/api/pipeline/work-items").json()
+    # Without the merge this would be two cards (SBRO-28 and INC0010082); now it is one.
+    assert len(items) == 1
+    assert items[0]["ticket_id"] == "INC0010082"
+
+
 def test_pipeline_work_item_overall_status_pending_hitl_when_stop_event_pending(test_client_and_store):
     """GIVEN a pending stop event for a ticket WHEN GET /api/pipeline/work-items
     THEN overall_status is 'pending_hitl' and has_pending_hitl is True.

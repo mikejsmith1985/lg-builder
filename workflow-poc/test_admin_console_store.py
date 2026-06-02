@@ -435,3 +435,58 @@ def test_save_chat_session_is_idempotent_update():
         store.save_chat_session("chat_x", [{"role": "user", "content": "first"}])
         store.save_chat_session("chat_x", [{"role": "user", "content": "second"}])
         assert store.get_chat_session("chat_x") == [{"role": "user", "content": "second"}]
+
+
+# ── U4: pending-approvals counter excludes response-stamped events ──────────────
+
+
+def test_count_pending_stop_events_excludes_responded_events():
+    """GIVEN an event that has a recorded response but was never resolved THEN it is not counted."""
+    with tempfile.TemporaryDirectory() as tmp:
+        store = AdminConsoleStore(database_path=f"{tmp}/admin.sqlite3")
+        responded = WorkflowStopEvent(workflow_name="INC1", stop_reason="gap", stop_summary="s")
+        genuinely_pending = WorkflowStopEvent(workflow_name="INC2", stop_reason="gap", stop_summary="s")
+        store.record_stop_event(responded)
+        store.record_stop_event(genuinely_pending)
+        # A response was recorded for the first event, but requires_response was left at 1
+        # (the stale path that kept the dashboard badge stuck). It must not be counted.
+        store.record_stop_response(
+            WorkflowStopResponse(
+                stop_event_id=responded.stop_event_id,
+                responder_name="op",
+                action=WorkflowResponseAction.APPROVE,
+                notes="ok",
+            )
+        )
+
+        # list_pending still returns both (it only checks the flag), but the count excludes
+        # the response-stamped one — so the dashboard badge reflects only real pending work.
+        assert len(store.list_pending_stop_events()) == 2
+        assert store.count_pending_stop_events() == 1
+
+
+# ── U1: legacy build_waiting_* stop-event names migrate to ticket IDs ────────────
+
+
+def test_legacy_build_waiting_stop_event_name_migrates_to_ticket_id():
+    """GIVEN an old build_waiting_* stop event WHEN the store reopens THEN its name shows the ticket."""
+    with tempfile.TemporaryDirectory() as tmp:
+        db_path = f"{tmp}/admin.sqlite3"
+        store = AdminConsoleStore(database_path=db_path)
+        store.record_stop_event(
+            WorkflowStopEvent(
+                workflow_name="build_waiting_pr_review",
+                stop_reason="pr_review",
+                stop_summary="Waiting for PR review",
+                payload={"ticket_id": "INC0010099", "raw_title": "Fix invoice rounding"},
+            )
+        )
+
+        # Reopening the store runs the idempotent migration.
+        reopened = AdminConsoleStore(database_path=db_path)
+        migrated = reopened.list_all_stop_events()[0]
+        assert migrated.workflow_name == "INC0010099 — Fix invoice rounding"
+        # Idempotent: a third open leaves it unchanged (no rows match build_waiting_% anymore).
+        assert AdminConsoleStore(database_path=db_path).list_all_stop_events()[0].workflow_name == (
+            "INC0010099 — Fix invoice rounding"
+        )
