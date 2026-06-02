@@ -494,6 +494,23 @@ def _build_hitl_notification_adapter(checkpoint_directory: str):
     del checkpoint_directory  # reserved for future per-directory store isolation
     try:
         admin_store = AdminConsoleStore()
+
+        # Collect pending checkpoint IDs from the DB so that the MultiChannelNotifier
+        # can seed its cooldown dict on startup. Without this, a container restart
+        # clears the in-memory cooldown and every pending checkpoint fires a duplicate
+        # Discord notification on the first poll after the restart.
+        # Wrapped in its own guard so a store that does not yet implement
+        # list_pending_stop_events (e.g. an older schema) degrades gracefully.
+        try:
+            pending_checkpoint_ids = [
+                str(stop_event.checkpoint_id)
+                for stop_event in admin_store.list_pending_stop_events()
+                if stop_event.checkpoint_id
+            ]
+        except Exception as seed_error:
+            logger.debug("Could not load pending checkpoints for cooldown seeding: %s", seed_error)
+            pending_checkpoint_ids = []
+
         active_config = admin_store.get_active_config()
         enabled_configured_channels = (
             [
@@ -513,7 +530,7 @@ def _build_hitl_notification_adapter(checkpoint_directory: str):
                 "Loaded %d HITL notification channel(s) from full config store.",
                 len(channel_notifiers),
             )
-            return MultiChannelNotifier(channel_notifiers)
+            return MultiChannelNotifier(channel_notifiers, seeded_checkpoint_ids=pending_checkpoint_ids)
 
         # Backward-compatible fallback: older builds stored channel definitions as legacy routes.
         legacy_active_routes = [route for route in admin_store.list_notification_routes() if route.is_enabled]
@@ -534,7 +551,7 @@ def _build_hitl_notification_adapter(checkpoint_directory: str):
             for route in legacy_active_routes
         ]
         logger.info("Loaded %d HITL notification channel(s) from legacy routes.", len(channel_notifiers))
-        return MultiChannelNotifier(channel_notifiers)
+        return MultiChannelNotifier(channel_notifiers, seeded_checkpoint_ids=pending_checkpoint_ids)
     except Exception as store_load_error:
         logger.warning(
             "Failed to load notification channels from admin store; falling back to console output: %s",

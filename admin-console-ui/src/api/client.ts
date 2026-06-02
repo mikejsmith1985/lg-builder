@@ -34,6 +34,7 @@ import type {
   StartProductionRunPayload,
   ResumeProductionRunPayload,
   ProductionWorkflowConfig,
+  WorkflowFullDefinitionPayload,
 } from '../types';
 
 // ── Constants ──────────────────────────────────────────────────────────────
@@ -761,6 +762,53 @@ export async function saveWorkflowBlueprintConfig(
       mapWorkflowBlueprintToApi(config),
     );
     return mapWorkflowBlueprintFromApi(response.data);
+  } catch (error) {
+    throw new Error(buildUserFriendlyErrorMessage(error));
+  }
+}
+
+/** Maps a WorkflowFullDefinitionPayload from our TypeScript interface to the API's snake_case shape */
+function mapWorkflowFullDefinitionToApi(payload: WorkflowFullDefinitionPayload): Record<string, unknown> {
+  return {
+    servicenow: payload.servicenow != null ? mapServiceNowToApi(payload.servicenow) : null,
+    jira: payload.jira != null ? mapJiraToApi(payload.jira) : null,
+    runner: mapRunnerToApi(payload.runner),
+    validation: mapValidationToApi(payload.validation),
+    blueprint: mapWorkflowBlueprintToApi(payload.blueprint),
+  };
+}
+
+/** Save the complete workflow configuration atomically via PUT /api/config/workflow-definition.
+ *  Credential sentinels ("***") are preserved by the backend — pass them through unchanged. */
+export async function saveWorkflowFullDefinition(
+  payload: WorkflowFullDefinitionPayload,
+): Promise<AdminConsoleConfig> {
+  try {
+    const response = await httpClient.put<Record<string, unknown>>(
+      '/config/workflow-definition',
+      mapWorkflowFullDefinitionToApi(payload),
+    );
+    const raw = response.data;
+    return {
+      configId: String(raw['config_id'] ?? ''),
+      configName: String(raw['config_name'] ?? 'Default Config'),
+      isActive: Boolean(raw['is_active'] ?? true),
+      servicenow: raw['servicenow']
+        ? mapServiceNowFromApi(raw['servicenow'] as Record<string, unknown>)
+        : undefined,
+      jira: raw['jira']
+        ? mapJiraFromApi(raw['jira'] as Record<string, unknown>)
+        : undefined,
+      runner: mapRunnerFromApi((raw['runner'] as Record<string, unknown>) ?? {}),
+      validation: mapValidationFromApi((raw['validation'] as Record<string, unknown>) ?? {}),
+      runtime: mapRuntimeFromApi((raw['runtime'] as Record<string, unknown>) ?? {}),
+      workflowBlueprint: mapWorkflowBlueprintFromApi(
+        (raw['workflow_blueprint'] as Record<string, unknown>) ?? {},
+      ),
+      notificationChannels: Array.isArray(raw['notification_channels'])
+        ? (raw['notification_channels'] as Record<string, unknown>[]).map(mapChannelFromApi)
+        : [],
+    };
   } catch (error) {
     throw new Error(buildUserFriendlyErrorMessage(error));
   }

@@ -358,3 +358,13 @@ export interface ProductionWorkflowConfig {
   azureAppInsightsAppId: string;
   azureAppInsightsQueryWindowMinutes: number;
 }
+
+/** Complete workflow configuration payload for the unified atomic save endpoint.
+ *  Sent to PUT /api/config/workflow-definition to save all sections in one request. */
+export interface WorkflowFullDefinitionPayload {
+  servicenow: ServiceNowConfig | null;
+  jira: JiraConfig | null;
+  runner: RunnerConfig;
+  validation: ValidationConfig;
+  blueprint: WorkflowBlueprintConfig;
+}

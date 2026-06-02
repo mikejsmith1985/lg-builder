@@ -1,5 +1,5 @@
-// Tests for the WorkflowEditor page (AI validation rules and gap analysis)
-// Verifies loading, error, pre-filled data, save behavior, and tab navigation
+// Tests for the WorkflowEditor page — unified pipeline card layout.
+// Verifies loading, error states, card expansion, and atomic save behavior.
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, waitFor } from '@testing-library/react';
@@ -7,22 +7,47 @@ import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 import WorkflowEditor from './WorkflowEditor';
 
-// Use vi.hoisted so mock data is defined before vi.mock factory hoisting
-const { mockAdminConfig, mockValidationConfig } = vi.hoisted(() => {
+const { mockAdminConfig } = vi.hoisted(() => {
   const mockValidationConfig = {
     businessValueKeywords: ['roi', 'business value'],
     userPersonaKeywords: ['as a', 'as an'],
     acceptanceCriteriaKeywords: ['given', 'when', 'then'],
     minWordsForLlm: 20,
     maxGapQuestions: 4,
+    dorLlmPrompt: 'You are a DoR validator. {schema}',
+    gapQuestionPrompt: 'Ask clarifying questions. Title: {title}',
   };
 
   return {
-    mockValidationConfig,
     mockAdminConfig: {
       configId: 'cfg-1',
       configName: 'Default',
       isActive: true,
+      servicenow: {
+        instanceUrl: 'https://dev99999.service-now.com',
+        username: 'admin@example.com',
+        password: '***',
+        tableName: 'incident',
+        pollQueryFilter: 'active=true',
+        pollTicketLimit: 10,
+        requestTimeoutSeconds: 20,
+        fieldTitle: 'short_description',
+        fieldDescription: 'description',
+        fieldRequesterRole: 'u_requester_role',
+        writebackReadyComment: 'DOR Met, proceed to dev',
+        writebackReadyState: '2',
+        webhookSecret: '',
+      },
+      jira: {
+        baseUrl: 'https://example.atlassian.net',
+        username: 'dev@example.com',
+        apiToken: '***',
+        projectKey: 'SDLC',
+        defaultIssueType: 'Story',
+        defaultPriority: 'Medium',
+        apiVersion: '3',
+        autoLabels: ['dbai-poc'],
+      },
       runner: {
         pollIntervalSeconds: 15,
         humanWaitTimeoutSeconds: 0,
@@ -39,21 +64,22 @@ const { mockAdminConfig, mockValidationConfig } = vi.hoisted(() => {
           escalationSlaMinutes: 240,
           isAutoRejectEnabled: true,
           isReopenAllowed: true,
-          plainLanguageGuidance:
-            'Ask one clear question at a time in plain language and wait for the Product Owner response.',
+          plainLanguageGuidance: 'Ask one clear question at a time.',
         },
         aiRuntime: {
           integrationMode: 'mcp' as const,
           aiProvider: 'anthropic',
-          modelName: 'claude-sonnet-4.5',
+          modelName: 'claude-haiku-4-5-20251001',
           credentialReference: '',
-          systemPrompt:
-            'Validate readiness, ask clarifying questions, and keep explanations business-friendly.',
+          systemPrompt: 'Validate readiness.',
           temperature: 0.2,
         },
       },
       workflowBlueprint: {
-        pipelineSteps: ['intake', 'validation', 'gap_analysis', 'hitl_pause', 'jira_create', 'servicenow_writeback'],
+        pipelineSteps: [
+          'intake', 'validation', 'gap_analysis',
+          'hitl_pause', 'jira_create', 'servicenow_writeback',
+        ],
         isNotReadyPathEnabled: true,
         readyPathSteps: ['jira_create', 'servicenow_writeback'],
         notReadyPathSteps: ['gap_analysis', 'hitl_pause'],
@@ -65,18 +91,11 @@ const { mockAdminConfig, mockValidationConfig } = vi.hoisted(() => {
 
 vi.mock('../api/client', () => ({
   getAdminConfig: vi.fn().mockResolvedValue(mockAdminConfig),
-  saveValidationConfig: vi.fn().mockResolvedValue(mockValidationConfig),
-  saveWorkflowBlueprintConfig: vi.fn().mockResolvedValue(mockAdminConfig.workflowBlueprint),
-  getWorkflows: vi.fn().mockResolvedValue([
-    {
-      id: 'wf-1',
-      name: 'Incident Triage Workflow',
-      validationRules: ['rule one'],
-      gapQuestions: ['what is the impact?'],
-      createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString(),
-    },
-  ]),
+  saveWorkflowFullDefinition: vi.fn().mockResolvedValue(mockAdminConfig),
+  // Kept for backward compat — not called by the new WorkflowEditor
+  saveValidationConfig: vi.fn().mockResolvedValue({}),
+  saveWorkflowBlueprintConfig: vi.fn().mockResolvedValue({}),
+  getWorkflows: vi.fn().mockResolvedValue([]),
   createWorkflow: vi.fn().mockResolvedValue({}),
   deleteWorkflow: vi.fn().mockResolvedValue(undefined),
 }));
@@ -100,30 +119,30 @@ describe('WorkflowEditor page', () => {
     expect(screen.getByText('Workflow Editor')).toBeInTheDocument();
   });
 
-  it('shows the Validation Rules tab as active by default', async () => {
+  it('shows all six pipeline step cards', async () => {
     renderPage();
-    await screen.findByText('Save Rules');
-    const validationTab = screen.getByRole('tab', { name: 'Validation Rules' });
-    expect(validationTab).toHaveAttribute('aria-selected', 'true');
+    await screen.findByText('Intake');
+    expect(screen.getByText('Intake')).toBeInTheDocument();
+    expect(screen.getByText('Validation')).toBeInTheDocument();
+    expect(screen.getByText('Gap Analysis')).toBeInTheDocument();
+    expect(screen.getByText('HITL Pause')).toBeInTheDocument();
+    expect(screen.getByText('Jira Create')).toBeInTheDocument();
+    expect(screen.getByText('ServiceNow Writeback')).toBeInTheDocument();
   });
 
-  it('pre-fills business value keywords from loaded config', async () => {
+  it('shows Intake card expanded by default with ServiceNow instance URL', async () => {
     renderPage();
-    await screen.findByText('roi');
-    expect(screen.getByText('roi')).toBeInTheDocument();
-    expect(screen.getByText('business value')).toBeInTheDocument();
+    // Intake is expanded by default — the instance URL input should be visible
+    const urlInput = await screen.findByDisplayValue('https://dev99999.service-now.com');
+    expect(urlInput).toBeInTheDocument();
   });
 
-  it('pre-fills min words threshold from loaded config', async () => {
+  it('shows lock badge on Intake and Validation cards', async () => {
     renderPage();
-    const minWordsInput = await screen.findByLabelText(/Minimum Words Before AI Validation/i);
-    expect(minWordsInput).toHaveValue(20);
-  });
-
-  it('pre-fills max gap questions threshold from loaded config', async () => {
-    renderPage();
-    const maxGapInput = await screen.findByLabelText(/Max Gap Questions Per Ticket/i);
-    expect(maxGapInput).toHaveValue(4);
+    await screen.findByText('Intake');
+    // StepCardShell renders "🔒 locked" for locked steps
+    const lockBadges = screen.getAllByText(/🔒/);
+    expect(lockBadges.length).toBeGreaterThanOrEqual(2);
   });
 
   it('shows error state when API fails', async () => {
@@ -131,84 +150,55 @@ describe('WorkflowEditor page', () => {
     vi.mocked(getAdminConfig).mockRejectedValueOnce(new Error('Network error'));
 
     renderPage();
-    await screen.findByText(/Failed to load validation configuration/i);
-    expect(screen.getByText(/Failed to load validation configuration/i)).toBeInTheDocument();
+    await screen.findByText(/Failed to load/i);
+    expect(screen.getByText(/Failed to load/i)).toBeInTheDocument();
   });
 
-  it('Save Rules button calls saveValidationConfig', async () => {
-    const { saveValidationConfig } = await import('../api/client');
+  it('Save Workflow Definition button calls saveWorkflowFullDefinition', async () => {
+    const { saveWorkflowFullDefinition } = await import('../api/client');
     renderPage();
-    await screen.findByText('Save Rules');
+    await screen.findByText('Intake');
 
-    await userEvent.click(screen.getByRole('button', { name: /Save Rules/i }));
+    const saveButton = screen.getByRole('button', { name: /Save Workflow Definition/i });
+    await userEvent.click(saveButton);
 
     await waitFor(() => {
-      expect(saveValidationConfig).toHaveBeenCalledOnce();
+      expect(saveWorkflowFullDefinition).toHaveBeenCalledOnce();
     });
   });
 
-  it('Save Rules shows success message after save', async () => {
+  it('Save shows success message after successful save', async () => {
     renderPage();
-    await screen.findByText('Save Rules');
+    await screen.findByText('Intake');
 
-    await userEvent.click(screen.getByRole('button', { name: /Save Rules/i }));
+    await userEvent.click(screen.getByRole('button', { name: /Save Workflow Definition/i }));
 
-    expect(await screen.findByText(/Validation rules saved successfully/i)).toBeInTheDocument();
+    expect(await screen.findByText(/saved/i)).toBeInTheDocument();
   });
 
-  it('clicking Gap Analysis tab shows informational panel', async () => {
-    renderPage();
-    await screen.findByText('Save Rules');
+  it('Save shows error message on API failure', async () => {
+    const { saveWorkflowFullDefinition } = await import('../api/client');
+    vi.mocked(saveWorkflowFullDefinition).mockRejectedValueOnce(new Error('Server error'));
 
-    await userEvent.click(screen.getByRole('tab', { name: 'Gap Analysis Templates' }));
-    expect(await screen.findByText(/What is Gap Analysis/i)).toBeInTheDocument();
+    renderPage();
+    await screen.findByText('Intake');
+
+    await userEvent.click(screen.getByRole('button', { name: /Save Workflow Definition/i }));
+
+    expect(await screen.findByText(/error|failed/i)).toBeInTheDocument();
   });
 
-  it('Gap Analysis tab loads legacy workflow names', async () => {
+  it('expanding Validation card reveals AI evaluation prompt label', async () => {
     renderPage();
-    await screen.findByText('Save Rules');
+    await screen.findByText('Validation');
 
-    await userEvent.click(screen.getByRole('tab', { name: 'Gap Analysis Templates' }));
-    expect(await screen.findByText('Incident Triage Workflow')).toBeInTheDocument();
-  });
+    // Validation card starts collapsed — click its expand chevron (aria-label="Expand")
+    // The Validation card is the second card; find all Expand buttons and click the second one.
+    const expandButtons = await screen.findAllByRole('button', { name: /Expand/i });
+    // First expand button belongs to Validation (Intake is already expanded = its button says "Collapse")
+    await userEvent.click(expandButtons[0]);
 
-  it('renders Workflow Builder tab', async () => {
-    renderPage();
-    await screen.findByText('Save Rules');
-
-    await userEvent.click(screen.getByRole('tab', { name: 'Workflow Builder' }));
-    expect(await screen.findByText(/Save Workflow Blueprint/i)).toBeInTheDocument();
-    expect(await screen.findByText(/Workflow Builder Guide/i)).toBeInTheDocument();
-    expect(await screen.findByText(/Save-time guardrails/i)).toBeInTheDocument();
-  });
-
-  it('Workflow Builder save calls saveWorkflowBlueprintConfig and shows success message', async () => {
-    const { saveWorkflowBlueprintConfig } = await import('../api/client');
-    renderPage();
-    await screen.findByText('Save Rules');
-
-    await userEvent.click(screen.getByRole('tab', { name: 'Workflow Builder' }));
-    await userEvent.click(screen.getByRole('button', { name: /Save Workflow Blueprint/i }));
-
-    await waitFor(() => {
-      expect(saveWorkflowBlueprintConfig).toHaveBeenCalledOnce();
-    });
-    expect(await screen.findByText(/Workflow blueprint saved successfully/i)).toBeInTheDocument();
-  });
-
-  it('Workflow Builder shows backend validation error details', async () => {
-    const { saveWorkflowBlueprintConfig } = await import('../api/client');
-    vi.mocked(saveWorkflowBlueprintConfig).mockRejectedValueOnce(
-      new Error('ready_path_steps must include jira_create before servicenow_writeback.'),
-    );
-
-    renderPage();
-    await screen.findByText('Save Rules');
-    await userEvent.click(screen.getByRole('tab', { name: 'Workflow Builder' }));
-    await userEvent.click(screen.getByRole('button', { name: /Save Workflow Blueprint/i }));
-
-    expect(
-      await screen.findByText(/ready_path_steps must include jira_create before servicenow_writeback/i),
-    ).toBeInTheDocument();
+    await screen.findByText(/AI Evaluation Prompt/i);
+    expect(screen.getByText(/AI Evaluation Prompt/i)).toBeInTheDocument();
   });
 });

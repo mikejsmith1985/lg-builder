@@ -1100,6 +1100,11 @@ export default function WatcherManager() {
         </p>
       </div>
 
+      <div className="bg-cyan-400/10 border border-cyan-400/30 text-cyan-300 px-4 py-3 rounded-xl text-sm">
+        <strong>Tip:</strong> ServiceNow and Jira connection settings are now also configurable directly from the{' '}
+        <a href="/rules" className="underline hover:text-cyan-100">Workflow Builder</a> page — changes made in either place are saved to the same configuration.
+      </div>
+
       {saveErrorMessage && (
         <div className="bg-rose-400/10 border border-rose-400/30 text-rose-400 px-4 py-3 rounded-xl text-sm">
           {saveErrorMessage}

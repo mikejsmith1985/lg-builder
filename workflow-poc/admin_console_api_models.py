@@ -588,6 +588,37 @@ class WorkflowBlueprintConfigResponse(BaseModel):
     not_ready_path_steps: list[WorkflowStepId]
 
 
+# ── Unified workflow-definition request model ──────────────────────────────────
+
+
+class WorkflowFullDefinitionRequest(BaseModel):
+    """Inbound payload for saving the complete workflow configuration atomically.
+
+    Combines ServiceNow connection, Jira integration, runner settings, DoR validation
+    rules, and the pipeline blueprint into a single PUT so the UI can save everything
+    in one request without risk of a partial-save leaving config in an inconsistent state.
+
+    ServiceNow and Jira are optional — either section may be omitted (null) when that
+    integration is not configured. Runner, validation, and blueprint are always required.
+    """
+
+    model_config = ConfigDict(str_strip_whitespace=False)
+
+    servicenow: ServiceNowConfigRequest | None = Field(
+        None, description="ServiceNow connection and field-mapping settings, or null if unconfigured."
+    )
+    jira: JiraConfigRequest | None = Field(
+        None, description="Jira integration settings, or null if unconfigured."
+    )
+    runner: RunnerConfigRequest = Field(..., description="Workflow runner timing and checkpoint settings.")
+    validation: ValidationConfigRequest = Field(
+        ..., description="DoR keyword lists, thresholds, and LLM prompt templates."
+    )
+    blueprint: WorkflowBlueprintConfigRequest = Field(
+        ..., description="Pipeline step ordering and path branching configuration."
+    )
+
+
 # ── Notification channel request / response models ─────────────────────────────
 
 

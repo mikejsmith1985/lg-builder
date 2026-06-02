@@ -113,6 +113,12 @@ class DiscordWebhookNotifier:
         self.webhook_url = webhook_url
         self.timeout_seconds = timeout_seconds
 
+    # Override the webhook's configured display name so all messages appear as "DBAI Workflow"
+    # regardless of what name the webhook was given when it was created in Discord. Without
+    # this, a webhook created under a different bot (e.g. "GithubLink") would post all
+    # workflow notifications under that bot's identity.
+    _DISCORD_DISPLAY_NAME = "DBAI Workflow"
+
     def publish_stop_event(
         self,
         stop_event: WorkflowStopEvent,
@@ -122,7 +128,7 @@ class DiscordWebhookNotifier:
         del notification_route
         response = requests.post(
             self.webhook_url,
-            json={"content": build_stop_message(stop_event)},
+            json={"content": build_stop_message(stop_event), "username": self._DISCORD_DISPLAY_NAME},
             timeout=self.timeout_seconds,
         )
         response.raise_for_status()
@@ -133,7 +139,7 @@ class DiscordWebhookNotifier:
         message_text = _build_discord_checkpoint_message(checkpoint)
         response = requests.post(
             self.webhook_url,
-            json={"content": message_text},
+            json={"content": message_text, "username": self._DISCORD_DISPLAY_NAME},
             timeout=self.timeout_seconds,
         )
         response.raise_for_status()
@@ -156,7 +162,7 @@ class DiscordWebhookNotifier:
         )
         response = requests.post(
             self.webhook_url,
-            json={"content": message_text},
+            json={"content": message_text, "username": self._DISCORD_DISPLAY_NAME},
             timeout=self.timeout_seconds,
         )
         response.raise_for_status()
@@ -177,7 +183,7 @@ class DiscordWebhookNotifier:
         )
         response = requests.post(
             self.webhook_url,
-            json={"content": message_text},
+            json={"content": message_text, "username": self._DISCORD_DISPLAY_NAME},
             timeout=self.timeout_seconds,
         )
         response.raise_for_status()
@@ -543,11 +549,23 @@ class MultiChannelNotifier:
         self,
         notifiers: list,
         duplicate_checkpoint_cooldown_seconds: float = DEFAULT_DUPLICATE_CHECKPOINT_COOLDOWN_SECONDS,
+        seeded_checkpoint_ids: list[str] | None = None,
     ):
         # Accept any list of objects that satisfy HITLNotificationAdapter structurally
         self._notifiers = notifiers
         self._duplicate_checkpoint_cooldown_seconds = max(0.0, duplicate_checkpoint_cooldown_seconds)
         self._checkpoint_dispatch_timestamps: dict[str, float] = {}
+        # Pre-populate the cooldown dict so that container restarts do not re-fire
+        # notifications for checkpoints that were already dispatched before the restart.
+        # The caller passes the IDs of any pending stop events already in the DB so that
+        # the cooldown window begins now (not at the original dispatch time — we don't
+        # know when that was after a restart, so we treat them as "just dispatched").
+        if seeded_checkpoint_ids:
+            now = time.monotonic()
+            for checkpoint_id in seeded_checkpoint_ids:
+                clean_id = str(checkpoint_id).strip()
+                if clean_id:
+                    self._checkpoint_dispatch_timestamps[clean_id] = now
 
     def notify_checkpoint_created(self, checkpoint: WorkflowCheckpoint) -> None:
         """Fan out to every configured notifier, isolating individual failures."""

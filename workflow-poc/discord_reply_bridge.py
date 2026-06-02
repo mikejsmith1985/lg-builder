@@ -715,10 +715,13 @@ class DiscordReplyBridge:
             self.post_bot_message(content)
             return
         try:
+            # Include "username" to override the webhook's configured display name — without
+            # this, Discord shows whatever name the webhook was given at creation time (which
+            # may be an unrelated bot like "GithubLink" rather than the DBAI workflow identity).
             response = requests.post(
                 webhook_url,
                 headers={"Content-Type": "application/json"},
-                data=json.dumps({"content": content}).encode("utf-8"),
+                data=json.dumps({"content": content, "username": "DBAI Workflow"}).encode("utf-8"),
                 timeout=self.timeout_seconds,
             )
             response.raise_for_status()
@@ -1082,11 +1085,14 @@ def build_discord_reply_bridge_from_environment() -> DiscordReplyBridge | None:
     channel_id = os.getenv("DISCORD_CHANNEL_ID", "").strip()
     if not bot_token or not channel_id:
         return None
-    # Fail fast in SimHITL mode if the token does not belong to DBAI-TestBot — a wrong
-    # identity (e.g. a leftover GithubLink bot) must stop the run, not silently post as
-    # the wrong account in poc-chat.
+    # Always verify the bot identity so a misconfigured token is visible in logs.
+    # In SimHITL mode a wrong identity is fatal — the automated test would run under
+    # the wrong bot and produce misleading results. In real HITL mode a wrong token
+    # still functions for reading messages, so we warn rather than crash.
     if is_sim_hitl_mode():
         verify_bot_identity(bot_token, EXPECTED_TESTBOT_USERNAME, fail_fast=True)
+    else:
+        verify_bot_identity(bot_token, EXPECTED_TESTBOT_USERNAME, fail_fast=False)
     allow_bot_replies = os.getenv("DISCORD_TEST_ALLOW_BOT_REPLIES", "").lower() in ("1", "true", "yes")
     allow_self_replies = os.getenv("DISCORD_ALLOW_SELF_REPLY", "").lower() in ("1", "true", "yes")
     admin_console_store = _build_admin_console_store_from_environment()

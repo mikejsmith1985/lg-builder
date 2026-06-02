@@ -1779,3 +1779,167 @@ def test_seed_jira_config_noop_without_environment(monkeypatch):
         _seed_jira_config_from_environment(store)
         active_config = store.get_active_config()
         assert active_config is None or active_config.jira is None
+
+
+# ── PUT /api/config/workflow-definition (unified atomic save) ─────────────────
+
+
+def _build_workflow_full_definition_payload(
+    *,
+    servicenow_password: str = "s3cr3t",
+    jira_api_token: str = "tok3n",
+) -> dict:
+    """Build a complete workflow-definition payload for the unified save endpoint."""
+    return {
+        "servicenow": {
+            "instance_url": "https://dev99999.service-now.com",
+            "username": "admin@example.com",
+            "password": servicenow_password,
+            "table_name": "incident",
+            "poll_query_filter": "active=true",
+            "poll_ticket_limit": 5,
+            "request_timeout_seconds": 20,
+            "field_title": "short_description",
+            "field_description": "description",
+            "field_requester_role": "u_requester_role",
+            "writeback_ready_comment": "Ready to proceed",
+            "writeback_ready_state": "2",
+            "webhook_secret": "",
+        },
+        "jira": {
+            "base_url": "https://example.atlassian.net",
+            "username": "dev@example.com",
+            "api_token": jira_api_token,
+            "project_key": "PROJ",
+            "default_issue_type": "Story",
+            "default_priority": "Medium",
+            "api_version": "3",
+            "auto_labels": ["dbai-poc"],
+        },
+        "runner": {
+            "poll_interval_seconds": 20.0,
+            "human_wait_timeout_seconds": 0,
+            "max_auto_resume_attempts": 0,
+            "checkpoint_directory": ".hitl_checkpoints",
+            "environment_label": "development",
+        },
+        "validation": {
+            "business_value_keywords": ["roi", "revenue"],
+            "user_persona_keywords": ["as a"],
+            "acceptance_criteria_keywords": ["must", "shall"],
+            "min_words_for_llm": 15,
+            "max_gap_questions": 3,
+            "dor_llm_prompt": "You are a DoR validator. {schema}",
+            "gap_question_prompt": "Ask clarifying questions. Title: {title}",
+        },
+        "blueprint": {
+            "pipeline_steps": [
+                "intake", "validation", "gap_analysis",
+                "hitl_pause", "jira_create", "servicenow_writeback",
+            ],
+            "is_not_ready_path_enabled": True,
+            "ready_path_steps": ["jira_create", "servicenow_writeback"],
+            "not_ready_path_steps": ["gap_analysis", "hitl_pause"],
+        },
+    }
+
+
+def test_put_workflow_full_definition_saves_all_sections_atomically(test_client_and_store):
+    """GIVEN a complete workflow definition payload WHEN PUT /api/config/workflow-definition
+    THEN all five sections (servicenow, jira, runner, validation, blueprint) are persisted
+    in a single atomic write and returned in the response.
+    """
+    api_client, store = test_client_and_store
+    payload = _build_workflow_full_definition_payload()
+
+    response = api_client.put("/api/config/workflow-definition", json=payload)
+
+    assert response.status_code == 200, response.text
+    saved_config = store.get_active_config()
+    assert saved_config is not None
+    assert saved_config.servicenow is not None
+    assert saved_config.servicenow.instance_url == "https://dev99999.service-now.com"
+    assert saved_config.jira is not None
+    assert saved_config.jira.project_key == "PROJ"
+    assert saved_config.runner is not None
+    assert saved_config.runner.poll_interval_seconds == 20.0
+    assert saved_config.validation is not None
+    assert saved_config.validation.min_words_for_llm == 15
+    assert saved_config.workflow_blueprint is not None
+    assert "jira_create" in saved_config.workflow_blueprint.ready_path_steps
+
+
+def test_put_workflow_full_definition_preserves_servicenow_password_when_sentinel_submitted(
+    test_client_and_store,
+):
+    """GIVEN a saved ServiceNow password WHEN PUT submits the masked sentinel '***'
+    THEN the original stored password is preserved — not overwritten with the sentinel.
+    """
+    api_client, store = test_client_and_store
+    # Save the real password first.
+    api_client.put(
+        "/api/config/workflow-definition",
+        json=_build_workflow_full_definition_payload(servicenow_password="real_password_123"),
+    )
+
+    # Re-save with the masked sentinel (what the UI sends when the user hasn't touched the field).
+    response = api_client.put(
+        "/api/config/workflow-definition",
+        json=_build_workflow_full_definition_payload(servicenow_password="***"),
+    )
+
+    assert response.status_code == 200
+    saved_config = store.get_active_config()
+    assert saved_config.servicenow.password == "real_password_123", (
+        "Stored password must not be overwritten with the masked sentinel."
+    )
+
+
+def test_put_workflow_full_definition_preserves_jira_token_when_sentinel_submitted(
+    test_client_and_store,
+):
+    """GIVEN a saved Jira API token WHEN PUT submits the masked sentinel '***'
+    THEN the original stored token is preserved.
+    """
+    api_client, store = test_client_and_store
+    api_client.put(
+        "/api/config/workflow-definition",
+        json=_build_workflow_full_definition_payload(jira_api_token="real_token_xyz"),
+    )
+
+    response = api_client.put(
+        "/api/config/workflow-definition",
+        json=_build_workflow_full_definition_payload(jira_api_token="***"),
+    )
+
+    assert response.status_code == 200
+    saved_config = store.get_active_config()
+    assert saved_config.jira.api_token == "real_token_xyz", (
+        "Stored Jira token must not be overwritten with the masked sentinel."
+    )
+
+
+def test_put_workflow_full_definition_returns_422_on_invalid_blueprint(test_client_and_store):
+    """GIVEN a blueprint with an unrecognised step ID WHEN PUT THEN 422 is returned."""
+    api_client, _ = test_client_and_store
+    payload = _build_workflow_full_definition_payload()
+    payload["blueprint"]["pipeline_steps"] = ["intake", "validation", "nonexistent_step"]
+
+    response = api_client.put("/api/config/workflow-definition", json=payload)
+
+    assert response.status_code == 422
+
+
+def test_put_workflow_full_definition_accepts_null_servicenow(test_client_and_store):
+    """GIVEN no ServiceNow config in the payload WHEN PUT THEN the endpoint accepts it
+    and any previously stored ServiceNow config is cleared (unconfigured state).
+    """
+    api_client, store = test_client_and_store
+    payload = _build_workflow_full_definition_payload()
+    payload["servicenow"] = None
+
+    response = api_client.put("/api/config/workflow-definition", json=payload)
+
+    assert response.status_code == 200
+    saved_config = store.get_active_config()
+    assert saved_config.servicenow is None

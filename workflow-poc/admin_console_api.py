@@ -67,6 +67,7 @@ from admin_console_api_models import (
     ValidationConfigResponse,
     WorkflowBlueprintConfigRequest,
     WorkflowBlueprintConfigResponse,
+    WorkflowFullDefinitionRequest,
     WatcherRequest,
     WatcherResponse,
     WorkflowRequest,
@@ -1870,6 +1871,128 @@ async def update_workflow_blueprint_config(
     updated_config = dataclasses.replace(active_config, workflow_blueprint=new_workflow_blueprint)
     store.upsert_full_config(updated_config)
     return _workflow_blueprint_to_response(new_workflow_blueprint)
+
+
+def _runner_request_to_domain(runner_request: RunnerConfigRequest) -> RunnerConfig:
+    """Convert a RunnerConfigRequest to the domain RunnerConfig dataclass."""
+    return RunnerConfig(
+        poll_interval_seconds=runner_request.poll_interval_seconds,
+        human_wait_timeout_seconds=runner_request.human_wait_timeout_seconds,
+        max_auto_resume_attempts=runner_request.max_auto_resume_attempts,
+        checkpoint_directory=runner_request.checkpoint_directory,
+        environment_label=runner_request.environment_label,
+    )
+
+
+def _validation_request_to_domain(validation_request: ValidationConfigRequest) -> ValidationKeywordConfig:
+    """Convert a ValidationConfigRequest to the domain ValidationKeywordConfig dataclass."""
+    from admin_console_models import _DEFAULT_DOR_LLM_PROMPT, _DEFAULT_GAP_QUESTION_PROMPT
+    return ValidationKeywordConfig(
+        business_value_keywords=list(validation_request.business_value_keywords),
+        user_persona_keywords=list(validation_request.user_persona_keywords),
+        acceptance_criteria_keywords=list(validation_request.acceptance_criteria_keywords),
+        min_words_for_llm=validation_request.min_words_for_llm,
+        max_gap_questions=validation_request.max_gap_questions,
+        dor_llm_prompt=validation_request.dor_llm_prompt or _DEFAULT_DOR_LLM_PROMPT,
+        gap_question_prompt=validation_request.gap_question_prompt or _DEFAULT_GAP_QUESTION_PROMPT,
+    )
+
+
+@app.put("/api/config/workflow-definition", response_model=FullConfigResponse)
+async def update_workflow_full_definition(
+    definition_request: WorkflowFullDefinitionRequest, store: StoreDep
+) -> FullConfigResponse:
+    """Save the complete workflow configuration atomically — ServiceNow, Jira, runner,
+    validation rules, and pipeline blueprint in a single write.
+
+    Credential sentinels: if the ServiceNow password or Jira API token is the masked
+    sentinel value ('***'), the existing stored credential is preserved so the UI can
+    re-save without requiring the user to re-enter their credentials.
+    """
+    logger.info("PUT /api/config/workflow-definition")
+    try:
+        _validate_workflow_blueprint_payload(definition_request.blueprint)
+    except ValueError as blueprint_validation_error:
+        raise HTTPException(status_code=422, detail=str(blueprint_validation_error))
+
+    active_config = _get_or_create_default_full_config(store)
+
+    # ── ServiceNow — resolve credential sentinel before persisting ──────────────
+    new_servicenow = None
+    if definition_request.servicenow is not None:
+        incoming_password = definition_request.servicenow.password
+        resolved_password = (
+            active_config.servicenow.password
+            if incoming_password == MASKED_SECRET_SENTINEL and active_config.servicenow is not None
+            else incoming_password
+        )
+        incoming_webhook_secret = definition_request.servicenow.webhook_secret
+        resolved_webhook_secret = (
+            active_config.servicenow.webhook_secret
+            if incoming_webhook_secret == MASKED_SECRET_SENTINEL and active_config.servicenow is not None
+            else incoming_webhook_secret
+        )
+        new_servicenow = ServiceNowConnectionConfig(
+            instance_url=definition_request.servicenow.instance_url,
+            username=definition_request.servicenow.username,
+            password=resolved_password,
+            table_name=definition_request.servicenow.table_name,
+            poll_query_filter=definition_request.servicenow.poll_query_filter,
+            poll_ticket_limit=definition_request.servicenow.poll_ticket_limit,
+            request_timeout_seconds=definition_request.servicenow.request_timeout_seconds,
+            field_title=definition_request.servicenow.field_title,
+            field_description=definition_request.servicenow.field_description,
+            field_requester_role=definition_request.servicenow.field_requester_role,
+            writeback_ready_comment=definition_request.servicenow.writeback_ready_comment,
+            writeback_ready_state=definition_request.servicenow.writeback_ready_state,
+            webhook_secret=resolved_webhook_secret,
+        )
+
+    # ── Jira — resolve credential sentinel before persisting ────────────────────
+    new_jira = None
+    if definition_request.jira is not None:
+        incoming_token = definition_request.jira.api_token
+        resolved_token = (
+            active_config.jira.api_token
+            if incoming_token == MASKED_SECRET_SENTINEL and active_config.jira is not None
+            else incoming_token
+        )
+        new_jira = JiraConnectionConfig(
+            base_url=definition_request.jira.base_url,
+            username=definition_request.jira.username,
+            api_token=resolved_token,
+            project_key=definition_request.jira.project_key,
+            default_issue_type=definition_request.jira.default_issue_type,
+            default_priority=definition_request.jira.default_priority,
+            api_version=definition_request.jira.api_version,
+            auto_labels=list(definition_request.jira.auto_labels),
+        )
+
+    # ── Runner ──────────────────────────────────────────────────────────────────
+    new_runner = _runner_request_to_domain(definition_request.runner)
+
+    # ── Validation ──────────────────────────────────────────────────────────────
+    new_validation = _validation_request_to_domain(definition_request.validation)
+
+    # ── Blueprint ───────────────────────────────────────────────────────────────
+    new_blueprint = WorkflowBlueprintConfig(
+        pipeline_steps=list(definition_request.blueprint.pipeline_steps),
+        is_not_ready_path_enabled=definition_request.blueprint.is_not_ready_path_enabled,
+        ready_path_steps=list(definition_request.blueprint.ready_path_steps),
+        not_ready_path_steps=list(definition_request.blueprint.not_ready_path_steps),
+    )
+
+    updated_config = dataclasses.replace(
+        active_config,
+        servicenow=new_servicenow,
+        jira=new_jira,
+        runner=new_runner,
+        validation=new_validation,
+        workflow_blueprint=new_blueprint,
+    )
+    store.upsert_full_config(updated_config)
+    logger.info("PUT /api/config/workflow-definition — all sections saved atomically.")
+    return _full_config_to_response(updated_config)
 
 
 @app.put("/api/config/runtime", response_model=RuntimeExperienceResponse)

@@ -257,6 +257,102 @@ def test_teams_notifier_includes_checkpoint_id_in_facts(monkeypatch):
     assert "cp_abc_123" in fact_values
 
 
+# ── MultiChannelNotifier restart-dedup tests ──────────────────────────────────
+
+
+class _FakeNotifier:
+    """Test double that records every checkpoint it was asked to notify."""
+
+    def __init__(self):
+        self.notified_checkpoint_ids: list[str] = []
+
+    def notify_checkpoint_created(self, checkpoint) -> None:
+        self.notified_checkpoint_ids.append(str(checkpoint.checkpoint_id))
+
+
+def test_multichannel_notifier_seeds_cooldown_and_suppresses_restart_duplicate():
+    """GIVEN a pending checkpoint ID seeded at startup WHEN notify fires for the same ID
+    THEN the notification is suppressed — preventing restart-triggered duplicates.
+    """
+    fake_notifier = _FakeNotifier()
+    notifier = MultiChannelNotifier(
+        notifiers=[fake_notifier],
+        duplicate_checkpoint_cooldown_seconds=120.0,
+        seeded_checkpoint_ids=["cp_restart_001"],
+    )
+
+    notifier.notify_checkpoint_created(_FakeCheckpoint(checkpoint_id="cp_restart_001"))
+
+    assert fake_notifier.notified_checkpoint_ids == [], (
+        "Expected the seeded checkpoint to be suppressed on restart, but it was re-dispatched."
+    )
+
+
+def test_multichannel_notifier_allows_unseeded_checkpoints_through():
+    """GIVEN no seeded checkpoint IDs WHEN a new checkpoint arrives THEN it is dispatched normally."""
+    fake_notifier = _FakeNotifier()
+    notifier = MultiChannelNotifier(
+        notifiers=[fake_notifier],
+        duplicate_checkpoint_cooldown_seconds=120.0,
+        seeded_checkpoint_ids=[],
+    )
+
+    notifier.notify_checkpoint_created(_FakeCheckpoint(checkpoint_id="cp_brand_new"))
+
+    assert fake_notifier.notified_checkpoint_ids == ["cp_brand_new"]
+
+
+def test_multichannel_notifier_seeds_only_named_ids_not_all_checkpoints():
+    """GIVEN seeded IDs for cp_A only WHEN cp_B arrives THEN cp_B is dispatched but cp_A is not."""
+    fake_notifier = _FakeNotifier()
+    notifier = MultiChannelNotifier(
+        notifiers=[fake_notifier],
+        duplicate_checkpoint_cooldown_seconds=120.0,
+        seeded_checkpoint_ids=["cp_A"],
+    )
+
+    notifier.notify_checkpoint_created(_FakeCheckpoint(checkpoint_id="cp_A"))
+    notifier.notify_checkpoint_created(_FakeCheckpoint(checkpoint_id="cp_B"))
+
+    assert fake_notifier.notified_checkpoint_ids == ["cp_B"], (
+        "cp_A should be suppressed (seeded); cp_B should pass through (not seeded)."
+    )
+
+
+def test_multichannel_notifier_works_without_seeded_ids_parameter():
+    """GIVEN no seeded_checkpoint_ids kwarg WHEN MultiChannelNotifier is created
+    THEN it behaves exactly as before — backward-compatible default.
+    """
+    fake_notifier = _FakeNotifier()
+    notifier = MultiChannelNotifier(notifiers=[fake_notifier])
+
+    notifier.notify_checkpoint_created(_FakeCheckpoint(checkpoint_id="cp_legacy"))
+
+    assert fake_notifier.notified_checkpoint_ids == ["cp_legacy"]
+
+
+def test_discord_webhook_notifier_posts_username_override(monkeypatch):
+    """GIVEN a DiscordWebhookNotifier WHEN a checkpoint notification is posted
+    THEN the payload includes username='DBAI Workflow' so it overrides the webhook's
+    configured display name (prevents GithubLink or other wrong identities appearing).
+    """
+    posted_payloads = []
+
+    def fake_post(url, json, timeout):
+        posted_payloads.append(json)
+        return _FakeResponse(status_code=200)
+
+    monkeypatch.setattr("admin_console_notifications.requests.post", fake_post)
+    notifier = DiscordWebhookNotifier("https://discord.invalid/webhook")
+
+    notifier.notify_checkpoint_created(_FakeCheckpoint())
+
+    assert len(posted_payloads) == 1
+    assert posted_payloads[0].get("username") == "DBAI Workflow", (
+        "Expected 'username' override in Discord webhook payload to prevent GithubLink identity."
+    )
+
+
 def test_teams_notifier_includes_admin_console_action_button(monkeypatch):
     """GIVEN a checkpoint WHEN Teams notifier fires THEN payload includes an OpenUri action for the admin console."""
     posted_payloads = []
