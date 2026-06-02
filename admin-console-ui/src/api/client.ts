@@ -620,6 +620,8 @@ function mapStopEventPayloadFromApi(raw: Record<string, unknown>): StopEventPayl
     lifecycleTimeline: Array.isArray(raw['lifecycle_timeline'])
       ? (raw['lifecycle_timeline'] as Record<string, unknown>[]).map(mapLifecycleTimelineEntryFromApi)
       : [],
+    taskName: raw['task_name'] != null ? String(raw['task_name']) : undefined,
+    buildRunId: raw['build_run_id'] != null ? String(raw['build_run_id']) : null,
   };
 }
 
