@@ -36,6 +36,10 @@ RUN pip install --no-cache-dir -r requirements.txt
 COPY workflow-poc/*.py ./
 COPY workflow-poc/entrypoint.sh ./
 
+# Bundle the user manual into the backend so the conversational configurator agent can read
+# it at runtime (its single source of truth lives in the frontend; copied here, never forked).
+COPY admin-console-ui/src/content/admin-console-guide.md ./admin_console_guide.md
+
 # Built admin console static assets from the UI build stage.
 COPY --from=ui-builder /build/dist /usr/share/nginx/html
 

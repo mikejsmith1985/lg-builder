@@ -2145,3 +2145,71 @@ def test_apply_unknown_workflow_template_returns_404(test_client_and_store):
     response = api_client.post("/api/config/workflow-templates/nonexistent/apply")
 
     assert response.status_code == 404
+
+
+# ── Conversational configurator chat endpoint ──────────────────────────────────
+
+
+def test_chat_message_without_ai_key_streams_error_frame(test_client_and_store, monkeypatch):
+    """GIVEN no Anthropic key WHEN chatting THEN a graceful error frame is streamed, not a crash."""
+    api_client, _store = test_client_and_store
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+
+    response = api_client.post("/api/chat/message", json={"message": "set up SDLC"})
+
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("text/event-stream")
+    body = response.text
+    assert '"type": "session"' in body
+    assert '"type": "error"' in body and "Anthropic API key" in body
+    assert '"type": "done"' in body
+
+
+def test_chat_message_streams_tokens_runs_tool_and_persists(test_client_and_store, monkeypatch):
+    """GIVEN a scripted assistant that applies a template THEN tokens stream, the tool runs,
+    config changes, and the chat history is persisted for the session."""
+    api_client, store = test_client_and_store
+
+    from streaming_llm_client import EVENT_FINAL, EVENT_TEXT_DELTA, EVENT_TOOL_USE
+
+    class _FakeChatClient:
+        async def stream_message(self, *, system_prompt, tools, messages):
+            # Single tool round: narrate + call apply, then (next turn) confirm.
+            if not any(message["role"] == "assistant" for message in messages):
+                yield {"type": EVENT_TEXT_DELTA, "text": "Applying the approval template"}
+                yield {"type": EVENT_TOOL_USE, "name": "apply_workflow_template"}
+                yield {
+                    "type": EVENT_FINAL,
+                    "stop_reason": "tool_use",
+                    "content": [
+                        {"type": "text", "text": "Applying the approval template"},
+                        {"type": "tool_use", "id": "toolu_1", "name": "apply_workflow_template", "input": {"template_id": "bpa_approval"}},
+                    ],
+                }
+            else:
+                yield {"type": EVENT_TEXT_DELTA, "text": "All set."}
+                yield {"type": EVENT_FINAL, "stop_reason": "end_turn", "content": [{"type": "text", "text": "All set."}]}
+
+        async def aclose(self):
+            pass
+
+    monkeypatch.setattr(
+        "streaming_llm_client.build_streaming_client_from_environment", lambda: _FakeChatClient()
+    )
+
+    response = api_client.post(
+        "/api/chat/message", json={"message": "set up an approval workflow", "session_id": "chat_test_1"}
+    )
+
+    assert response.status_code == 200
+    body = response.text
+    assert '"type": "token"' in body and "Applying the approval template" in body
+    assert '"type": "tool"' in body and "apply_workflow_template" in body
+    assert "All set." in body
+    assert body.rstrip().endswith('data: {"type": "done"}')
+
+    # The tool actually changed the configuration (BPA = straight-through).
+    assert store.get_active_config().workflow_blueprint.is_not_ready_path_enabled is False
+    # The conversation was persisted for the session.
+    persisted = store.get_chat_session("chat_test_1")
+    assert [message["role"] for message in persisted] == ["user", "assistant", "user", "assistant"]

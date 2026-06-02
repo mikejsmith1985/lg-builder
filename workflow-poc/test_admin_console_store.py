@@ -394,3 +394,44 @@ def test_apply_unknown_workflow_template_raises_key_error():
         store = AdminConsoleStore(database_path=f"{tmp}/admin.sqlite3")
         with pytest.raises(KeyError):
             store.apply_workflow_template("nonexistent_template")
+
+
+# ── Configurator chat sessions ─────────────────────────────────────────────────
+
+
+def test_get_chat_session_returns_empty_list_when_absent():
+    """GIVEN no stored chat WHEN loaded THEN an empty history is returned."""
+    with tempfile.TemporaryDirectory() as tmp:
+        store = AdminConsoleStore(database_path=f"{tmp}/admin.sqlite3")
+        assert store.get_chat_session("chat_unknown") == []
+
+
+def test_chat_session_round_trips_messages_including_tool_blocks():
+    """GIVEN a history with tool blocks WHEN saved and reloaded THEN it round-trips unchanged."""
+    with tempfile.TemporaryDirectory() as tmp:
+        store = AdminConsoleStore(database_path=f"{tmp}/admin.sqlite3")
+        messages = [
+            {"role": "user", "content": "set up SDLC"},
+            {
+                "role": "assistant",
+                "content": [
+                    {"type": "text", "text": "Applying it"},
+                    {"type": "tool_use", "id": "toolu_1", "name": "apply_workflow_template", "input": {"template_id": "sdlc_feature_delivery"}},
+                ],
+            },
+            {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "toolu_1", "content": "{\"saved\": true}"}]},
+        ]
+        store.save_chat_session("chat_abc", messages)
+
+        assert store.get_chat_session("chat_abc") == messages
+        # A second store opening the same DB sees the persisted history.
+        assert AdminConsoleStore(database_path=f"{tmp}/admin.sqlite3").get_chat_session("chat_abc") == messages
+
+
+def test_save_chat_session_is_idempotent_update():
+    """GIVEN an existing chat WHEN saved again THEN the row is updated, not duplicated."""
+    with tempfile.TemporaryDirectory() as tmp:
+        store = AdminConsoleStore(database_path=f"{tmp}/admin.sqlite3")
+        store.save_chat_session("chat_x", [{"role": "user", "content": "first"}])
+        store.save_chat_session("chat_x", [{"role": "user", "content": "second"}])
+        assert store.get_chat_session("chat_x") == [{"role": "user", "content": "second"}]

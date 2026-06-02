@@ -244,6 +244,16 @@ class AdminConsoleStore:
                 )
                 """
             )
+            database_connection.execute(
+                """
+                CREATE TABLE IF NOT EXISTS chat_sessions (
+                    session_id TEXT PRIMARY KEY,
+                    messages_json TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                )
+                """
+            )
             configured_columns = {
                 selected_row[1]
                 for selected_row in database_connection.execute("PRAGMA table_info(full_config)").fetchall()
@@ -1367,3 +1377,38 @@ class AdminConsoleStore:
             )
 
         return merged_config
+
+    # ── Conversational configurator chat sessions ────────────────────────────
+
+    def get_chat_session(self, session_id: str) -> list[dict[str, Any]]:
+        """Load a chat session's message history, returning an empty list when none exists."""
+        with closing(sqlite3.connect(self.database_path)) as database_connection:
+            selected_row = database_connection.execute(
+                "SELECT messages_json FROM chat_sessions WHERE session_id = ?",
+                (session_id,),
+            ).fetchone()
+        if selected_row is None:
+            return []
+        return json.loads(selected_row[0])
+
+    def save_chat_session(self, session_id: str, messages: list[dict[str, Any]]) -> None:
+        """Persist a chat session's full message history, creating or replacing the row.
+
+        Messages may contain tool_use / tool_result blocks (content can be a string or a
+        list of blocks); they round-trip through JSON unchanged so multi-turn context is
+        preserved across requests.
+        """
+        now_iso = datetime.now(timezone.utc).isoformat()
+        messages_json = json.dumps(messages)
+        with closing(sqlite3.connect(self.database_path)) as database_connection:
+            database_connection.execute(
+                """
+                INSERT INTO chat_sessions (session_id, messages_json, created_at, updated_at)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(session_id) DO UPDATE SET
+                    messages_json = excluded.messages_json,
+                    updated_at = excluded.updated_at
+                """,
+                (session_id, messages_json, now_iso, now_iso),
+            )
+            database_connection.commit()

@@ -69,6 +69,22 @@ class ApprovalRequest(BaseModel):
     notes: str = Field("", description="Optional explanation or instructions for the workflow runner.")
 
 
+class ChatMessageRequest(BaseModel):
+    """Inbound payload for one turn of the conversational workflow configurator.
+
+    The response is streamed back as Server-Sent Events, so there is no response model —
+    see POST /api/chat/message.
+    """
+
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    message: str = Field(..., min_length=1, description="The operator's plain-English message.")
+    session_id: str | None = Field(
+        None,
+        description="Existing chat session id to continue, or null to start a new session.",
+    )
+
+
 # ── Response models ────────────────────────────────────────────────────────────
 
 

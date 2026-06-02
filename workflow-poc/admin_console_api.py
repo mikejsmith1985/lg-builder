@@ -24,6 +24,7 @@ from typing import Annotated
 
 from fastapi import Depends, FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
 from admin_console_api_models import (
@@ -33,6 +34,7 @@ from admin_console_api_models import (
     AIModelsResponse,
     AIRuntimeResponse,
     ApprovalRequest,
+    ChatMessageRequest,
     ConnectionTestResponse,
     ConversationPolicyResponse,
     FieldMappingConfigRequest,
@@ -1742,6 +1744,55 @@ async def apply_workflow_template(template_id: str, store: StoreDep) -> FullConf
             detail=f"No workflow template found with id '{template_id}'.",
         )
     return _full_config_to_response(merged_config)
+
+
+# ── Conversational configurator chat endpoint ──────────────────────────────────
+
+
+@app.post("/api/chat/message")
+async def chat_message(request: ChatMessageRequest, store: StoreDep) -> StreamingResponse:
+    """Stream a conversational configurator reply as Server-Sent Events.
+
+    Each turn loads the session's prior history, streams the assistant's answer (and any
+    configuration changes it makes via tools) token by token, then persists the updated
+    history. When no Anthropic key is configured, a single error frame explains how to fix it
+    so the chat UI degrades gracefully instead of failing.
+    """
+    from configurator_agent import ConfiguratorAgent
+    from streaming_llm_client import build_streaming_client_from_environment
+
+    logger.info("POST /api/chat/message — session=%s", request.session_id or "new")
+    session_id = request.session_id or f"chat_{uuid4().hex[:12]}"
+    user_message = request.message
+
+    async def event_stream():
+        # Tell the client its session id up front so follow-up turns continue the same session.
+        yield f'data: {{"type": "session", "session_id": "{session_id}"}}\n\n'
+
+        streaming_client = build_streaming_client_from_environment()
+        if streaming_client is None:
+            yield (
+                'data: {"type": "error", "message": "No AI provider key is configured. '
+                'Add your Anthropic API key on the Runtime page to use the assistant."}\n\n'
+            )
+            yield 'data: {"type": "done"}\n\n'
+            return
+
+        conversation_history = store.get_chat_session(session_id)
+        agent = ConfiguratorAgent(streaming_client)
+        try:
+            async for sse_frame in agent.respond(conversation_history, user_message, store):
+                yield sse_frame
+            # Persist the full updated history (mutated in place by respond) for continuity.
+            store.save_chat_session(session_id, conversation_history)
+        finally:
+            await streaming_client.aclose()
+
+    return StreamingResponse(
+        event_stream(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
 
 
 @app.put("/api/config/servicenow", response_model=ServiceNowConfigResponse)
