@@ -17,6 +17,7 @@ const NAV_LINKS = [
   { to: '/runtime', label: 'Runtime', icon: '◎' },
   { to: '/observability', label: 'Observability', icon: '⬟' },
   { to: '/diagrams', label: 'SDLC Diagrams', icon: '◐' },
+  { to: '/guide', label: 'User Guide', icon: 'ⓘ' },
 ] as const;
 
 // ── Sub-components ────────────────────────────────────────────────────────

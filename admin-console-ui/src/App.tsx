@@ -15,6 +15,7 @@ import StopEventQueue from './pages/StopEventQueue';
 import Runtime from './pages/Runtime';
 import Observability from './pages/Observability';
 import DiagramViewer from './pages/DiagramViewer';
+import UserGuide from './pages/UserGuide';
 // @ts-ignore — JSX component without type declarations
 import SetupWizard from './components/SetupWizard';
 
@@ -67,6 +68,7 @@ export default function App() {
           <Route path="/runtime" element={<Runtime />} />
           <Route path="/observability" element={<Observability />} />
           <Route path="/diagrams" element={<DiagramViewer />} />
+          <Route path="/guide" element={<UserGuide />} />
         </Routes>
       </Layout>
     </BrowserRouter>
