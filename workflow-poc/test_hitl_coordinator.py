@@ -522,3 +522,32 @@ def test_create_checkpoint_handles_store_write_failure_gracefully():
             requires_approval=True,
         )
         assert checkpoint is not None
+
+
+def test_build_checkpoint_records_build_run_id_in_stop_event_payload():
+    """GIVEN a build PR-review checkpoint THEN its stop event payload carries build_run_id and
+    task_name, so the Review Queue can resolve it through the build runner (A4)."""
+    import json as _json
+    import tempfile
+
+    from admin_console_store import AdminConsoleStore
+    from hitl_coordinator import HITLCoordinator
+
+    with tempfile.TemporaryDirectory() as temporary_directory:
+        store = AdminConsoleStore(database_path=f"{temporary_directory}/admin.sqlite3")
+        coordinator = HITLCoordinator(
+            checkpoint_directory=f"{temporary_directory}/checkpoints", admin_console_store=store
+        )
+        coordinator.create_checkpoint(
+            task_name="build_waiting_pr_review",
+            agent_role="BuildWorkflowOrchestrator",
+            task_output=_json.dumps(
+                {"build_run_id": "build_run_42", "intake_ticket_id": "INC0010082", "jira_issue_id": "SBRO-28"}
+            ),
+            requires_approval=True,
+        )
+
+        pending_events = store.list_pending_stop_events()
+        assert len(pending_events) == 1
+        assert pending_events[0].payload["build_run_id"] == "build_run_42"
+        assert pending_events[0].payload["task_name"] == "build_waiting_pr_review"

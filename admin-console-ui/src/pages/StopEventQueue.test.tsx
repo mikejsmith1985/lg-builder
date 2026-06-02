@@ -98,7 +98,31 @@ vi.mock('../api/client', () => ({
   ]),
   submitStopEventDecision: vi.fn().mockResolvedValue({}),
   reopenStopEventDecision: vi.fn().mockResolvedValue({}),
+  resumeBuildRun: vi.fn().mockResolvedValue({}),
 }));
+
+const PR_REVIEW_EVENT = {
+  id: 'se-pr',
+  workflowId: 'INC0010082',
+  workflowName: 'INC0010082 — SBRO-28',
+  reason: 'hitl_checkpoint',
+  summary: 'PR ready for review',
+  checkpointId: 'build_waiting_pr_review_1',
+  createdAt: new Date().toISOString(),
+  status: 'pending' as const,
+  resolvedAt: null,
+  resolvedAction: null,
+  resolutionNotes: null,
+  responderEmail: null,
+  payload: {
+    poQuestions: [],
+    poResponses: null,
+    poResponseTimestamp: null,
+    taskName: 'build_waiting_pr_review',
+    buildRunId: 'build_run_42',
+    ticketId: 'INC0010082',
+  },
+};
 
 describe('StopEventQueue page', () => {
   it('renders without crashing', () => {
@@ -134,5 +158,27 @@ describe('StopEventQueue page', () => {
     expect(screen.getByText(/Who is the Product Owner\?/i)).toBeInTheDocument();
     expect(screen.getByText(/Lifecycle Timeline/i)).toBeInTheDocument();
     expect(screen.getByText(/QUESTIONS_SENT/i)).toBeInTheDocument();
+  });
+
+  it('shows PR review buttons and resumes the build run for a build PR-review checkpoint (A4)', async () => {
+    const { getStopEvents, resumeBuildRun } = await import('../api/client');
+    vi.mocked(getStopEvents).mockResolvedValueOnce([PR_REVIEW_EVENT]);
+
+    render(<MemoryRouter><StopEventQueue /></MemoryRouter>);
+    await screen.findByText('INC0010082 — SBRO-28');
+    fireEvent.click(screen.getByRole('button', { name: /review/i }));
+
+    // The generic approve/reject form is replaced by the three PR-review buttons.
+    expect(screen.getByText('PR Review Decision')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /approve pr/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /reject — code issue/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /reject — requirements/i })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /reject — code issue/i }));
+
+    expect(resumeBuildRun).toHaveBeenCalledWith('build_run_42', {
+      responderInput: 'reject_code',
+      resumeContext: 'pr_review_decision',
+    });
   });
 });

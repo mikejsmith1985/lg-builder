@@ -297,6 +297,10 @@ class HITLCoordinator:
                     "po_questions": checkpoint_state.get("po_questions", []),
                     "task_name": checkpoint.task_name,
                     "agent_role": checkpoint.agent_role,
+                    # build_run_id is present for build/production checkpoints (None for intake);
+                    # the Review Queue uses it to resolve a PR-review checkpoint through the build
+                    # runner (resume) rather than the generic intake approve/reject flow.
+                    "build_run_id": checkpoint_state.get("build_run_id"),
                 },
             )
             self.admin_console_store.record_stop_event(stop_event)

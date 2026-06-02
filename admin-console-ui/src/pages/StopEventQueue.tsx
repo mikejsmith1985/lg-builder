@@ -1,8 +1,12 @@
 // StopEventQueue — review and action pending workflow stop events with approval or rejection decisions
 import React, { useEffect, useState } from 'react';
-import { getStopEvents, reopenStopEventDecision, submitStopEventDecision } from '../api/client';
+import { getStopEvents, reopenStopEventDecision, submitStopEventDecision, resumeBuildRun } from '../api/client';
 import type { ApprovalPayload, StopEvent } from '../types';
 import { InfoTip } from '../components/Tooltip';
+
+// Build PR-review checkpoints are resolved through the build runner, not the generic intake
+// approve/reject flow. Their stop event carries this task name and a build_run_id.
+const PR_REVIEW_TASK_NAME = 'build_waiting_pr_review';
 
 // ── Constants ──
 
@@ -49,14 +53,65 @@ function StatusBadge({ status }: { status: StopEvent['status'] }) {
   );
 }
 
+// Dedicated decision UI for a build PR-review checkpoint: three explicit buttons that
+// resolve the PR through the build runner (resume), as an alternative to replying in Discord.
+function PrReviewDecision({
+  isSubmitting,
+  onDecide,
+  onClose,
+}: {
+  isSubmitting: boolean;
+  onDecide: (decision: string) => Promise<void>;
+  onClose: () => void;
+}) {
+  const PR_DECISIONS = [
+    { value: 'approve', label: 'Approve PR', cls: 'bg-emerald-500 hover:bg-emerald-400 text-gray-950', tip: 'Merge the PR and continue to deployment.' },
+    { value: 'reject_code', label: 'Reject — code issue', cls: 'bg-rose-500/10 hover:bg-rose-500/20 text-rose-400 border border-rose-500/30', tip: 'Send back to the developer to fix the implementation.' },
+    { value: 'reject_requirements', label: 'Reject — requirements', cls: 'bg-amber-400/10 hover:bg-amber-400/20 text-amber-400 border border-amber-400/30', tip: 'The requirements were wrong — send back for re-scoping.' },
+  ] as const;
+  return (
+    <div className="space-y-4">
+      <div>
+        <label className="block text-xs font-medium text-gray-400 uppercase tracking-wider mb-1">PR Review Decision</label>
+        <p className="text-xs text-gray-500">Resolve this PR review here as an alternative to replying in Discord.</p>
+      </div>
+      <div className="space-y-2">
+        {PR_DECISIONS.map(({ value, label, cls, tip }) => (
+          <button
+            key={value}
+            type="button"
+            disabled={isSubmitting}
+            onClick={() => void onDecide(value)}
+            className={`w-full flex items-center justify-between px-4 py-2 rounded-lg text-sm font-medium transition-all disabled:opacity-50 ${cls}`}
+          >
+            <span>{label}</span>
+            <InfoTip tip={tip} />
+          </button>
+        ))}
+      </div>
+      <button
+        type="button"
+        onClick={onClose}
+        disabled={isSubmitting}
+        className="px-4 py-2 bg-gray-800 hover:bg-gray-700 border border-gray-300 dark:border-gray-700 rounded-lg text-gray-200 text-sm font-medium transition-colors disabled:opacity-50"
+      >
+        Cancel
+      </button>
+    </div>
+  );
+}
+
 interface ReviewPanelProps {
   event: StopEvent;
   onSubmit: (payload: ApprovalPayload) => Promise<void>;
+  onPrReviewDecision: (decision: string) => Promise<void>;
   onClose: () => void;
   isSubmitting: boolean;
 }
 
-function ReviewPanel({ event, onSubmit, onClose, isSubmitting }: ReviewPanelProps) {
+function ReviewPanel({ event, onSubmit, onPrReviewDecision, onClose, isSubmitting }: ReviewPanelProps) {
+  const isPrReviewCheckpoint =
+    event.payload.taskName === PR_REVIEW_TASK_NAME && !!event.payload.buildRunId;
   const [selectedAction, setSelectedAction] = useState<ApprovalPayload['action']>('approve');
   const [responderEmail, setResponderEmail] = useState('');
   const [comments, setComments] = useState('');
@@ -225,6 +280,9 @@ function ReviewPanel({ event, onSubmit, onClose, isSubmitting }: ReviewPanelProp
 
         {/* Form Section */}
         <div className="flex-1 overflow-y-auto px-6 py-6">
+          {isPrReviewCheckpoint ? (
+            <PrReviewDecision isSubmitting={isSubmitting} onDecide={onPrReviewDecision} onClose={onClose} />
+          ) : (
           <form onSubmit={handleSubmit} className="space-y-5">
             {/* Action Radio Buttons */}
             <div>
@@ -331,6 +389,7 @@ function ReviewPanel({ event, onSubmit, onClose, isSubmitting }: ReviewPanelProp
               </button>
             </div>
           </form>
+          )}
         </div>
       </div>
     </div>
@@ -517,6 +576,24 @@ export default function StopEventQueue() {
     }
   };
 
+  // PR-review build checkpoints resolve through the build runner (resume), not the generic
+  // intake approve/reject flow — so route the decision to the build run's resume endpoint.
+  const handlePrReviewDecision = async (decision: string) => {
+    const buildRunId = selectedEvent?.payload.buildRunId;
+    if (!buildRunId) return;
+    setIsSubmitting(true);
+    setErrorMessage(null);
+    try {
+      await resumeBuildRun(buildRunId, { responderInput: decision, resumeContext: 'pr_review_decision' });
+      await fetchStopEventList();
+      setSelectedEvent(null);
+    } catch (error) {
+      setErrorMessage(error instanceof Error ? error.message : 'Failed to submit PR review decision');
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
   const handleReviewEvent = (event: StopEvent) => {
     setSelectedEvent(event);
   };
@@ -650,6 +727,7 @@ export default function StopEventQueue() {
         <ReviewPanel
           event={selectedEvent}
           onSubmit={handleSubmitDecision}
+          onPrReviewDecision={handlePrReviewDecision}
           onClose={handleClosePanel}
           isSubmitting={isSubmitting}
         />

@@ -55,6 +55,11 @@ export interface StopEventPayload {
   conversationStatus?: string;
   escalationState?: string;
   lifecycleTimeline?: LifecycleTimelineEntry[];
+  /** Internal checkpoint task name (e.g. 'build_waiting_pr_review') — identifies build checkpoints. */
+  taskName?: string;
+  /** Build run id for build/production checkpoints; lets the Review Queue resolve a PR review
+   *  through the build runner rather than the generic intake approve/reject flow. */
+  buildRunId?: string | null;
 }
 
 export interface LifecycleTimelineEntry {
