@@ -1772,8 +1772,9 @@ async def chat_message(request: ChatMessageRequest, store: StoreDep) -> Streamin
         streaming_client = build_streaming_client_from_environment()
         if streaming_client is None:
             yield (
-                'data: {"type": "error", "message": "No AI provider key is configured. '
-                'Add your Anthropic API key on the Runtime page to use the assistant."}\n\n'
+                'data: {"type": "error", "message": "The assistant needs an AI provider connected '
+                'and a model selected. Open the Runtime page, add your provider key '
+                '(Anthropic, OpenAI, or Gemini), and choose a model from the live list first."}\n\n'
             )
             yield 'data: {"type": "done"}\n\n'
             return

@@ -2151,9 +2151,10 @@ def test_apply_unknown_workflow_template_returns_404(test_client_and_store):
 
 
 def test_chat_message_without_ai_key_streams_error_frame(test_client_and_store, monkeypatch):
-    """GIVEN no Anthropic key WHEN chatting THEN a graceful error frame is streamed, not a crash."""
+    """GIVEN no provider key WHEN chatting THEN a graceful error frame is streamed, not a crash."""
     api_client, _store = test_client_and_store
-    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    for provider_key in ("ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY"):
+        monkeypatch.delenv(provider_key, raising=False)
 
     response = api_client.post("/api/chat/message", json={"message": "set up SDLC"})
 
@@ -2161,7 +2162,7 @@ def test_chat_message_without_ai_key_streams_error_frame(test_client_and_store, 
     assert response.headers["content-type"].startswith("text/event-stream")
     body = response.text
     assert '"type": "session"' in body
-    assert '"type": "error"' in body and "Anthropic API key" in body
+    assert '"type": "error"' in body and "Runtime page" in body
     assert '"type": "done"' in body
 
 
