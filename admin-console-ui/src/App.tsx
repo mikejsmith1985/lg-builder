@@ -6,6 +6,7 @@ import { useState, useEffect } from 'react';
 import { BrowserRouter, Routes, Route } from 'react-router-dom';
 import Layout from './components/Layout';
 import Dashboard from './pages/Dashboard';
+import Pipeline from './pages/Pipeline';
 import BuildPipeline from './pages/BuildPipeline';
 import ProductionPipeline from './pages/ProductionPipeline';
 import WorkflowEditor from './pages/WorkflowEditor';
@@ -59,6 +60,7 @@ export default function App() {
       <Layout>
         <Routes>
           <Route path="/" element={<Dashboard />} />
+          <Route path="/pipeline" element={<Pipeline />} />
           <Route path="/build-pipeline" element={<BuildPipeline />} />
           <Route path="/production-pipeline" element={<ProductionPipeline />} />
           <Route path="/rules" element={<WorkflowEditor />} />

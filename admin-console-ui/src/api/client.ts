@@ -35,6 +35,8 @@ import type {
   ResumeProductionRunPayload,
   ProductionWorkflowConfig,
   WorkflowFullDefinitionPayload,
+  PipelineWorkItem,
+  PipelineEvent,
 } from '../types';
 
 // ── Constants ──────────────────────────────────────────────────────────────
@@ -1014,6 +1016,49 @@ function mapBuildRunFromApi(raw: Record<string, unknown>): BuildRun {
 }
 
 /** Fetch all build workflow runs, optionally filtered by workflow_status */
+// ── Pipeline unified work-item API ───────────────────────────────────────────
+
+function mapPipelineEventFromApi(raw: Record<string, unknown>): PipelineEvent {
+  return {
+    eventId: String(raw['event_id'] ?? ''),
+    timestamp: String(raw['timestamp'] ?? ''),
+    stage: (raw['stage'] as PipelineEvent['stage']) ?? 'intake',
+    eventType: String(raw['event_type'] ?? ''),
+    message: String(raw['message'] ?? ''),
+    status: (raw['status'] as PipelineEvent['status']) ?? 'info',
+    linkUrl: raw['link_url'] ? String(raw['link_url']) : null,
+    linkLabel: raw['link_label'] ? String(raw['link_label']) : null,
+  };
+}
+
+function mapPipelineWorkItemFromApi(raw: Record<string, unknown>): PipelineWorkItem {
+  const events = Array.isArray(raw['events'])
+    ? (raw['events'] as Record<string, unknown>[]).map(mapPipelineEventFromApi)
+    : [];
+  return {
+    ticketId: String(raw['ticket_id'] ?? ''),
+    ticketTitle: String(raw['ticket_title'] ?? ''),
+    jiraIssueId: raw['jira_issue_id'] ? String(raw['jira_issue_id']) : null,
+    jiraIssueUrl: raw['jira_issue_url'] ? String(raw['jira_issue_url']) : null,
+    overallStatus: (raw['overall_status'] as PipelineWorkItem['overallStatus']) ?? 'intake',
+    hasPendingHitl: Boolean(raw['has_pending_hitl']),
+    hasDefect: Boolean(raw['has_defect']),
+    prUrl: raw['pr_url'] ? String(raw['pr_url']) : null,
+    createdAt: String(raw['created_at'] ?? ''),
+    updatedAt: String(raw['updated_at'] ?? ''),
+    buildRunId: raw['build_run_id'] ? String(raw['build_run_id']) : null,
+    productionRunId: raw['production_run_id'] ? String(raw['production_run_id']) : null,
+    events,
+  };
+}
+
+/** Fetch all pipeline work items, optionally filtered by status */
+export async function getPipelineWorkItems(statusFilter?: string): Promise<PipelineWorkItem[]> {
+  const params = statusFilter ? { status_filter: statusFilter } : undefined;
+  const response = await httpClient.get<Record<string, unknown>[]>('/pipeline/work-items', { params });
+  return response.data.map(mapPipelineWorkItemFromApi);
+}
+
 export async function getBuildRuns(statusFilter?: string): Promise<BuildRun[]> {
   const params = statusFilter ? { status: statusFilter } : undefined;
   const response = await httpClient.get<Record<string, unknown>[]>('/build-runs', { params });

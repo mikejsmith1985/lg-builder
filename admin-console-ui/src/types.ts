@@ -366,6 +366,47 @@ export interface ProductionWorkflowConfig {
 
 /** Complete workflow configuration payload for the unified atomic save endpoint.
  *  Sent to PUT /api/config/workflow-definition to save all sections in one request. */
+// ── Pipeline unified work-item types ─────────────────────────────────────────
+
+/** A single timestamped event in a work item's lifecycle */
+export interface PipelineEvent {
+  eventId: string;
+  timestamp: string;
+  stage: 'intake' | 'hitl' | 'jira' | 'build' | 'production';
+  eventType: string;
+  message: string;
+  status: 'success' | 'pending' | 'warning' | 'error' | 'info';
+  linkUrl: string | null;
+  linkLabel: string | null;
+}
+
+/** Overall status values for a pipeline work item */
+export type PipelineWorkItemStatus =
+  | 'intake'
+  | 'pending_hitl'
+  | 'building'
+  | 'deploying'
+  | 'in_production'
+  | 'complete'
+  | 'error';
+
+/** A SNow-ticket-scoped work item aggregating all pipeline phases */
+export interface PipelineWorkItem {
+  ticketId: string;
+  ticketTitle: string;
+  jiraIssueId: string | null;
+  jiraIssueUrl: string | null;
+  overallStatus: PipelineWorkItemStatus;
+  hasPendingHitl: boolean;
+  hasDefect: boolean;
+  prUrl: string | null;
+  createdAt: string;
+  updatedAt: string;
+  buildRunId: string | null;
+  productionRunId: string | null;
+  events: PipelineEvent[];
+}
+
 export interface WorkflowFullDefinitionPayload {
   servicenow: ServiceNowConfig | null;
   jira: JiraConfig | null;

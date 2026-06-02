@@ -69,9 +69,10 @@ ServiceNow incident
 - **Multi-platform HITL notifications** — checkpoints are pushed to Discord,
   Microsoft Teams, Slack, or Webex; humans reply in-channel and the reply bridge
   feeds the decision back into the workflow.
-- **Live pipeline visibility** — dedicated Build and Production pipeline pages
-  show each run's status, assigned developer, Jira link, deployment state,
-  detected defects, and spawned bug-fix runs.
+- **Unified Pipeline view** — a single page shows every request as a nested
+  timeline from the originating ServiceNow ticket through intake, HITL, Jira
+  creation, developer build, and production monitoring. Filter by status to scope
+  to items that need attention (e.g. pending HITL decisions or active builds).
 - **Pluggable production monitoring** — a `simulated` provider for CI/offline
   demos and a real **Azure Application Insights** provider that detects genuine
   `failed_request` telemetry via KQL.
@@ -104,7 +105,9 @@ Existing deployments (a key already present) skip the wizard entirely.
 
 ## 4. Page-by-page manual
 
-The left navigation maps to these pages (route in parentheses):
+The left navigation (in order) maps to these pages (route in parentheses).
+**Pipeline** is the primary operational view — start here to track any work item.
+Build Pipeline and Production Pipeline are secondary pages for advanced use:
 
 ### Dashboard (`/`)
 The landing page. Shows overall system status (`GET /api/status`,
@@ -157,19 +160,55 @@ Configure where HITL checkpoints are delivered. Add channels (Discord, Teams,
 Slack, Webex) with their webhooks, choose which events notify each channel, and
 test delivery with `POST /api/config/test-notification/{channel}`.
 
-### Build Pipeline (`/build-pipeline`)
-A live table of build runs (`GET /api/build-runs`): the originating intake
-ticket, the Jira issue, the assigned developer, and the workflow status
-(`ASSIGNED → AI_PLANNING → WAITING_DEV → WAITING_PR_REVIEW → DEPLOYING`). Build
-workflow defaults (assignment mode, default developer) are set via
-`PUT /api/config/build-workflow`.
+### Pipeline (`/pipeline`)
+The unified work-item view — the primary way to track any request end-to-end.
+Every ServiceNow ticket that has entered the system appears here as a card,
+keyed by its INC number, with all phases in one chronological timeline.
 
-### Production Pipeline (`/production-pipeline`)
-A live table of production runs (`GET /api/production-runs`): the linked build
-run, the workflow status (`VERIFYING_PRODUCTION → MONITORING → PRODUCTION_COMPLETE`),
-**detected defects**, and any **spawned bug-fix intake runs**. The monitoring
-backend (simulated vs Azure App Insights) and defect auto-spawn are configured
-via `PUT /api/config/production-workflow`.
+**Filter bar** scopes the list to items that need attention:
+
+| Filter | What it shows |
+|---|---|
+| All | Every work item, newest activity first |
+| Pending HITL | Waiting for a human decision — act on these first |
+| Building | Currently in the developer build phase |
+| In Production | Deployed and under monitoring |
+| Complete | Fully resolved (including defect-fix cycles) |
+
+**Work item card — collapsed:**
+SNow ticket ID + title · Jira badge + link · overall status · PR link · last updated
+
+**Work item card — expanded:** a chronological event timeline across all phases:
+
+| Stage | Example events |
+|---|---|
+| 📋 Intake | Workflow started, DoR: Not Ready / Ready |
+| 💬 HITL | Checkpoint created, PO replied, resolved |
+| 🎫 Jira | Issue created (links to Jira) |
+| 🔧 Build | Developer assigned, AI plan, PR submitted (links to PR), PR reviewed, merged |
+| 🚀 Production | Deployed, verified, defect detected, bug-fix intake spawned |
+
+**GitHub PR Detection** (collapsible config section on this page):
+
+| Field | What to enter |
+|---|---|
+| GitHub Repository | `owner/repo` — e.g. `smithbros/ai-transformation-vision` |
+| Personal Access Token | GitHub PAT with `repo` scope. Stored masked (`***`). |
+| Branch Pattern | `{jira_id}` (default) — matched against open PR branch names |
+
+Once saved, the build runner polls GitHub every 15 s. When a matching PR is
+found the workflow advances automatically and a Discord notification is posted.
+
+### Build Pipeline (`/build-pipeline`) — advanced / secondary
+Flat table of build runs for manual intervention — start a build run by hand,
+submit a PR URL directly, or review AI plan details. Not needed for normal
+operation; the intake runner and GitHub poller handle the build pipeline
+automatically.
+
+### Production Pipeline (`/production-pipeline`) — advanced / secondary
+Flat table of production runs for monitoring configuration (simulated vs Azure
+App Insights backend, defect auto-spawn toggle) and manual verification
+decisions when the Discord reply bridge is not in use.
 
 ### Observability (`/observability`)
 The execution-log timeline (`GET /api/execution-log`) — a chronological record of
@@ -325,7 +364,7 @@ the platform — and it is the template you copy when you build something real
    re-validates and creates a Jira issue (e.g. `SBRO-NN`).
 5. The **Build** runner takes over: assigns the developer, generates the AI plan,
    and pauses for a developer PR, then a PR review. Answer both (or let SimHITL).
-   Watch the status climb on **Build Pipeline** to `DEPLOYING`.
+   Watch the status climb on **Pipeline** to `DEPLOYING`.
 6. The build's deploy step ships the **buggy** hello-world (for the defect demo),
    and a **Production** run is created. It pauses for production verification —
    answer it on **Approvals** / in-channel.
@@ -334,7 +373,7 @@ the platform — and it is the template you copy when you build something real
    defect, **spawns a bug-fix intake**, and the loop re-runs the build to deploy
    a clean version. When the scan comes back clean the run reaches
    `PRODUCTION_COMPLETE` and the Jira issue is closed.
-8. Follow the whole thing on **Build Pipeline**, **Production Pipeline**, and
+8. Follow the whole thing on **Pipeline** and
    **Observability**.
 
 ### Running it from the live harness (one command, end-to-end)
@@ -359,7 +398,7 @@ operator steps above.
 
 ### What "done" looks like
 
-A completed production run shows, on **Production Pipeline**, a non-empty
+A completed production run shows, on **Pipeline** (expand the work item), a non-empty
 **defects detected** list and a **spawned bug-fix intake run**, ending at
 `PRODUCTION_COMPLETE` — i.e. the system found its own bug, fixed it, and verified
 the fix, with humans only approving at the checkpoints.
@@ -422,10 +461,10 @@ same.
 
 1. **Start from the scenario.** Copy `hello-world-app/` to a new app, get it
    building and deploying through the same build stage, and confirm it appears on
-   **Build Pipeline** — before adding complexity.
+   **Pipeline** — before adding complexity.
 2. **Make it observable, then prove detection.** Wire your telemetry, point the
    monitoring provider at your real failure signal, and verify a deliberately
-   broken deploy is detected on **Production Pipeline** (the hello-world
+   broken deploy is detected on **Pipeline** (the hello-world
    `INTRODUCE_BUG` trick is the template: have a way to deploy a known-bad build
    to prove the loop).
 3. **Author the DoR.** In **Workflow Builder**, encode what "ready to build" means
@@ -455,7 +494,7 @@ of Ready).**
 4. On **Notification Routes**, add and test your HITL channel.
 5. On **Watchers → Test**, click **Run HITL Path Test** to create a demo incident
    (or run the live harness — section 9).
-6. Watch it flow on **Build Pipeline** and **Production Pipeline**; resolve any
+6. Watch it flow on **Pipeline**; resolve any
    pauses on **Approvals** (or let SimHITL answer them); follow events on
    **Observability**.
 

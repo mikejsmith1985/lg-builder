@@ -1943,3 +1943,133 @@ def test_put_workflow_full_definition_accepts_null_servicenow(test_client_and_st
     assert response.status_code == 200
     saved_config = store.get_active_config()
     assert saved_config.servicenow is None
+
+
+# ── GET /api/pipeline/work-items ──────────────────────────────────────────────
+
+
+def test_pipeline_work_items_returns_empty_list_when_no_data(test_client_and_store):
+    """GIVEN no execution log entries WHEN GET /api/pipeline/work-items
+    THEN an empty list is returned.
+    """
+    api_client, _ = test_client_and_store
+    response = api_client.get("/api/pipeline/work-items")
+    assert response.status_code == 200
+    assert response.json() == []
+
+
+def test_pipeline_work_items_groups_events_by_ticket_id(test_client_and_store):
+    """GIVEN execution log entries for two different tickets WHEN GET /api/pipeline/work-items
+    THEN two separate work items are returned, each with their own events.
+    """
+    from admin_console_models import WorkflowExecutionLogEntry
+    api_client, store = test_client_and_store
+
+    store.record_execution_log_entry(WorkflowExecutionLogEntry(
+        ticket_id="INC0010001", level="info", event_type="workflow_started",
+        message="Workflow started", detail={},
+    ))
+    store.record_execution_log_entry(WorkflowExecutionLogEntry(
+        ticket_id="INC0010002", level="info", event_type="workflow_started",
+        message="Workflow started", detail={},
+    ))
+
+    response = api_client.get("/api/pipeline/work-items")
+
+    assert response.status_code == 200
+    items = response.json()
+    ticket_ids = {item["ticket_id"] for item in items}
+    assert "INC0010001" in ticket_ids
+    assert "INC0010002" in ticket_ids
+
+
+def test_pipeline_work_item_includes_jira_id_from_build_run(test_client_and_store):
+    """GIVEN an execution log entry AND a build run for the same ticket
+    WHEN GET /api/pipeline/work-items THEN the work item includes the Jira issue ID.
+    """
+    from admin_console_models import WorkflowExecutionLogEntry
+    from schemas import BuildState, WorkflowStatus
+    api_client, store = test_client_and_store
+
+    store.record_execution_log_entry(WorkflowExecutionLogEntry(
+        ticket_id="INC0010082", level="success", event_type="workflow_completed",
+        message="Jira SBRO-28 created", detail={"jira_issue_id": "SBRO-28"},
+    ))
+    now_iso = "2026-06-02T14:57:00Z"
+    store.upsert_build_run(BuildState(
+        build_run_id="build_run_test_001",
+        intake_ticket_id="INC0010082",
+        jira_issue_id="SBRO-28",
+        jira_issue_url="https://example.atlassian.net/browse/SBRO-28",
+        workflow_status=WorkflowStatus.ASSIGNED,
+        created_timestamp=now_iso,
+        updated_timestamp=now_iso,
+    ))
+
+    response = api_client.get("/api/pipeline/work-items")
+
+    assert response.status_code == 200
+    items = response.json()
+    inc_item = next((i for i in items if i["ticket_id"] == "INC0010082"), None)
+    assert inc_item is not None
+    assert inc_item["jira_issue_id"] == "SBRO-28"
+    assert inc_item["jira_issue_url"] == "https://example.atlassian.net/browse/SBRO-28"
+
+
+def test_pipeline_work_item_overall_status_pending_hitl_when_stop_event_pending(test_client_and_store):
+    """GIVEN a pending stop event for a ticket WHEN GET /api/pipeline/work-items
+    THEN overall_status is 'pending_hitl' and has_pending_hitl is True.
+    """
+    from admin_console_models import WorkflowExecutionLogEntry, WorkflowStopEvent
+    api_client, store = test_client_and_store
+
+    store.record_execution_log_entry(WorkflowExecutionLogEntry(
+        ticket_id="INC0010083", level="info", event_type="hitl_checkpoint_created",
+        message="HITL pause", detail={},
+    ))
+    store.record_stop_event(WorkflowStopEvent(
+        workflow_name="INC0010083 — Test ticket",
+        stop_reason="hitl_checkpoint",
+        stop_summary="Waiting for PO",
+        checkpoint_id="cp_test_083",
+    ))
+
+    response = api_client.get("/api/pipeline/work-items")
+
+    assert response.status_code == 200
+    items = response.json()
+    item = next((i for i in items if i["ticket_id"] == "INC0010083"), None)
+    assert item is not None
+    assert item["overall_status"] == "pending_hitl"
+    assert item["has_pending_hitl"] is True
+
+
+def test_pipeline_work_items_filter_by_status(test_client_and_store):
+    """GIVEN work items in different statuses WHEN filtered by status=pending_hitl
+    THEN only pending HITL items are returned.
+    """
+    from admin_console_models import WorkflowExecutionLogEntry, WorkflowStopEvent
+    api_client, store = test_client_and_store
+
+    store.record_execution_log_entry(WorkflowExecutionLogEntry(
+        ticket_id="INC0010084", level="info", event_type="workflow_started",
+        message="Started", detail={},
+    ))
+    store.record_execution_log_entry(WorkflowExecutionLogEntry(
+        ticket_id="INC0010085", level="info", event_type="hitl_checkpoint_created",
+        message="HITL pause", detail={},
+    ))
+    store.record_stop_event(WorkflowStopEvent(
+        workflow_name="INC0010085 — Another ticket",
+        stop_reason="hitl_checkpoint",
+        stop_summary="Waiting",
+        checkpoint_id="cp_test_085",
+    ))
+
+    response = api_client.get("/api/pipeline/work-items?status_filter=pending_hitl")
+
+    assert response.status_code == 200
+    items = response.json()
+    ticket_ids = {i["ticket_id"] for i in items}
+    assert "INC0010085" in ticket_ids
+    assert "INC0010084" not in ticket_ids

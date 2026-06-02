@@ -991,6 +991,44 @@ class BuildWorkflowConfigResponse(BaseModel):
     jql_roster_cache_minutes: int
 
 
+# ── Pipeline unified work-item response models ────────────────────────────────
+
+
+class PipelineEventResponse(BaseModel):
+    """A single timestamped event in a work item's lifecycle timeline."""
+
+    event_id: str
+    timestamp: str
+    stage: str          # "intake" | "hitl" | "jira" | "build" | "production"
+    event_type: str
+    message: str
+    status: str         # "success" | "pending" | "warning" | "error" | "info"
+    link_url: str | None = None
+    link_label: str | None = None
+
+
+class PipelineWorkItemResponse(BaseModel):
+    """A single SNow-ticket-scoped work item aggregating all pipeline phases.
+
+    The ticket_id (SNow INC number) is the primary identifier that ties together
+    the intake execution log, the build run, and the production run.
+    """
+
+    ticket_id: str
+    ticket_title: str
+    jira_issue_id: str | None = None
+    jira_issue_url: str | None = None
+    overall_status: str   # "intake" | "pending_hitl" | "building" | "deploying" | "in_production" | "complete" | "error"
+    has_pending_hitl: bool
+    has_defect: bool
+    pr_url: str | None = None
+    created_at: str
+    updated_at: str
+    build_run_id: str | None = None
+    production_run_id: str | None = None
+    events: list[PipelineEventResponse]
+
+
 # ── Production workflow request / response models ──────────────────────────────
 
 

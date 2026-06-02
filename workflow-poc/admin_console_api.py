@@ -68,6 +68,8 @@ from admin_console_api_models import (
     WorkflowBlueprintConfigRequest,
     WorkflowBlueprintConfigResponse,
     WorkflowFullDefinitionRequest,
+    PipelineEventResponse,
+    PipelineWorkItemResponse,
     WatcherRequest,
     WatcherResponse,
     WorkflowRequest,
@@ -2709,6 +2711,250 @@ def _production_workflow_config_to_response(
         azure_app_insights_app_id=config.azure_app_insights_app_id,
         azure_app_insights_query_window_minutes=config.azure_app_insights_query_window_minutes,
     )
+
+
+# ── Pipeline unified work-item endpoint ───────────────────────────────────────
+
+_STAGE_BY_EVENT_TYPE: dict[str, str] = {
+    "workflow_started": "intake",
+    "workflow_resumed": "intake",
+    "workflow_completed": "jira",
+    "workflow_failed": "intake",
+    "dor_validation": "intake",
+    "gap_analysis": "intake",
+    "hitl_checkpoint_created": "hitl",
+    "hitl_checkpoint": "hitl",
+    "discord_reply_received": "hitl",
+    "llm_classified": "hitl",
+    "checkpoint_resolved": "hitl",
+    "clarification_sent": "hitl",
+    "sla_breach": "hitl",
+}
+
+_STATUS_BY_LEVEL: dict[str, str] = {
+    "success": "success",
+    "info": "info",
+    "warning": "warning",
+    "error": "error",
+}
+
+
+def _execution_log_to_event(entry: Any) -> PipelineEventResponse:
+    """Map a WorkflowExecutionLogEntry to a PipelineEventResponse."""
+    stage = _STAGE_BY_EVENT_TYPE.get(entry.event_type, "intake")
+    status = _STATUS_BY_LEVEL.get(entry.level, "info")
+    detail = entry.detail or {}
+    link_url = detail.get("jira_issue_url") or detail.get("pr_url") or None
+    link_label = detail.get("jira_issue_id") or None
+    return PipelineEventResponse(
+        event_id=entry.log_id,
+        timestamp=entry.created_at,
+        stage=stage,
+        event_type=entry.event_type,
+        message=entry.message,
+        status=status,
+        link_url=link_url,
+        link_label=link_label,
+    )
+
+
+def _build_state_events(build: Any) -> list[PipelineEventResponse]:
+    """Synthesise pipeline events from a BuildState's timestamps."""
+    events = []
+    if build.assigned_timestamp:
+        events.append(PipelineEventResponse(
+            event_id=f"build-assigned-{build.build_run_id}",
+            timestamp=build.assigned_timestamp,
+            stage="build", event_type="build_assigned",
+            message=f"Developer assigned: {build.assigned_developer or 'TBD'}",
+            status="info",
+        ))
+    if build.plan_generated_timestamp:
+        events.append(PipelineEventResponse(
+            event_id=f"build-plan-{build.build_run_id}",
+            timestamp=build.plan_generated_timestamp,
+            stage="build", event_type="ai_plan_generated",
+            message="AI implementation plan generated",
+            status="success",
+        ))
+    if build.pr_submitted_timestamp and build.pr_url:
+        events.append(PipelineEventResponse(
+            event_id=f"build-pr-{build.build_run_id}",
+            timestamp=build.pr_submitted_timestamp,
+            stage="build", event_type="pr_submitted",
+            message="Pull request submitted",
+            status="info", link_url=build.pr_url, link_label="View PR",
+        ))
+    if build.pr_review_timestamp:
+        decision = build.pr_review_decision or "reviewed"
+        events.append(PipelineEventResponse(
+            event_id=f"build-review-{build.build_run_id}",
+            timestamp=build.pr_review_timestamp,
+            stage="build", event_type="pr_reviewed",
+            message=f"PR review: {decision}",
+            status="success" if "approve" in (decision or "") else "warning",
+        ))
+    if build.merge_timestamp:
+        events.append(PipelineEventResponse(
+            event_id=f"build-merge-{build.build_run_id}",
+            timestamp=build.merge_timestamp,
+            stage="build", event_type="merged",
+            message="Merged and deploying",
+            status="success",
+        ))
+    return events
+
+
+def _production_state_events(prod: Any) -> list[PipelineEventResponse]:
+    """Synthesise pipeline events from a ProductionState's timestamps."""
+    events = []
+    if prod.deployment_timestamp:
+        events.append(PipelineEventResponse(
+            event_id=f"prod-deploy-{prod.production_run_id}",
+            timestamp=prod.deployment_timestamp,
+            stage="production", event_type="deployed",
+            message=f"Deployed to {prod.deployed_environment}",
+            status="success",
+        ))
+    if prod.verification_timestamp:
+        decision = prod.verification_decision or "verified"
+        events.append(PipelineEventResponse(
+            event_id=f"prod-verify-{prod.production_run_id}",
+            timestamp=prod.verification_timestamp,
+            stage="production", event_type="verified",
+            message=f"Production verified: {decision}",
+            status="success" if decision == "verified" else "error",
+        ))
+    for idx, defect in enumerate(prod.defects_detected or []):
+        events.append(PipelineEventResponse(
+            event_id=f"prod-defect-{prod.production_run_id}-{idx}",
+            timestamp=prod.updated_timestamp,
+            stage="production", event_type="defect_detected",
+            message=defect.get("description", "Defect detected in production"),
+            status="error",
+        ))
+    return events
+
+
+def _derive_overall_status(
+    log_events: list[Any],
+    build: Any | None,
+    prod: Any | None,
+    has_pending_hitl: bool,
+) -> str:
+    """Derive a single overall status string for the work item."""
+    if has_pending_hitl:
+        return "pending_hitl"
+    if prod is not None:
+        status_val = str(prod.workflow_status)
+        if "COMPLETE" in status_val:
+            return "complete"
+        if "MONITOR" in status_val:
+            return "in_production"
+        return "in_production"
+    if build is not None:
+        status_val = str(build.workflow_status)
+        if "DEPLOY" in status_val:
+            return "deploying"
+        if "ERROR" in status_val:
+            return "error"
+        return "building"
+    event_types = {e.event_type for e in log_events}
+    if "workflow_failed" in event_types:
+        return "error"
+    if "workflow_completed" in event_types:
+        return "building"
+    return "intake"
+
+
+def _aggregate_pipeline_work_items(store: "AdminConsoleStore") -> list[PipelineWorkItemResponse]:
+    """Join execution log, build runs, production runs and stop events into work items."""
+    all_log_entries = store.list_execution_log_entries(limit=2000)
+    all_build_runs = store.list_build_runs()
+    all_production_runs = store.list_production_runs()
+    pending_stop_events = store.list_pending_stop_events()
+
+    build_by_ticket: dict[str, Any] = {b.intake_ticket_id: b for b in all_build_runs}
+    prod_by_build: dict[str, Any] = {p.build_run_id: p for p in all_production_runs}
+    pending_ticket_ids: set[str] = set()
+    for stop_event in pending_stop_events:
+        ticket_id = str(stop_event.workflow_name or "").split(" — ")[0].strip()
+        if ticket_id:
+            pending_ticket_ids.add(ticket_id)
+
+    entries_by_ticket: dict[str, list[Any]] = {}
+    for entry in all_log_entries:
+        entries_by_ticket.setdefault(entry.ticket_id, []).append(entry)
+
+    work_items: list[PipelineWorkItemResponse] = []
+    for ticket_id, entries in entries_by_ticket.items():
+        sorted_entries = sorted(entries, key=lambda e: e.created_at)
+        build = build_by_ticket.get(ticket_id)
+        prod = prod_by_build.get(build.build_run_id) if build else None
+        has_pending_hitl = ticket_id in pending_ticket_ids
+
+        title_entry = next(
+            (e for e in sorted_entries if e.event_type == "workflow_started"), None
+        )
+        ticket_title = title_entry.message if title_entry else ticket_id
+
+        jira_entry = next(
+            (e for e in sorted_entries if e.event_type == "workflow_completed"), None
+        )
+        jira_issue_id = (build.jira_issue_id if build else None) or (
+            (jira_entry.detail or {}).get("jira_issue_id") if jira_entry else None
+        )
+        jira_issue_url = (build.jira_issue_url if build else None)
+
+        events: list[PipelineEventResponse] = [
+            _execution_log_to_event(e) for e in sorted_entries
+        ]
+        if build:
+            events.extend(_build_state_events(build))
+        if prod:
+            events.extend(_production_state_events(prod))
+        events.sort(key=lambda ev: ev.timestamp)
+
+        overall_status = _derive_overall_status(sorted_entries, build, prod, has_pending_hitl)
+        has_defect = bool(prod and prod.defects_detected)
+
+        work_items.append(PipelineWorkItemResponse(
+            ticket_id=ticket_id,
+            ticket_title=ticket_title,
+            jira_issue_id=jira_issue_id,
+            jira_issue_url=jira_issue_url,
+            overall_status=overall_status,
+            has_pending_hitl=has_pending_hitl,
+            has_defect=has_defect,
+            pr_url=build.pr_url if build else None,
+            created_at=sorted_entries[0].created_at if sorted_entries else "",
+            updated_at=sorted_entries[-1].created_at if sorted_entries else "",
+            build_run_id=build.build_run_id if build else None,
+            production_run_id=prod.production_run_id if prod else None,
+            events=events,
+        ))
+
+    work_items.sort(key=lambda wi: wi.updated_at, reverse=True)
+    return work_items
+
+
+@app.get("/api/pipeline/work-items", response_model=list[PipelineWorkItemResponse])
+async def get_pipeline_work_items(
+    store: StoreDep,
+    status_filter: str | None = None,
+) -> list[PipelineWorkItemResponse]:
+    """Return all work items as a unified timeline, optionally filtered by status.
+
+    Each work item is keyed by the originating ServiceNow ticket ID and contains
+    chronological events from the intake, HITL, Jira, build, and production phases.
+    Use status_filter to scope to: pending_hitl | building | deploying |
+    in_production | complete | error | intake.
+    """
+    logger.info("GET /api/pipeline/work-items — status_filter=%s", status_filter)
+    items = _aggregate_pipeline_work_items(store)
+    if status_filter:
+        items = [item for item in items if item.overall_status == status_filter]
+    return items
 
 
 @app.post("/api/build-runs", response_model=BuildRunResponse, status_code=201)

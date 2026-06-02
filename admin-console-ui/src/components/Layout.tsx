@@ -8,8 +8,9 @@ import { useTheme } from '../contexts/ThemeContext';
 
 const NAV_LINKS = [
   { to: '/', label: 'Dashboard', icon: '◈' },
-  { to: '/build-pipeline', label: 'Build Pipeline', icon: '◆' },
-  { to: '/production-pipeline', label: 'Production', icon: '◉' },
+  { to: '/pipeline', label: 'Pipeline', icon: '⟳' },
+  // { to: '/build-pipeline', label: 'Build Pipeline', icon: '◆' },
+  // { to: '/production-pipeline', label: 'Production', icon: '◉' },
   { to: '/rules', label: 'Workflow Builder', icon: '⚙' },
   { to: '/watchers', label: 'Sources', icon: '⬡' },
   { to: '/routes', label: 'Routes', icon: '⬢' },
