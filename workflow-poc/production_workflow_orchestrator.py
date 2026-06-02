@@ -478,6 +478,34 @@ class ProductionWorkflowOrchestrator:
 
         has_defects = scan_response.get("defects_found", False)
         defect_signals = scan_response.get("defect_signals", [])
+        scan_error = scan_response.get("scan_error") or (
+            None if scan_response.get("success", True) else "monitoring scan did not complete"
+        )
+
+        if scan_error and not (has_defects and defect_signals):
+            # The scan could not actually query telemetry (e.g. App Insights returned 403 or timed
+            # out). Do NOT report this as a clean/healthy deployment — record it as inconclusive so
+            # the operator sees the monitoring gap instead of a false "no defects" all-clear.
+            self._append_audit_entry(
+                production_state,
+                "MONITORING_INCONCLUSIVE",
+                f"Monitoring scan could not complete — telemetry was not queried: {scan_error}",
+            )
+            self._emit_trace_event(
+                state["run_id"],
+                "MONITORING_INCONCLUSIVE",
+                "MONITORING",
+                {"scan_error": str(scan_error)},
+            )
+            self._record_log(
+                production_state.jira_issue_id,
+                LOG_LEVEL_WARNING,
+                LOG_EVENT_DEFECT_DETECTED,
+                f"Monitoring scan INCONCLUSIVE — telemetry not queried ({scan_error}); "
+                "production health is unverified.",
+            )
+            production_state.updated_timestamp = self._create_timestamp()
+            return {"production_state": production_state}
 
         if has_defects and defect_signals:
             production_state.defects_detected = list(defect_signals)

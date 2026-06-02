@@ -434,10 +434,17 @@ class MonitoringScanAgentService(BaseAgentService):
             for signal in scan_result.defect_signals
         ]
 
+        # Surface a provider scan failure (e.g. an App Insights query 403/timeout) instead of
+        # hiding it: the provider returns has_defects=False with scan_error set when it could not
+        # actually query telemetry. Reporting that as a clean scan would let a monitoring outage
+        # masquerade as a healthy production deployment. `success` reflects whether the scan
+        # genuinely ran, and scan_error is propagated so the orchestrator can mark the run
+        # inconclusive rather than clean.
         return {
-            "success": True,
+            "success": scan_result.scan_error is None,
             "defects_found": scan_result.has_defects,
             "defect_signals": serialised_signals,
+            "scan_error": scan_result.scan_error,
         }
 
 

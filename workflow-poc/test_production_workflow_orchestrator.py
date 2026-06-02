@@ -293,6 +293,46 @@ async def test_monitoring_defects_are_stored_in_production_state(
 
 
 @pytest.mark.asyncio
+async def test_monitoring_scan_failure_is_recorded_inconclusive_not_clean(orchestrator_components):
+    """GIVEN a monitoring scan that could not query telemetry (e.g. an App Insights 403)
+    WHEN the workflow proceeds through monitoring
+    THEN the run is recorded MONITORING_INCONCLUSIVE (not a false 'clean'), so a monitoring
+    outage is visible to the operator instead of masquerading as a healthy deployment.
+    """
+    with tempfile.TemporaryDirectory() as temporary_directory:
+        state_checkpointer = FileStateCheckpointer(checkpoint_directory=temporary_directory)
+        # Provider could not query telemetry: no defects found, but scan_error is set.
+        orchestrator_components["monitoring_service"].process_request = AsyncMock(
+            return_value={
+                "success": False,
+                "defects_found": False,
+                "defect_signals": [],
+                "scan_error": "403, message='Forbidden'",
+            }
+        )
+        orchestrator = _build_orchestrator(orchestrator_components, state_checkpointer)
+
+        first_result = await orchestrator.run_workflow(
+            build_run_id=_BUILD_RUN_ID,
+            jira_issue_id=_JIRA_ISSUE_ID,
+        )
+        final_result = await orchestrator.resume_workflow(
+            run_id=first_result.run_id,
+            responder_input="verified",
+            resume_context="production_verified",
+        )
+
+        recorded_events = [entry.get("event") for entry in final_result.production_state.audit_log]
+        assert "MONITORING_INCONCLUSIVE" in recorded_events, (
+            f"a failed scan must be recorded inconclusive; events={recorded_events}"
+        )
+        assert "MONITORING_CLEAN" not in recorded_events, (
+            "a scan that could not query telemetry must NOT be recorded as clean"
+        )
+        assert final_result.production_state.defects_detected == []
+
+
+@pytest.mark.asyncio
 async def test_defect_intake_auto_spawn_calls_intake_trigger(orchestrator_components):
     """GIVEN a monitoring service that returns defects and an intake_workflow_trigger
     WHEN the workflow completes

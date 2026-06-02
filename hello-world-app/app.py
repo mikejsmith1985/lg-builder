@@ -34,23 +34,37 @@ import os
 
 from fastapi import FastAPI, HTTPException, Response
 
-# ── Application Insights auto-instrumentation ─────────────────────────────────
-# azure-monitor-opentelemetry patches FastAPI request tracking automatically when
-# the APPLICATIONINSIGHTS_CONNECTION_STRING env var is present.  Nothing else is
-# required — every request outcome, exception, and dependency call is captured.
-_APPINSIGHTS_CONNECTION_STRING = os.getenv("APPLICATIONINSIGHTS_CONNECTION_STRING", "")
+# ── Logging ───────────────────────────────────────────────────────────────────
+# Configure logging FIRST so the telemetry-configuration result is actually visible in the
+# container logs. Without an explicit handler, module-level INFO logs are silently dropped —
+# which is exactly why earlier deployments showed no telemetry-config line and gave no clue
+# that instrumentation never ran.
+logging.basicConfig(level=logging.INFO)
+logger = logging.getLogger(__name__)
+
+# ── Application Insights instrumentation ──────────────────────────────────────
+# azure-monitor-opentelemetry exports traces/requests/exceptions to App Insights when the
+# APPLICATIONINSIGHTS_CONNECTION_STRING env var is present. The value is .strip()'d because the
+# ACA-stored connection string carried a trailing carriage return that can corrupt parsing.
+# Any failure is logged (never swallowed as before, where only ImportError was caught) and must
+# never crash the app. FastAPI request capture is wired explicitly after the app is created
+# (see below) — relying on auto-instrumentation alone produced no `requests` telemetry.
+_APPINSIGHTS_CONNECTION_STRING = os.getenv("APPLICATIONINSIGHTS_CONNECTION_STRING", "").strip()
+_TELEMETRY_CONFIGURED = False
 if _APPINSIGHTS_CONNECTION_STRING:
     try:
         from azure.monitor.opentelemetry import configure_azure_monitor
         configure_azure_monitor(connection_string=_APPINSIGHTS_CONNECTION_STRING)
-        logging.getLogger(__name__).info(
-            "Azure Monitor OpenTelemetry configured — telemetry flowing to App Insights."
+        _TELEMETRY_CONFIGURED = True
+        logger.info("Azure Monitor OpenTelemetry configured — telemetry will flow to App Insights.")
+    except Exception as telemetry_error:  # noqa: BLE001 - telemetry must never crash the app
+        logger.warning(
+            "Azure Monitor telemetry NOT configured (%s): %s",
+            type(telemetry_error).__name__,
+            telemetry_error,
         )
-    except ImportError:
-        logging.getLogger(__name__).warning(
-            "azure-monitor-opentelemetry not installed — App Insights telemetry disabled. "
-            "Install it with: pip install azure-monitor-opentelemetry"
-        )
+else:
+    logger.info("APPLICATIONINSIGHTS_CONNECTION_STRING not set — telemetry disabled.")
 
 # ── Bug flag ──────────────────────────────────────────────────────────────────
 # When INTRODUCE_BUG=true the /hello endpoint returns HTTP 500.  App Insights
@@ -58,8 +72,23 @@ if _APPINSIGHTS_CONNECTION_STRING:
 # monitoring_providers.py will detect and surface as a DefectSignal.
 _INTRODUCE_BUG = os.getenv("INTRODUCE_BUG", "false").lower() in ("true", "1", "yes")
 
-logger = logging.getLogger(__name__)
 app = FastAPI(title="Hello World POC Service")
+
+# Explicitly instrument FastAPI so every request — including the INTRODUCE_BUG 500s — is captured
+# as an App Insights `requests` record, which is the exact signal the production monitoring scan
+# queries (success == false). This is done explicitly rather than via auto-instrumentation
+# because auto-instrumentation alone emitted no request telemetry from the deployed container.
+if _TELEMETRY_CONFIGURED:
+    try:
+        from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
+        FastAPIInstrumentor.instrument_app(app)
+        logger.info("FastAPI request instrumentation enabled — /hello outcomes will reach App Insights.")
+    except Exception as instrument_error:  # noqa: BLE001 - never crash the app over telemetry
+        logger.warning(
+            "FastAPI instrumentation failed (%s): %s",
+            type(instrument_error).__name__,
+            instrument_error,
+        )
 
 
 # ── Routes ────────────────────────────────────────────────────────────────────
