@@ -230,6 +230,19 @@ async def run_single_production_poll(
         pending = store.get_production_resume_pending(run_id)
         if pending is not None:
             resume_context, resume_response = pending
+            # Orphaned run: a resume is queued but the run's LangGraph state was lost (e.g. an
+            # ephemeral-storage restart). Resuming would raise on every poll cycle, so fail the
+            # run and drop the pending resume instead of erroring forever.
+            if not orchestrator.has_persisted_state(run_id):
+                logger.warning(
+                    "[%s] production run=%s orphaned (no persisted state) — marking ERROR",
+                    _now_str(), run_id,
+                )
+                production_state.workflow_status = WorkflowStatus.ERROR
+                store.upsert_production_run(production_state)
+                store.clear_production_resume_pending(run_id)
+                errors += 1
+                continue
             try:
                 result = await orchestrator.resume_workflow(
                     run_id=run_id,

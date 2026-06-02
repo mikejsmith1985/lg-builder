@@ -2016,6 +2016,37 @@ def test_pipeline_work_item_includes_jira_id_from_build_run(test_client_and_stor
     assert inc_item["jira_issue_url"] == "https://example.atlassian.net/browse/SBRO-28"
 
 
+def test_pipeline_merges_jira_keyed_entries_into_snow_item(test_client_and_store):
+    """GIVEN log entries written under both the Jira id and the INC id for one build run
+    WHEN GET /api/pipeline/work-items THEN they collapse into a single INC-keyed work item
+    (no duplicate Jira-keyed card)."""
+    from admin_console_models import WorkflowExecutionLogEntry
+    from schemas import BuildState, WorkflowStatus
+    api_client, store = test_client_and_store
+
+    # Early entry written under the Jira id (pre-fix), later entry under the INC id.
+    store.record_execution_log_entry(WorkflowExecutionLogEntry(
+        ticket_id="SBRO-28", level="info", event_type="pr_submitted", message="PR opened", detail={},
+    ))
+    store.record_execution_log_entry(WorkflowExecutionLogEntry(
+        ticket_id="INC0010082", level="info", event_type="workflow_started", message="Build invoice API", detail={},
+    ))
+    now_iso = "2026-06-02T14:57:00Z"
+    store.upsert_build_run(BuildState(
+        build_run_id="build_run_merge_1",
+        intake_ticket_id="INC0010082",
+        jira_issue_id="SBRO-28",
+        workflow_status=WorkflowStatus.ASSIGNED,
+        created_timestamp=now_iso,
+        updated_timestamp=now_iso,
+    ))
+
+    items = api_client.get("/api/pipeline/work-items").json()
+    # Without the merge this would be two cards (SBRO-28 and INC0010082); now it is one.
+    assert len(items) == 1
+    assert items[0]["ticket_id"] == "INC0010082"
+
+
 def test_pipeline_work_item_overall_status_pending_hitl_when_stop_event_pending(test_client_and_store):
     """GIVEN a pending stop event for a ticket WHEN GET /api/pipeline/work-items
     THEN overall_status is 'pending_hitl' and has_pending_hitl is True.
@@ -2073,3 +2104,144 @@ def test_pipeline_work_items_filter_by_status(test_client_and_store):
     ticket_ids = {i["ticket_id"] for i in items}
     assert "INC0010085" in ticket_ids
     assert "INC0010084" not in ticket_ids
+
+
+# ── Workflow template gallery endpoints ────────────────────────────────────────
+
+
+def test_list_workflow_templates_returns_four_builtins(test_client_and_store):
+    """GIVEN a seeded store WHEN listing templates THEN the four built-in templates are returned."""
+    api_client, _store = test_client_and_store
+
+    response = api_client.get("/api/config/workflow-templates")
+
+    assert response.status_code == 200
+    templates = response.json()
+    template_ids = {template["template_id"] for template in templates}
+    assert template_ids == {
+        "sdlc_feature_delivery",
+        "itsm_incident_response",
+        "bpa_approval",
+        "customer_request",
+    }
+    # Each card carries the presentation metadata the gallery needs.
+    sdlc_card = next(t for t in templates if t["template_id"] == "sdlc_feature_delivery")
+    assert sdlc_card["name"] == "Software Feature Delivery"
+    assert sdlc_card["category"]
+    assert sdlc_card["icon"]
+    assert sdlc_card["is_builtin"] is True
+
+
+def test_apply_workflow_template_returns_updated_full_config(test_client_and_store):
+    """GIVEN a template WHEN applied THEN the response is the merged FullConfigResponse."""
+    api_client, store = test_client_and_store
+
+    response = api_client.post("/api/config/workflow-templates/bpa_approval/apply")
+
+    assert response.status_code == 200
+    config_body = response.json()
+    # BPA is the straight-through template: no not-ready clarification path.
+    assert config_body["workflow_blueprint"]["is_not_ready_path_enabled"] is False
+    # The change is persisted: the active config now reflects the applied blueprint.
+    assert store.get_active_config().workflow_blueprint.is_not_ready_path_enabled is False
+    # Build/production sections were written too (full-fidelity apply).
+    assert store.get_build_workflow_config().ai_planning_enabled is False
+    assert store.get_production_workflow_config().monitoring_enabled is False
+
+
+def test_apply_workflow_template_preserves_existing_servicenow_credentials(test_client_and_store):
+    """GIVEN saved ServiceNow credentials WHEN a template is applied THEN the credentials survive."""
+    api_client, _store = test_client_and_store
+    api_client.put(
+        "/api/config/servicenow",
+        json={
+            "instance_url": "https://acme.service-now.com",
+            "username": "svc_account",
+            "password": "super-secret",
+        },
+    )
+
+    apply_response = api_client.post("/api/config/workflow-templates/sdlc_feature_delivery/apply")
+
+    assert apply_response.status_code == 200
+    config_after = api_client.get("/api/config").json()
+    assert config_after["servicenow"] is not None
+    assert config_after["servicenow"]["instance_url"] == "https://acme.service-now.com"
+
+
+def test_apply_unknown_workflow_template_returns_404(test_client_and_store):
+    """GIVEN no matching template WHEN apply is called THEN the API returns 404 Not Found."""
+    api_client, _store = test_client_and_store
+
+    response = api_client.post("/api/config/workflow-templates/nonexistent/apply")
+
+    assert response.status_code == 404
+
+
+# ── Conversational configurator chat endpoint ──────────────────────────────────
+
+
+def test_chat_message_without_ai_key_streams_error_frame(test_client_and_store, monkeypatch):
+    """GIVEN no provider key WHEN chatting THEN a graceful error frame is streamed, not a crash."""
+    api_client, _store = test_client_and_store
+    for provider_key in ("ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY"):
+        monkeypatch.delenv(provider_key, raising=False)
+
+    response = api_client.post("/api/chat/message", json={"message": "set up SDLC"})
+
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("text/event-stream")
+    body = response.text
+    assert '"type": "session"' in body
+    assert '"type": "error"' in body and "Runtime page" in body
+    assert '"type": "done"' in body
+
+
+def test_chat_message_streams_tokens_runs_tool_and_persists(test_client_and_store, monkeypatch):
+    """GIVEN a scripted assistant that applies a template THEN tokens stream, the tool runs,
+    config changes, and the chat history is persisted for the session."""
+    api_client, store = test_client_and_store
+
+    from streaming_llm_client import EVENT_FINAL, EVENT_TEXT_DELTA, EVENT_TOOL_USE
+
+    class _FakeChatClient:
+        async def stream_message(self, *, system_prompt, tools, messages):
+            # Single tool round: narrate + call apply, then (next turn) confirm.
+            if not any(message["role"] == "assistant" for message in messages):
+                yield {"type": EVENT_TEXT_DELTA, "text": "Applying the approval template"}
+                yield {"type": EVENT_TOOL_USE, "name": "apply_workflow_template"}
+                yield {
+                    "type": EVENT_FINAL,
+                    "stop_reason": "tool_use",
+                    "content": [
+                        {"type": "text", "text": "Applying the approval template"},
+                        {"type": "tool_use", "id": "toolu_1", "name": "apply_workflow_template", "input": {"template_id": "bpa_approval"}},
+                    ],
+                }
+            else:
+                yield {"type": EVENT_TEXT_DELTA, "text": "All set."}
+                yield {"type": EVENT_FINAL, "stop_reason": "end_turn", "content": [{"type": "text", "text": "All set."}]}
+
+        async def aclose(self):
+            pass
+
+    monkeypatch.setattr(
+        "streaming_llm_client.build_streaming_client_from_environment", lambda: _FakeChatClient()
+    )
+
+    response = api_client.post(
+        "/api/chat/message", json={"message": "set up an approval workflow", "session_id": "chat_test_1"}
+    )
+
+    assert response.status_code == 200
+    body = response.text
+    assert '"type": "token"' in body and "Applying the approval template" in body
+    assert '"type": "tool"' in body and "apply_workflow_template" in body
+    assert "All set." in body
+    assert body.rstrip().endswith('data: {"type": "done"}')
+
+    # The tool actually changed the configuration (BPA = straight-through).
+    assert store.get_active_config().workflow_blueprint.is_not_ready_path_enabled is False
+    # The conversation was persisted for the session.
+    persisted = store.get_chat_session("chat_test_1")
+    assert [message["role"] for message in persisted] == ["user", "assistant", "user", "assistant"]

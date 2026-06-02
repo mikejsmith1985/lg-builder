@@ -69,6 +69,22 @@ class ApprovalRequest(BaseModel):
     notes: str = Field("", description="Optional explanation or instructions for the workflow runner.")
 
 
+class ChatMessageRequest(BaseModel):
+    """Inbound payload for one turn of the conversational workflow configurator.
+
+    The response is streamed back as Server-Sent Events, so there is no response model —
+    see POST /api/chat/message.
+    """
+
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    message: str = Field(..., min_length=1, description="The operator's plain-English message.")
+    session_id: str | None = Field(
+        None,
+        description="Existing chat session id to continue, or null to start a new session.",
+    )
+
+
 # ── Response models ────────────────────────────────────────────────────────────
 
 
@@ -670,6 +686,25 @@ class FullConfigResponse(BaseModel):
     runtime: RuntimeExperienceResponse
     workflow_blueprint: WorkflowBlueprintConfigResponse
     notification_channels: list[NotificationChannelResponse]
+
+
+# ── Workflow template gallery response models ─────────────────────────────────
+
+
+class WorkflowTemplateResponse(BaseModel):
+    """A selectable Template Gallery entry returned by the templates list endpoint.
+
+    Carries only the gallery presentation metadata, not the full config bundle — the
+    bundle is applied server-side when the operator selects a template, so the client
+    never needs to download or interpret it.
+    """
+
+    template_id: str = Field(..., description="Stable identifier used to apply the template.")
+    name: str = Field(..., description="Display name shown on the template card.")
+    category: str = Field(..., description="Category used by the gallery's filter pills.")
+    description: str = Field(..., description="One-line summary of what the template configures.")
+    icon: str = Field(..., description="Icon glyph shown on the template card.")
+    is_builtin: bool = Field(..., description="True for catalog-provided templates the system manages.")
 
 
 # ── Connection test response model ────────────────────────────────────────────

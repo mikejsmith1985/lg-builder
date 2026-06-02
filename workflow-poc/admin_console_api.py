@@ -24,6 +24,7 @@ from typing import Annotated
 
 from fastapi import Depends, FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
 from admin_console_api_models import (
@@ -33,6 +34,7 @@ from admin_console_api_models import (
     AIModelsResponse,
     AIRuntimeResponse,
     ApprovalRequest,
+    ChatMessageRequest,
     ConnectionTestResponse,
     ConversationPolicyResponse,
     FieldMappingConfigRequest,
@@ -68,6 +70,7 @@ from admin_console_api_models import (
     WorkflowBlueprintConfigRequest,
     WorkflowBlueprintConfigResponse,
     WorkflowFullDefinitionRequest,
+    WorkflowTemplateResponse,
     PipelineEventResponse,
     PipelineWorkItemResponse,
     WatcherRequest,
@@ -1675,13 +1678,15 @@ async def get_status(store: StoreDep) -> StatusResponse:
     overview without making four separate API calls.
     """
     logger.info("GET /api/status")
-    pending_stop_events = store.list_pending_stop_events()
+    # Count only events that still genuinely await a response (excludes response-stamped
+    # events) so the dashboard badge clears once everything is handled.
+    pending_stop_events_count = store.count_pending_stop_events()
     all_watchers = store.list_watchers()
     all_workflows = store.list_workflow_definitions()
     all_routes = store.list_notification_routes()
     active_watcher_count = sum(1 for watcher in all_watchers if watcher.is_enabled)
     return StatusResponse(
-        pending_stop_events_count=len(pending_stop_events),
+        pending_stop_events_count=pending_stop_events_count,
         active_watchers_count=active_watcher_count,
         total_workflows_count=len(all_workflows),
         total_routes_count=len(all_routes),
@@ -1702,6 +1707,95 @@ async def get_full_config(store: StoreDep) -> FullConfigResponse:
     logger.info("GET /api/config")
     active_config = _get_or_create_default_full_config(store)
     return _full_config_to_response(active_config)
+
+
+# ── Workflow template gallery endpoints ────────────────────────────────────────
+
+
+@app.get("/api/config/workflow-templates", response_model=list[WorkflowTemplateResponse])
+async def list_workflow_templates(store: StoreDep) -> list[WorkflowTemplateResponse]:
+    """List the pre-built workflow templates available in the Template Gallery."""
+    logger.info("GET /api/config/workflow-templates")
+    return [
+        WorkflowTemplateResponse(
+            template_id=template.template_id,
+            name=template.name,
+            category=template.category,
+            description=template.description,
+            icon=template.icon,
+            is_builtin=template.is_builtin,
+        )
+        for template in store.list_workflow_templates()
+    ]
+
+
+@app.post("/api/config/workflow-templates/{template_id}/apply", response_model=FullConfigResponse)
+async def apply_workflow_template(template_id: str, store: StoreDep) -> FullConfigResponse:
+    """Apply a Template Gallery template to the active configuration and return the result.
+
+    Templates carry only structural settings, so the operator's existing connection
+    credentials are preserved. Returns the merged configuration so the Workflow Builder
+    can refresh its draft immediately from the response.
+    """
+    logger.info("POST /api/config/workflow-templates/%s/apply", template_id)
+    try:
+        merged_config = store.apply_workflow_template(template_id)
+    except KeyError:
+        raise HTTPException(
+            status_code=404,
+            detail=f"No workflow template found with id '{template_id}'.",
+        )
+    return _full_config_to_response(merged_config)
+
+
+# ── Conversational configurator chat endpoint ──────────────────────────────────
+
+
+@app.post("/api/chat/message")
+async def chat_message(request: ChatMessageRequest, store: StoreDep) -> StreamingResponse:
+    """Stream a conversational configurator reply as Server-Sent Events.
+
+    Each turn loads the session's prior history, streams the assistant's answer (and any
+    configuration changes it makes via tools) token by token, then persists the updated
+    history. When no Anthropic key is configured, a single error frame explains how to fix it
+    so the chat UI degrades gracefully instead of failing.
+    """
+    from configurator_agent import ConfiguratorAgent
+    from streaming_llm_client import build_streaming_client_from_environment
+
+    logger.info("POST /api/chat/message — session=%s", request.session_id or "new")
+    session_id = request.session_id or f"chat_{uuid4().hex[:12]}"
+    user_message = request.message
+
+    async def event_stream():
+        # Tell the client its session id up front so follow-up turns continue the same session.
+        yield f'data: {{"type": "session", "session_id": "{session_id}"}}\n\n'
+
+        streaming_client = build_streaming_client_from_environment()
+        if streaming_client is None:
+            yield (
+                'data: {"type": "error", "message": "The assistant needs an AI provider connected '
+                'and a model selected. Open the Runtime page, add your provider key '
+                '(Anthropic, OpenAI, or Gemini), and choose a model from the live list first."}\n\n'
+            )
+            yield 'data: {"type": "done"}\n\n'
+            return
+
+        conversation_history = store.get_chat_session(session_id)
+        agent = ConfiguratorAgent(streaming_client)
+        try:
+            async for sse_frame in agent.respond(conversation_history, user_message, store):
+                yield sse_frame
+            # Persist the full updated history (mutated in place by respond) for continuity.
+            store.save_chat_session(session_id, conversation_history)
+        finally:
+            await streaming_client.aclose()
+
+    return StreamingResponse(
+        event_stream(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
 
 
 @app.put("/api/config/servicenow", response_model=ServiceNowConfigResponse)
@@ -2910,6 +3004,17 @@ def _aggregate_pipeline_work_items(store: "AdminConsoleStore") -> list[PipelineW
     entries_by_ticket: dict[str, list[Any]] = {}
     for entry in all_log_entries:
         entries_by_ticket.setdefault(entry.ticket_id, []).append(entry)
+
+    # Merge Jira-keyed entry groups into their ServiceNow-keyed counterpart. Early build
+    # execution-log entries were written under the Jira ID (e.g. SBRO-28) before the
+    # intake_ticket_id fix, so the same build run showed up as two cards — one keyed by the
+    # INC number, one by the Jira key. Fold the Jira-keyed entries into the INC-keyed group
+    # (keyed by the build run's intake_ticket_id) and drop the duplicate.
+    for build_run in all_build_runs:
+        jira_key = build_run.jira_issue_id
+        intake_key = build_run.intake_ticket_id
+        if jira_key and intake_key and jira_key != intake_key and jira_key in entries_by_ticket:
+            entries_by_ticket.setdefault(intake_key, []).extend(entries_by_ticket.pop(jira_key))
 
     work_items: list[PipelineWorkItemResponse] = []
     for ticket_id, entries in entries_by_ticket.items():

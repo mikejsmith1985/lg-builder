@@ -17,6 +17,8 @@ import Runtime from './pages/Runtime';
 import Observability from './pages/Observability';
 import DiagramViewer from './pages/DiagramViewer';
 import UserGuide from './pages/UserGuide';
+import { ChatProvider } from './contexts/ChatContext';
+import ChatContainer from './components/chat/ChatContainer';
 // @ts-ignore — JSX component without type declarations
 import SetupWizard from './components/SetupWizard';
 
@@ -54,25 +56,30 @@ export default function App() {
     return <SetupWizard onComplete={() => setSetupState('done')} />;
   }
 
-  // Normal path — render the full admin console.
+  // Normal path — render the full admin console. ChatProvider wraps everything so the
+  // conversational configurator (rendered as ChatContainer, overlaid above the routed
+  // pages) keeps its state across navigation and dock-mode changes.
   return (
-    <BrowserRouter>
-      <Layout>
-        <Routes>
-          <Route path="/" element={<Dashboard />} />
-          <Route path="/pipeline" element={<Pipeline />} />
-          <Route path="/build-pipeline" element={<BuildPipeline />} />
-          <Route path="/production-pipeline" element={<ProductionPipeline />} />
-          <Route path="/rules" element={<WorkflowEditor />} />
-          <Route path="/watchers" element={<WatcherManager />} />
-          <Route path="/routes" element={<NotificationRoutes />} />
-          <Route path="/approvals" element={<StopEventQueue />} />
-          <Route path="/runtime" element={<Runtime />} />
-          <Route path="/observability" element={<Observability />} />
-          <Route path="/diagrams" element={<DiagramViewer />} />
-          <Route path="/guide" element={<UserGuide />} />
-        </Routes>
-      </Layout>
-    </BrowserRouter>
+    <ChatProvider>
+      <BrowserRouter>
+        <Layout>
+          <Routes>
+            <Route path="/" element={<Dashboard />} />
+            <Route path="/pipeline" element={<Pipeline />} />
+            <Route path="/build-pipeline" element={<BuildPipeline />} />
+            <Route path="/production-pipeline" element={<ProductionPipeline />} />
+            <Route path="/rules" element={<WorkflowEditor />} />
+            <Route path="/watchers" element={<WatcherManager />} />
+            <Route path="/routes" element={<NotificationRoutes />} />
+            <Route path="/approvals" element={<StopEventQueue />} />
+            <Route path="/runtime" element={<Runtime />} />
+            <Route path="/observability" element={<Observability />} />
+            <Route path="/diagrams" element={<DiagramViewer />} />
+            <Route path="/guide" element={<UserGuide />} />
+          </Routes>
+        </Layout>
+        <ChatContainer />
+      </BrowserRouter>
+    </ChatProvider>
   );
 }

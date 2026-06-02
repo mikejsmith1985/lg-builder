@@ -2,9 +2,81 @@
 
 import React, { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { getAdminConfig, getStopEvents, getWorkflows } from '../api/client';
-import type { NotificationChannel, StopEvent, Workflow } from '../types';
+import { getAdminConfig, getStopEvents, getWorkflows, getPipelineWorkItems } from '../api/client';
+import type { NotificationChannel, PipelineWorkItem, StopEvent, Workflow } from '../types';
 import { InfoTip } from '../components/Tooltip';
+
+// ── Recent Completions ──
+// Shows the most recently completed pipeline runs (which otherwise vanish from the
+// dashboard once their approvals are resolved). Self-contained: fetches its own data so
+// it doesn't disturb the existing dashboard load path.
+
+function RecentCompletions() {
+  const navigate = useNavigate();
+  const [completedItems, setCompletedItems] = useState<PipelineWorkItem[] | null>(null);
+
+  useEffect(() => {
+    let isCancelled = false;
+    getPipelineWorkItems('complete')
+      .then((items) => {
+        if (!isCancelled) setCompletedItems(items.slice(0, 10));
+      })
+      .catch(() => {
+        if (!isCancelled) setCompletedItems([]);
+      });
+    return () => {
+      isCancelled = true;
+    };
+  }, []);
+
+  // Hide the section entirely until we know there is something to show.
+  if (completedItems === null || completedItems.length === 0) return null;
+
+  return (
+    <div className="bg-white dark:bg-gray-900 rounded-xl border border-gray-200 dark:border-gray-800 shadow-lg shadow-black/20">
+      <div className="px-6 py-4 border-b border-gray-200 dark:border-gray-800">
+        <h2 className="text-xs font-medium text-gray-400 uppercase tracking-wider">Recent Completions</h2>
+      </div>
+      <ul className="divide-y divide-gray-200 dark:divide-gray-800">
+        {completedItems.map((item) => (
+          <li
+            key={item.ticketId}
+            onClick={() => navigate('/pipeline')}
+            className="px-6 py-3 flex items-center gap-3 cursor-pointer hover:bg-gray-50 dark:hover:bg-gray-800/40 transition-colors"
+          >
+            <span className="text-sm font-medium text-gray-900 dark:text-gray-100">{item.ticketId}</span>
+            {item.jiraIssueId && (
+              item.jiraIssueUrl ? (
+                <a
+                  href={item.jiraIssueUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  onClick={(e) => e.stopPropagation()}
+                  className="text-xs text-cyan-400 hover:underline"
+                >
+                  {item.jiraIssueId}
+                </a>
+              ) : (
+                <span className="text-xs text-gray-400">{item.jiraIssueId}</span>
+              )
+            )}
+            <span className="flex-1 text-xs text-gray-500 truncate">{item.ticketTitle}</span>
+            <span
+              className={`text-[10px] uppercase tracking-wide px-2 py-0.5 rounded ${
+                item.hasDefect
+                  ? 'bg-rose-400/10 text-rose-400'
+                  : 'bg-emerald-400/10 text-emerald-400'
+              }`}
+            >
+              {item.hasDefect ? 'Defect found' : 'Clean'}
+            </span>
+            <span className="text-xs text-gray-500 whitespace-nowrap">{formatDate(item.updatedAt)}</span>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
 
 // ── Constants ──
 
@@ -332,6 +404,8 @@ export default function Dashboard() {
           </div>
         )}
       </div>
+
+      <RecentCompletions />
     </div>
   );
 }

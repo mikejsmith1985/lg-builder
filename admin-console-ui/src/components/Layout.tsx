@@ -3,6 +3,7 @@
 import React, { useState } from 'react';
 import { NavLink, useLocation } from 'react-router-dom';
 import { useTheme } from '../contexts/ThemeContext';
+import { useOptionalChat } from '../contexts/ChatContext';
 
 // ── Constants ──────────────────────────────────────────────────────────────
 
@@ -12,7 +13,7 @@ const NAV_LINKS = [
   // { to: '/build-pipeline', label: 'Build Pipeline', icon: '◆' },
   // { to: '/production-pipeline', label: 'Production', icon: '◉' },
   { to: '/rules', label: 'Workflow Builder', icon: '⚙' },
-  { to: '/watchers', label: 'Sources', icon: '⬡' },
+  { to: '/watchers', label: 'Config', icon: '⬡' },
   { to: '/routes', label: 'Routes', icon: '⬢' },
   { to: '/approvals', label: 'Review Queue', icon: '✦' },
   { to: '/runtime', label: 'Runtime', icon: '◎' },
@@ -61,6 +62,10 @@ interface LayoutProps {
 export default function Layout({ children }: LayoutProps) {
   const [isMobileSidebarOpen, setIsMobileSidebarOpen] = useState(false);
   const { theme, toggleTheme } = useTheme();
+  // When the assistant is docked as a right-side panel, shift the whole app left so the
+  // panel sits beside the content instead of covering it (large screens only).
+  const chat = useOptionalChat();
+  const isChatPanelDocked = chat?.dockMode === 'panel';
 
   function handleCloseSidebar() {
     setIsMobileSidebarOpen(false);
@@ -71,7 +76,14 @@ export default function Layout({ children }: LayoutProps) {
   }
 
   return (
-    <div className="min-h-screen bg-gray-50 dark:bg-gray-950 flex">
+    <div
+      className={[
+        'min-h-screen bg-gray-50 dark:bg-gray-950 flex transition-[margin] duration-300',
+        // Only shift on large screens; on small screens the panel takes the full width.
+        isChatPanelDocked ? 'lg:mr-[420px]' : '',
+      ].join(' ')}
+      data-chat-docked={isChatPanelDocked ? 'true' : 'false'}
+    >
       {/* ── Mobile sidebar backdrop ── */}
       {isMobileSidebarOpen && (
         <div
