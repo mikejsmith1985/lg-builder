@@ -56,6 +56,7 @@ const DEFAULT_JIRA_CONFIG: JiraConfig = {
   defaultPriority: 'Medium',
   apiVersion: '2',
   autoLabels: ['dbai-poc'],
+  fieldConfigs: [],
 };
 
 const DEFAULT_RUNNER_CONFIG: RunnerConfig = {

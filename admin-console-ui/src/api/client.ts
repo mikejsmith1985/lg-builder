@@ -13,6 +13,9 @@ import type {
   ServiceNowConfig,
   ServiceNowIssueTypeConfig,
   JiraConfig,
+  JiraFieldConfig,
+  JiraFieldOption,
+  JiraFieldValueSource,
   RunnerConfig,
   ValidationConfig,
   WorkflowBlueprintConfig,
@@ -358,6 +361,15 @@ function mapJiraFromApi(raw: Record<string, unknown>): JiraConfig {
     defaultPriority: String(raw['default_priority'] ?? 'Medium'),
     apiVersion: String(raw['api_version'] ?? '2'),
     autoLabels: Array.isArray(raw['auto_labels']) ? (raw['auto_labels'] as string[]) : [],
+    fieldConfigs: (Array.isArray(raw['field_configs']) ? raw['field_configs'] as Record<string, unknown>[] : [])
+      .map((f): JiraFieldConfig => ({
+        fieldKey: String(f['field_key'] ?? ''),
+        fieldLabel: String(f['field_label'] ?? ''),
+        valueSource: (String(f['value_source'] ?? 'fixed')) as JiraFieldValueSource,
+        fixedValue: String(f['fixed_value'] ?? ''),
+        snowFieldName: String(f['snow_field_name'] ?? ''),
+        isRequired: Boolean(f['is_required'] ?? false),
+      })),
   };
 }
 
@@ -372,7 +384,28 @@ function mapJiraToApi(config: JiraConfig): Record<string, unknown> {
     default_priority: config.defaultPriority,
     api_version: config.apiVersion,
     auto_labels: config.autoLabels,
+    field_configs: (config.fieldConfigs ?? []).map((f) => ({
+      field_key: f.fieldKey,
+      field_label: f.fieldLabel,
+      value_source: f.valueSource,
+      fixed_value: f.fixedValue,
+      snow_field_name: f.snowFieldName,
+      is_required: f.isRequired,
+    })),
   };
+}
+
+/** Fetches available Jira field options for the given project key and issue type */
+export async function getJiraFieldOptions(projectKey: string, issueType: string): Promise<JiraFieldOption[]> {
+  const response = await httpClient.get<Array<Record<string, unknown>>>(
+    `/config/jira/fields?project=${encodeURIComponent(projectKey)}&issuetype=${encodeURIComponent(issueType)}`
+  );
+  return response.data.map((f) => ({
+    fieldKey: String(f['field_key'] ?? ''),
+    fieldLabel: String(f['field_label'] ?? ''),
+    isRequired: Boolean(f['is_required'] ?? false),
+    fieldType: String(f['field_type'] ?? 'string'),
+  }));
 }
 
 /** Maps a runner config from the API's snake_case shape to our TypeScript interface */

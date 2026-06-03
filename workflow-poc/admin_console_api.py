@@ -42,6 +42,8 @@ from admin_console_api_models import (
     FullConfigResponse,
     JiraConfigRequest,
     JiraConfigResponse,
+    JiraFieldConfigResponse,
+    JiraFieldOptionResponse,
     JiraFieldMappingEntryModel,
     NotificationChannelRequest,
     NotificationChannelResponse,
@@ -83,6 +85,7 @@ from admin_console_models import (
     AdminConsoleConfig,
     ALLOWED_WORKFLOW_STEP_IDS,
     FieldMappingConfig,
+    JiraFieldConfig,
     JiraFieldMappingEntry,
     LangfuseConfig,
     SnowReadFieldEntry,
@@ -355,6 +358,7 @@ def _jira_to_response(config: JiraConnectionConfig) -> JiraConfigResponse:
         default_priority=config.default_priority,
         api_version=config.api_version,
         auto_labels=list(config.auto_labels),
+        field_configs=[JiraFieldConfigResponse(**f.to_dict()) for f in config.field_configs],
     )
 
 
@@ -1997,10 +2001,101 @@ async def update_jira_config(
         default_priority=jira_request.default_priority,
         api_version=jira_request.api_version,
         auto_labels=list(jira_request.auto_labels),
+        field_configs=tuple(
+            JiraFieldConfig.from_dict(f.model_dump()) for f in jira_request.field_configs
+        ),
     )
     updated_config = dataclasses.replace(active_config, jira=new_jira)
     store.upsert_full_config(updated_config)
     return _jira_to_response(new_jira)
+
+
+@app.get("/api/config/jira/fields", response_model=list[JiraFieldOptionResponse])
+async def get_jira_fields(
+    project: str = Query(..., description="Jira project key"),
+    issuetype: str = Query(..., description="Jira issue type name e.g. 'Story'"),
+    store: AdminConsoleStore = Depends(_get_console_store),
+) -> list[JiraFieldOptionResponse]:
+    """Discover available Jira fields for the given project and issue type via createmeta API."""
+    logger.info("GET /api/config/jira/fields — project=%s issuetype=%s", project, issuetype)
+    active_config = store.get_active_config()
+    if not active_config or not active_config.jira:
+        raise HTTPException(status_code=400, detail="Jira configuration not found. Save Jira settings first.")
+
+    jira_cfg = active_config.jira
+    credentials_bytes = f"{jira_cfg.username}:{jira_cfg.api_token}".encode("utf-8")
+    auth_header = "Basic " + base64.b64encode(credentials_bytes).decode("ascii")
+    base_url = jira_cfg.base_url.rstrip("/")
+    headers = {
+        "Accept": "application/json",
+        "Authorization": auth_header,
+    }
+
+    def _make_request(url: str) -> dict:
+        req = urllib.request.Request(url, headers=headers, method="GET")
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+
+    # Try API v3 createmeta first, fall back to v2 if needed.
+    fields_data: list[dict] = []
+    try:
+        # Step 1: get list of issue types to find the matching ID.
+        issuetypes_url = f"{base_url}/rest/api/3/issue/createmeta/{project}/issuetypes"
+        issuetypes_response = _make_request(issuetypes_url)
+        issue_type_values = issuetypes_response.get("values", [])
+        matched_issue_type_id = next(
+            (it["id"] for it in issue_type_values if it.get("name", "").lower() == issuetype.lower()),
+            None,
+        )
+        if matched_issue_type_id is None and issue_type_values:
+            # Fall back to first available if no name match.
+            matched_issue_type_id = issue_type_values[0].get("id")
+        if matched_issue_type_id:
+            fields_url = f"{base_url}/rest/api/3/issue/createmeta/{project}/issuetypes/{matched_issue_type_id}/fields"
+            fields_response = _make_request(fields_url)
+            raw_fields = fields_response.get("values", [])
+            fields_data = [
+                {
+                    "field_key": f.get("fieldId", ""),
+                    "field_label": f.get("name", ""),
+                    "is_required": bool(f.get("required", False)),
+                    "field_type": str((f.get("schema") or {}).get("type", "string")),
+                }
+                for f in raw_fields
+                if f.get("fieldId")
+            ]
+    except (urllib.error.HTTPError, urllib.error.URLError, Exception) as v3_error:
+        logger.warning("Jira v3 createmeta failed (%s), trying v2 fallback.", v3_error)
+        try:
+            encoded_project = urllib.parse.quote(project)
+            encoded_type = urllib.parse.quote(issuetype)
+            v2_url = (
+                f"{base_url}/rest/api/2/issue/createmeta"
+                f"?projectKeys={encoded_project}&issuetypeNames={encoded_type}&expand=projects.issuetypes.fields"
+            )
+            v2_response = _make_request(v2_url)
+            projects = v2_response.get("projects", [])
+            if projects:
+                issue_types = projects[0].get("issuetypes", [])
+                if issue_types:
+                    raw_fields_v2 = issue_types[0].get("fields", {})
+                    fields_data = [
+                        {
+                            "field_key": fk,
+                            "field_label": fv.get("name", fk),
+                            "is_required": bool(fv.get("required", False)),
+                            "field_type": str((fv.get("schema") or {}).get("type", "string")),
+                        }
+                        for fk, fv in raw_fields_v2.items()
+                    ]
+        except Exception as v2_error:
+            logger.error("Jira v2 createmeta also failed: %s", v2_error)
+            raise HTTPException(
+                status_code=502,
+                detail=f"Could not retrieve Jira field metadata: {v2_error}",
+            ) from v2_error
+
+    return [JiraFieldOptionResponse(**f) for f in fields_data]
 
 
 @app.get("/api/config/langfuse", response_model=LangfuseConfigResponse)

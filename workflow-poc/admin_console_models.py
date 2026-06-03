@@ -582,6 +582,39 @@ class LangfuseConfig:
 
 
 @dataclass(frozen=True)
+class JiraFieldConfig:
+    """Configuration for one Jira field populated during ticket creation."""
+
+    field_key: str        # Jira API field key e.g. "summary", "priority", "customfield_10016"
+    field_label: str      # Human-readable label from Jira createmeta
+    value_source: str     # "fixed" | "snow_field" | "ai_generated"
+    fixed_value: str = ""       # used when value_source == "fixed"
+    snow_field_name: str = ""   # used when value_source == "snow_field" (the SNow API field name)
+    is_required: bool = False   # whether Jira marks this field required
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "field_key": self.field_key,
+            "field_label": self.field_label,
+            "value_source": self.value_source,
+            "fixed_value": self.fixed_value,
+            "snow_field_name": self.snow_field_name,
+            "is_required": self.is_required,
+        }
+
+    @classmethod
+    def from_dict(cls, payload: dict[str, Any]) -> JiraFieldConfig:
+        return cls(
+            field_key=str(payload.get("field_key", "")),
+            field_label=str(payload.get("field_label", "")),
+            value_source=str(payload.get("value_source", "fixed")),
+            fixed_value=str(payload.get("fixed_value", "")),
+            snow_field_name=str(payload.get("snow_field_name", "")),
+            is_required=bool(payload.get("is_required", False)),
+        )
+
+
+@dataclass(frozen=True)
 class JiraConnectionConfig:
     """Full connection settings for a Jira project integration."""
 
@@ -593,14 +626,26 @@ class JiraConnectionConfig:
     default_priority: str = "Medium"
     api_version: str = "2"
     auto_labels: list = field(default_factory=lambda: ["dbai-poc"])
+    field_configs: tuple = field(default_factory=tuple)
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize Jira connection settings to JSON-friendly data."""
-        return asdict(self)
+        return {
+            "base_url": self.base_url,
+            "username": self.username,
+            "api_token": self.api_token,
+            "project_key": self.project_key,
+            "default_issue_type": self.default_issue_type,
+            "default_priority": self.default_priority,
+            "api_version": self.api_version,
+            "auto_labels": list(self.auto_labels),
+            "field_configs": [f.to_dict() for f in self.field_configs],
+        }
 
     @classmethod
     def from_dict(cls, payload: dict[str, Any]) -> JiraConnectionConfig:
         """Rehydrate Jira connection settings from a JSON-compatible payload."""
+        raw_field_configs = payload.get("field_configs", [])
         return cls(
             base_url=str(payload["base_url"]),
             username=str(payload["username"]),
@@ -610,6 +655,9 @@ class JiraConnectionConfig:
             default_priority=str(payload.get("default_priority", "Medium")),
             api_version=str(payload.get("api_version", "2")),
             auto_labels=list(payload.get("auto_labels", ["dbai-poc"])),
+            field_configs=tuple(
+                JiraFieldConfig.from_dict(fc) for fc in (raw_field_configs or [])
+            ),
         )
 
 

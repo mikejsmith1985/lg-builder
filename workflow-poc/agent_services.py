@@ -456,6 +456,14 @@ class JiraAgentService(BaseAgentService):
             story_title = jira_content.get("summary", "Untitled")
             logger.info(f"Jira content generated for: {story_title}")
 
+            # Read field_configs from the active admin console configuration.
+            try:
+                from admin_console_store import AdminConsoleStore
+                _cfg = AdminConsoleStore().get_active_config()
+                _field_configs = list(_cfg.jira.field_configs) if _cfg and _cfg.jira else []
+            except Exception:
+                _field_configs = []
+
             jira_issue_creation_result = None
             if should_create_issue:
                 active_jira_issue_creator = self.jira_issue_creator or self.jira_adapter
@@ -463,6 +471,7 @@ class JiraAgentService(BaseAgentService):
                     jira_content=jira_content,
                     normalized_ticket=normalized_data,
                     project_key=project_key,
+                    field_configs=_field_configs or None,
                 )
                 logger.info(
                     "Jira issue created for workflow ticket.",

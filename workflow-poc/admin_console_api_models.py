@@ -259,6 +259,37 @@ class LiveScenarioCreateResponse(BaseModel):
 # ── Jira request / response models ────────────────────────────────────────────
 
 
+class JiraFieldConfigRequest(BaseModel):
+    """One per-field source configuration entry submitted when saving Jira settings."""
+
+    field_key: str
+    field_label: str
+    value_source: str = Field("fixed", pattern="^(fixed|snow_field|ai_generated)$")
+    fixed_value: str = ""
+    snow_field_name: str = ""
+    is_required: bool = False
+
+
+class JiraFieldConfigResponse(BaseModel):
+    """One per-field source configuration entry returned in Jira settings responses."""
+
+    field_key: str
+    field_label: str
+    value_source: str
+    fixed_value: str
+    snow_field_name: str
+    is_required: bool
+
+
+class JiraFieldOptionResponse(BaseModel):
+    """Metadata for a single Jira field returned by the createmeta discovery endpoint."""
+
+    field_key: str    # the fieldId e.g. "summary", "customfield_10016"
+    field_label: str  # the name e.g. "Summary", "Story Points"
+    is_required: bool
+    field_type: str   # from schema.type e.g. "string", "number", "option"
+
+
 class JiraConfigRequest(BaseModel):
     """Inbound payload for saving Jira project integration settings."""
 
@@ -281,6 +312,10 @@ class JiraConfigRequest(BaseModel):
         default_factory=lambda: ["dbai-poc"],
         description="Labels automatically applied to every issue the workflow creates.",
     )
+    field_configs: list[JiraFieldConfigRequest] = Field(
+        default_factory=list,
+        description="Per-field value-source configuration for Jira issue creation.",
+    )
 
 
 class JiraConfigResponse(BaseModel):
@@ -295,6 +330,7 @@ class JiraConfigResponse(BaseModel):
     default_priority: str
     api_version: str
     auto_labels: list[str]
+    field_configs: list[JiraFieldConfigResponse] = Field(default_factory=list)
 
 
 # ── Langfuse observability request / response models ─────────────────────────

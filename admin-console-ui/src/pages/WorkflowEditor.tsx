@@ -218,6 +218,7 @@ function OptionalStepCard({ stepId, draft, setDraft, optionalSteps, expandedCard
         {...sharedProps} isSaving={isSaving}
         jira={draft.jira ?? undefined}
         onChange={(cfg: JiraConfig) => setDraft((prev) => ({ ...prev, jira: cfg }))}
+        snowFields={draft.servicenow?.issueTypes?.[0]?.selectedFields ?? []}
       />
     );
   }

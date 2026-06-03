@@ -49,6 +49,7 @@ const { mockAdminConfig } = vi.hoisted(() => {
         defaultPriority: 'Medium',
         apiVersion: '3',
         autoLabels: ['dbai-poc'],
+        fieldConfigs: [],
       },
       runner: {
         pollIntervalSeconds: 15,

@@ -127,6 +127,24 @@ export interface LiveScenarioResult {
   expectedBehavior: string;
 }
 
+export type JiraFieldValueSource = 'fixed' | 'snow_field' | 'ai_generated';
+
+export interface JiraFieldConfig {
+  fieldKey: string;
+  fieldLabel: string;
+  valueSource: JiraFieldValueSource;
+  fixedValue: string;
+  snowFieldName: string;
+  isRequired: boolean;
+}
+
+export interface JiraFieldOption {
+  fieldKey: string;
+  fieldLabel: string;
+  isRequired: boolean;
+  fieldType: string;
+}
+
 /** Connection settings for the Jira issue tracker integration */
 export interface JiraConfig {
   baseUrl: string;
@@ -138,6 +156,7 @@ export interface JiraConfig {
   defaultPriority: string;
   apiVersion: string;
   autoLabels: string[];
+  fieldConfigs: JiraFieldConfig[];
 }
 
 /** Settings that control how the workflow runner polls and processes tickets */

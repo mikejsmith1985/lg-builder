@@ -367,6 +367,7 @@ class JiraIssueCreator:
         jira_content: dict[str, Any],
         normalized_ticket: dict[str, Any],
         project_key: Optional[str] = None,
+        field_configs: Optional[list] = None,
     ) -> dict[str, Any]:
         selected_project_key = project_key or self.default_project_key
         mapped_issue_fields = self.field_mapper.map_fields(
@@ -375,6 +376,43 @@ class JiraIssueCreator:
             project_key=selected_project_key,
             issue_type_name=self.default_issue_type_name,
         )
+
+        # Apply per-field config overrides when field_configs are provided.
+        if field_configs:
+            additional_metadata = (normalized_ticket.get("additional_metadata") or {})
+            for fc in field_configs:
+                fkey = getattr(fc, "field_key", None) or (fc.get("field_key") if isinstance(fc, dict) else None)
+                vsource = getattr(fc, "value_source", None) or (fc.get("value_source") if isinstance(fc, dict) else None)
+                if not fkey or not vsource:
+                    continue
+                if vsource == "fixed":
+                    fval = getattr(fc, "fixed_value", None) if not isinstance(fc, dict) else fc.get("fixed_value", "")
+                    if fval is not None and fval != "":
+                        # Format known structured fields correctly.
+                        if fkey == "priority":
+                            mapped_issue_fields[fkey] = {"name": str(fval)}
+                        elif fkey == "issuetype":
+                            mapped_issue_fields[fkey] = {"name": str(fval)}
+                        else:
+                            mapped_issue_fields[fkey] = str(fval)
+                elif vsource == "snow_field":
+                    snow_fname = getattr(fc, "snow_field_name", "") if not isinstance(fc, dict) else fc.get("snow_field_name", "")
+                    if snow_fname:
+                        snow_val = additional_metadata.get(snow_fname) or normalized_ticket.get(snow_fname)
+                        if snow_val is not None:
+                            mapped_issue_fields[fkey] = str(snow_val)
+                elif vsource == "ai_generated":
+                    # Map known AI-generated fields from jira_content.
+                    if fkey == "summary":
+                        ai_val = jira_content.get("summary")
+                        if ai_val:
+                            mapped_issue_fields[fkey] = str(ai_val)[:MAX_JIRA_SUMMARY_LENGTH]
+                    elif fkey == "description":
+                        ai_val = jira_content.get("markdown_body") or jira_content.get("business_context")
+                        if ai_val:
+                            mapped_issue_fields[fkey] = str(ai_val)
+                    # Other ai_generated fields are already handled by JiraFieldMapper above.
+
         active_api_client = self.api_client or JiraApiClient()
         created_issue_response = active_api_client.create_issue(mapped_issue_fields)
         jira_issue_key = str(created_issue_response["key"])
