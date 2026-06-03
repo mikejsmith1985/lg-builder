@@ -92,7 +92,11 @@ export function JiraCreateStepCard({
     setIsLoadingFields(true);
     setFieldLoadError('');
     try {
-      const loaded = await getJiraFieldOptions(cfg.projectKey, cfg.defaultIssueType);
+      const loaded = await getJiraFieldOptions(cfg.projectKey, cfg.defaultIssueType, {
+        baseUrl: cfg.baseUrl,
+        username: cfg.username,
+        apiToken: cfg.apiToken,
+      });
       setJiraFields(loaded);
       // Auto-populate fieldConfigs with defaults for any field not already configured.
       const merged = mergeFieldConfigs(loaded, cfg.fieldConfigs ?? [], cfg.defaultPriority);
@@ -206,7 +210,7 @@ export function JiraCreateStepCard({
             <button
               type="button"
               disabled={isSaving || isLoadingFields || !cfg.projectKey || !cfg.defaultIssueType}
-              onClick={handleLoadFields}
+              onClick={() => void handleLoadFields()}
               className="w-full px-3 py-2 text-xs font-medium rounded-lg border border-indigo-500 text-indigo-400 hover:bg-indigo-500/10 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
             >
               {isLoadingFields ? 'Loading…' : 'Load fields from Jira'}

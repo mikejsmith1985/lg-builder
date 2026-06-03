@@ -849,6 +849,21 @@ class AIModelsRequest(BaseModel):
     )
 
 
+class JiraFieldDiscoveryRequest(BaseModel):
+    """Credentials and target for live Jira field discovery.
+
+    Credentials are optional — when omitted (or api_token is the masked sentinel)
+    the backend falls back to the saved Jira configuration so field loading works
+    before the workflow definition has been saved for the first time.
+    """
+
+    project: str = Field(..., min_length=1, description="Jira project key e.g. 'SBRO'.")
+    issuetype: str = Field(..., min_length=1, description="Issue type name e.g. 'Story'.")
+    base_url: str = Field("", description="Override Jira base URL (optional).")
+    username: str = Field("", description="Override Jira username (optional).")
+    api_token: str = Field("", description="Override API token; ignored when value is the masked sentinel '***'.")
+
+
 class AIModelsResponse(BaseModel):
     """List of model identifiers a provider exposes, plus any error encountered.
 

@@ -396,9 +396,22 @@ function mapJiraToApi(config: JiraConfig): Record<string, unknown> {
 }
 
 /** Fetches available Jira field options for the given project key and issue type */
-export async function getJiraFieldOptions(projectKey: string, issueType: string): Promise<JiraFieldOption[]> {
-  const response = await httpClient.get<Array<Record<string, unknown>>>(
-    `/config/jira/fields?project=${encodeURIComponent(projectKey)}&issuetype=${encodeURIComponent(issueType)}`
+export async function getJiraFieldOptions(
+  projectKey: string,
+  issueType: string,
+  credentials?: { baseUrl: string; username: string; apiToken: string },
+): Promise<JiraFieldOption[]> {
+  const response = await httpClient.post<Array<Record<string, unknown>>>(
+    '/config/jira/fields',
+    {
+      project: projectKey,
+      issuetype: issueType,
+      // Pass credentials so discovery works before the config is saved.
+      // The backend ignores api_token when it equals the masked sentinel '***'.
+      base_url: credentials?.baseUrl ?? '',
+      username: credentials?.username ?? '',
+      api_token: credentials?.apiToken ?? '',
+    },
   );
   return response.data.map((f) => ({
     fieldKey: String(f['field_key'] ?? ''),

@@ -43,6 +43,7 @@ from admin_console_api_models import (
     JiraConfigRequest,
     JiraConfigResponse,
     JiraFieldConfigResponse,
+    JiraFieldDiscoveryRequest,
     JiraFieldOptionResponse,
     JiraFieldMappingEntryModel,
     NotificationChannelRequest,
@@ -2010,21 +2011,42 @@ async def update_jira_config(
     return _jira_to_response(new_jira)
 
 
-@app.get("/api/config/jira/fields", response_model=list[JiraFieldOptionResponse])
+@app.post("/api/config/jira/fields", response_model=list[JiraFieldOptionResponse])
 async def get_jira_fields(
-    project: str = Query(..., description="Jira project key"),
-    issuetype: str = Query(..., description="Jira issue type name e.g. 'Story'"),
+    body: JiraFieldDiscoveryRequest,
     store: AdminConsoleStore = Depends(_get_console_store),
 ) -> list[JiraFieldOptionResponse]:
-    """Discover available Jira fields for the given project and issue type via createmeta API."""
-    logger.info("GET /api/config/jira/fields — project=%s issuetype=%s", project, issuetype)
-    active_config = store.get_active_config()
-    if not active_config or not active_config.jira:
-        raise HTTPException(status_code=400, detail="Jira configuration not found. Save Jira settings first.")
+    """Discover Jira fields for a project+issuetype via the createmeta API.
 
-    jira_cfg = active_config.jira
-    credentials_bytes = f"{jira_cfg.username}:{jira_cfg.api_token}".encode("utf-8")
+    Accepts credentials in the request body so field discovery works before the
+    workflow definition has been saved.  When the api_token is the masked sentinel
+    ('***') or omitted the backend falls back to the stored Jira configuration.
+    """
+    project = body.project
+    issuetype = body.issuetype
+    logger.info("POST /api/config/jira/fields — project=%s issuetype=%s", project, issuetype)
+
+    # Resolve credentials: use body values when a real (unmasked) token is provided,
+    # otherwise fall back to whatever is saved in the active config.
+    use_body_creds = body.api_token and body.api_token != MASKED_SECRET_SENTINEL
+    if use_body_creds:
+        resolved_base_url = body.base_url.rstrip("/")
+        resolved_username = body.username
+        resolved_token = body.api_token
+    else:
+        active_config = store.get_active_config()
+        if not active_config or not active_config.jira:
+            raise HTTPException(
+                status_code=400,
+                detail="No Jira credentials available. Enter your API token in the form or save Jira settings first.",
+            )
+        resolved_base_url = active_config.jira.base_url.rstrip("/")
+        resolved_username = active_config.jira.username
+        resolved_token = active_config.jira.api_token
+
+    credentials_bytes = f"{resolved_username}:{resolved_token}".encode("utf-8")
     auth_header = "Basic " + base64.b64encode(credentials_bytes).decode("ascii")
+    base_url = resolved_base_url
     base_url = jira_cfg.base_url.rstrip("/")
     headers = {
         "Accept": "application/json",
