@@ -45,6 +45,8 @@ from runtime_env_bootstrap import ensure_live_integration_environment
 from schemas import BuildState, TicketState, WorkflowStatus
 from servicenow_integration import ServiceNowOutboundIntegration
 from workflow_triggers import WorkflowTrigger, run_trigger_cycle
+from close_loop_trigger import SQLiteJiraSnowLinkRegistry, JiraDoneCloseTrigger
+from workflow_step_catalog import WORKFLOW_STEP_SERVICENOW_CLOSE
 
 logger = logging.getLogger(__name__)
 
@@ -1187,8 +1189,10 @@ class IntakeServiceNowTrigger:
         is_auto_reject_enabled: bool,
         external_resolution_refresh: Any,
         execution_log_store: Any,
+        jira_snow_link_registry: Any = None,
     ) -> None:
         self._issue_type_poll_configs = issue_type_poll_configs
+        self._jira_snow_link_registry = jira_snow_link_registry
         self._active_admin_console_config = active_admin_console_config
         self._service_now_api_client = service_now_api_client
         self._workflow_orchestrator = workflow_orchestrator
@@ -1248,6 +1252,20 @@ class IntakeServiceNowTrigger:
                 is_auto_reject_enabled=self._is_auto_reject_enabled,
                 external_resolution_refresh=self._external_resolution_refresh,
             )
+            # Record the Jira->ServiceNow link for every issue created this poll so the
+            # close-on-production trigger can later close the right ticket. Keyed by the
+            # table being polled so the close targets the correct ServiceNow table.
+            if self._jira_snow_link_registry is not None:
+                for _outcome in issue_outcomes:
+                    if _outcome.jira_issue_id:
+                        try:
+                            self._jira_snow_link_registry.record_link(
+                                jira_issue_key=_outcome.jira_issue_id,
+                                snow_ticket_identifier=_outcome.ticket_identifier,
+                                snow_table=_issue_table,
+                            )
+                        except Exception as link_record_error:
+                            logger.warning("Could not record Jira<->ServiceNow link: %s", link_record_error)
             all_completed_outcomes.extend(issue_outcomes)
         # Handoff 1: Intake → Build — auto-create build runs and notify Discord.
         for completed_outcome in all_completed_outcomes:
@@ -1359,6 +1377,7 @@ async def run_continuous_live_runner(
     workflow_state_database_path = os.path.join(resolved_checkpoint_directory, WORKFLOW_STATE_DATABASE_FILE_NAME)
     processed_ticket_registry = SQLiteProcessedTicketRegistry(database_path=workflow_state_database_path)
     active_workflow_run_registry = SQLiteActiveWorkflowRunRegistry(database_path=workflow_state_database_path)
+    jira_snow_link_registry = SQLiteJiraSnowLinkRegistry(database_path=workflow_state_database_path)
     execution_log_store = AdminConsoleStore()
     # Build the observability tracer once so both the orchestrator and the LLM clients
     # share a single Langfuse client instance — avoids duplicate connections.
@@ -1410,8 +1429,40 @@ async def run_continuous_live_runner(
             is_auto_reject_enabled=store_is_auto_reject_enabled,
             external_resolution_refresh=external_resolution_refresh,
             execution_log_store=execution_log_store,
+            jira_snow_link_registry=jira_snow_link_registry,
         ),
     ]
+
+    # Close-the-loop: when the workflow includes the deferred "Close ServiceNow Ticket"
+    # step, host a second trigger that closes each originating ServiceNow ticket once its
+    # Jira issue reaches a configured done status. Absent the step, no close trigger runs.
+    _blueprint_step_ids = (
+        list(active_admin_console_config.workflow_blueprint.pipeline_steps)
+        if active_admin_console_config is not None and active_admin_console_config.workflow_blueprint is not None
+        else []
+    )
+    _close_step_present = WORKFLOW_STEP_SERVICENOW_CLOSE in _blueprint_step_ids
+    _jira_cfg = active_admin_console_config.jira if active_admin_console_config else None
+    _snow_cfg = active_admin_console_config.servicenow if active_admin_console_config else None
+    _close_cfg = (
+        active_admin_console_config.servicenow_close if active_admin_console_config else None
+    )
+    if _close_cfg is not None:
+        configured_triggers.append(
+            JiraDoneCloseTrigger(
+                link_registry=jira_snow_link_registry,
+                close_config=_close_cfg,
+                is_step_present=_close_step_present,
+                jira_base_url=_jira_cfg.base_url if _jira_cfg else None,
+                jira_username=_jira_cfg.username if _jira_cfg else None,
+                jira_api_token=_jira_cfg.api_token if _jira_cfg else None,
+                snow_instance_url=_snow_cfg.instance_url if _snow_cfg else None,
+                snow_username=_snow_cfg.username if _snow_cfg else None,
+                snow_password=_snow_cfg.password if _snow_cfg else None,
+            )
+        )
+        if _close_step_present:
+            logger.info("Close-the-loop trigger active — will close ServiceNow tickets when their Jira issues reach a done status.")
 
     print(
         f"Continuous live runner started (poll_interval_seconds={effective_poll_interval}, "

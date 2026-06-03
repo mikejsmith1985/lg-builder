@@ -4,11 +4,12 @@
 // is one entry here (its card component must be statically imported, hence the render fn).
 
 import React from 'react';
-import type { JiraConfig, WorkflowFullDefinitionPayload, WorkflowStepId } from '../types';
+import type { JiraConfig, ServiceNowCloseConfig, WorkflowFullDefinitionPayload, WorkflowStepId } from '../types';
 import { GapAnalysisStepCard } from '../components/step-cards/GapAnalysisStepCard';
 import { HitlPauseStepCard } from '../components/step-cards/HitlPauseStepCard';
 import { JiraCreateStepCard } from '../components/step-cards/JiraCreateStepCard';
 import { ServiceNowWritebackStepCard } from '../components/step-cards/ServiceNowWritebackStepCard';
+import { CloseServiceNowStepCard } from '../components/step-cards/CloseServiceNowStepCard';
 
 /** Which external system (or none) a step acts against. Drives the friendly connector grouping. */
 export type ConnectorKind = 'servicenow' | 'jira' | 'internal';
@@ -80,6 +81,19 @@ export const OPTIONAL_STEP_CATALOG: OptionalStepDescriptor[] = [
     label: 'ServiceNow Writeback',
     connectorKind: 'servicenow',
     render: ({ sharedProps }) => <ServiceNowWritebackStepCard {...sharedProps} />,
+  },
+  {
+    stepId: 'servicenow_close',
+    label: 'Close ServiceNow Ticket',
+    connectorKind: 'servicenow',
+    render: ({ sharedProps, draft, setDraft, isSaving }) => (
+      <CloseServiceNowStepCard
+        {...sharedProps}
+        isSaving={isSaving}
+        config={draft.servicenowClose}
+        onChange={(cfg: ServiceNowCloseConfig) => setDraft((prev) => ({ ...prev, servicenowClose: cfg }))}
+      />
+    ),
   },
 ];
 

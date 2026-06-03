@@ -186,7 +186,16 @@ export type WorkflowStepId =
   | 'gap_analysis'
   | 'hitl_pause'
   | 'jira_create'
-  | 'servicenow_writeback';
+  | 'servicenow_writeback'
+  | 'servicenow_close';
+
+/** Settings for the deferred "Close ServiceNow Ticket" step (close-on-production). */
+export interface ServiceNowCloseConfig {
+  jiraDoneStatuses: string[];
+  snowCloseState: string;
+  snowCloseCode: string;
+  closeComment: string;
+}
 
 /** Saved workflow blueprint structure managed by the no-freeform Workflow Builder UI */
 export interface WorkflowBlueprintConfig {
@@ -288,6 +297,7 @@ export interface AdminConsoleConfig {
   runtime: RuntimeExperienceConfig;
   workflowBlueprint: WorkflowBlueprintConfig;
   notificationChannels: NotificationChannel[];
+  servicenowClose: ServiceNowCloseConfig;
 }
 
 // ── Build Pipeline types ──────────────────────────────────────────────────────
@@ -448,6 +458,7 @@ export interface WorkflowFullDefinitionPayload {
   runner: RunnerConfig;
   validation: ValidationConfig;
   blueprint: WorkflowBlueprintConfig;
+  servicenowClose: ServiceNowCloseConfig;
 }
 
 /**

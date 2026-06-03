@@ -34,31 +34,43 @@ def test_locked_steps_are_intake_then_validation():
     assert not is_locked_step("jira_create")
 
 
-def test_every_step_declares_a_node_name_and_method():
+def test_pipeline_graph_steps_declare_a_node_name_and_method():
+    # Only pipeline-graph steps need graph identity; deferred steps (close-on-production)
+    # run via a trigger and intentionally have no node.
     for step_id, descriptor in STEP_CATALOG.items():
         assert descriptor.step_id == step_id
-        assert descriptor.node_name, f"{step_id} missing node_name"
-        assert descriptor.node_method, f"{step_id} missing node_method"
         assert descriptor.connector_kind in {"servicenow", "jira", "internal"}
+        if descriptor.runs_in_pipeline_graph:
+            assert descriptor.node_name, f"{step_id} missing node_name"
+            assert descriptor.node_method, f"{step_id} missing node_method"
+        else:
+            assert not descriptor.node_name, f"deferred {step_id} should have no node_name"
+            assert not descriptor.node_method, f"deferred {step_id} should have no node_method"
 
 
-def test_node_names_are_unique():
-    node_names = [d.node_name for d in STEP_CATALOG.values()]
+def test_node_names_are_unique_among_pipeline_steps():
+    node_names = [d.node_name for d in STEP_CATALOG.values() if d.runs_in_pipeline_graph]
     assert len(node_names) == len(set(node_names))
 
 
-def test_orchestrator_implements_every_catalog_node_method():
+def test_orchestrator_implements_every_pipeline_graph_node_method():
     # Guards the registry contract: the generic graph builder does
-    # getattr(self, descriptor.node_method) for each step, so every method must exist.
+    # getattr(self, descriptor.node_method) for each pipeline-graph step.
     from langgraph_orchestrator import LangGraphWorkflowOrchestrator
 
     for descriptor in STEP_CATALOG.values():
+        if not descriptor.runs_in_pipeline_graph:
+            continue
         assert hasattr(LangGraphWorkflowOrchestrator, descriptor.node_method), (
             f"orchestrator missing {descriptor.node_method} for step {descriptor.step_id}"
         )
 
 
-def test_step_node_mapping_covers_all_steps():
+def test_step_node_mapping_covers_only_pipeline_graph_steps():
     mapping = step_node_mapping()
-    assert set(mapping) == set(STEP_CATALOG)
+    expected = {sid for sid, d in STEP_CATALOG.items() if d.runs_in_pipeline_graph}
+    assert set(mapping) == expected
     assert mapping[WORKFLOW_STEP_INTAKE] == "intake_node"
+    # The deferred close step must NOT be in the graph mapping.
+    from workflow_step_catalog import WORKFLOW_STEP_SERVICENOW_CLOSE
+    assert WORKFLOW_STEP_SERVICENOW_CLOSE not in mapping

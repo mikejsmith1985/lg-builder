@@ -33,6 +33,10 @@ WORKFLOW_STEP_GAP_ANALYSIS = "gap_analysis"
 WORKFLOW_STEP_HITL_PAUSE = "hitl_pause"
 WORKFLOW_STEP_JIRA_CREATE = "jira_create"
 WORKFLOW_STEP_SERVICENOW_WRITEBACK = "servicenow_writeback"
+# Deferred step: does not run inside the intake pipeline graph. When present in a
+# workflow it activates the Jira-reached-Done trigger that closes the originating
+# ServiceNow ticket once its Jira issue lands in a "done" status.
+WORKFLOW_STEP_SERVICENOW_CLOSE = "servicenow_close"
 
 
 # ── Connector kinds — which external system (or none) a step acts against ──────
@@ -56,8 +60,12 @@ class WorkflowStepDescriptor:
     action_kind: str
     # LangGraph identity: the node name in the compiled graph and the orchestrator
     # method (looked up via getattr on the orchestrator instance) that implements it.
+    # Deferred steps (runs_in_pipeline_graph=False) have neither — they run via a trigger.
     node_name: str
     node_method: str
+    # Pipeline steps run inside the intake LangGraph run; deferred steps (e.g. close on
+    # production) do not — their presence activates a trigger that fires later instead.
+    runs_in_pipeline_graph: bool = True
     # Locked steps (intake, validation) cannot be removed or reordered; they occupy a
     # fixed position at the head of the pipeline. Optional steps have locked_position=None.
     is_locked: bool = False
@@ -127,6 +135,18 @@ STEP_CATALOG: dict[str, WorkflowStepDescriptor] = {
         node_method="_run_graph_servicenow_writeback_node",
         requires_before=(WORKFLOW_STEP_JIRA_CREATE,),
     ),
+    WORKFLOW_STEP_SERVICENOW_CLOSE: WorkflowStepDescriptor(
+        step_id=WORKFLOW_STEP_SERVICENOW_CLOSE,
+        display_label="Close ServiceNow Ticket",
+        connector_kind=CONNECTOR_SERVICENOW,
+        action_kind="close_on_production",
+        # Deferred: no graph node. Added to a workflow, it activates the Jira-Done
+        # trigger that closes the originating ServiceNow ticket once its Jira issue
+        # reaches a configured "done" status.
+        node_name="",
+        node_method="",
+        runs_in_pipeline_graph=False,
+    ),
 }
 
 
@@ -150,5 +170,19 @@ def is_locked_step(step_id: str) -> bool:
 
 
 def step_node_mapping() -> dict[str, str]:
-    """Return {step_id: langgraph node name} for every catalog step."""
-    return {step_id: descriptor.node_name for step_id, descriptor in STEP_CATALOG.items()}
+    """Return {step_id: langgraph node name} for steps that run inside the pipeline graph.
+
+    Deferred steps (e.g. close-on-production) run via a trigger, not a graph node, so they
+    are excluded — the orchestrator must not try to wire a node for them.
+    """
+    return {
+        step_id: descriptor.node_name
+        for step_id, descriptor in STEP_CATALOG.items()
+        if descriptor.runs_in_pipeline_graph
+    }
+
+
+def is_deferred_step(step_id: str) -> bool:
+    """Return True for steps that run via a trigger rather than inside the pipeline graph."""
+    descriptor = STEP_CATALOG.get(step_id)
+    return bool(descriptor and not descriptor.runs_in_pipeline_graph)

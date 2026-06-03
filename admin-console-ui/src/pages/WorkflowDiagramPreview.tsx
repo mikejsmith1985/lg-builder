@@ -20,6 +20,7 @@ const STEP_DISPLAY_INFO: Record<WorkflowStepId, StepDisplayInfo> = {
   hitl_pause:             { label: 'HITL Pause',   icon: '⏸' },
   jira_create:            { label: 'Jira Create',  icon: '◈' },
   servicenow_writeback:   { label: 'Writeback',    icon: '↩' },
+  servicenow_close:       { label: 'Close (on Done)', icon: '✔' },
 };
 
 // ── Path membership classification ─────────────────────────────────────────

@@ -40,6 +40,7 @@ import type {
   ProductionWorkflowConfig,
   WorkflowFullDefinitionPayload,
   WorkflowTemplate,
+  ServiceNowCloseConfig,
   PipelineWorkItem,
   PipelineEvent,
 } from '../types';
@@ -770,6 +771,33 @@ function mapFullConfigFromApi(raw: Record<string, unknown>): AdminConsoleConfig 
     notificationChannels: Array.isArray(raw['notification_channels'])
       ? (raw['notification_channels'] as Record<string, unknown>[]).map(mapChannelFromApi)
       : [],
+    servicenowClose: mapServiceNowCloseFromApi(
+      (raw['servicenow_close'] as Record<string, unknown>) ?? {},
+    ),
+  };
+}
+
+/** Maps the snake_case close-on-production settings into the camelCase shape. */
+function mapServiceNowCloseFromApi(raw: Record<string, unknown>): ServiceNowCloseConfig {
+  return {
+    jiraDoneStatuses: Array.isArray(raw['jira_done_statuses'])
+      ? (raw['jira_done_statuses'] as unknown[]).map((s) => String(s))
+      : ['Done'],
+    snowCloseState: String(raw['snow_close_state'] ?? '7'),
+    snowCloseCode: String(raw['snow_close_code'] ?? 'Solution provided'),
+    closeComment: String(
+      raw['close_comment'] ?? 'Work delivered to production — closing per the linked Jira issue.',
+    ),
+  };
+}
+
+/** Serializes the camelCase close-on-production settings into the snake_case API shape. */
+function mapServiceNowCloseToApi(close: ServiceNowCloseConfig): Record<string, unknown> {
+  return {
+    jira_done_statuses: close.jiraDoneStatuses,
+    snow_close_state: close.snowCloseState,
+    snow_close_code: close.snowCloseCode,
+    close_comment: close.closeComment,
   };
 }
 
@@ -902,6 +930,7 @@ function mapWorkflowFullDefinitionToApi(payload: WorkflowFullDefinitionPayload):
     runner: mapRunnerToApi(payload.runner),
     validation: mapValidationToApi(payload.validation),
     blueprint: mapWorkflowBlueprintToApi(payload.blueprint),
+    servicenow_close: mapServiceNowCloseToApi(payload.servicenowClose),
   };
 }
 
@@ -915,27 +944,9 @@ export async function saveWorkflowFullDefinition(
       '/config/workflow-definition',
       mapWorkflowFullDefinitionToApi(payload),
     );
-    const raw = response.data;
-    return {
-      configId: String(raw['config_id'] ?? ''),
-      configName: String(raw['config_name'] ?? 'Default Config'),
-      isActive: Boolean(raw['is_active'] ?? true),
-      servicenow: raw['servicenow']
-        ? mapServiceNowFromApi(raw['servicenow'] as Record<string, unknown>)
-        : undefined,
-      jira: raw['jira']
-        ? mapJiraFromApi(raw['jira'] as Record<string, unknown>)
-        : undefined,
-      runner: mapRunnerFromApi((raw['runner'] as Record<string, unknown>) ?? {}),
-      validation: mapValidationFromApi((raw['validation'] as Record<string, unknown>) ?? {}),
-      runtime: mapRuntimeFromApi((raw['runtime'] as Record<string, unknown>) ?? {}),
-      workflowBlueprint: mapWorkflowBlueprintFromApi(
-        (raw['workflow_blueprint'] as Record<string, unknown>) ?? {},
-      ),
-      notificationChannels: Array.isArray(raw['notification_channels'])
-        ? (raw['notification_channels'] as Record<string, unknown>[]).map(mapChannelFromApi)
-        : [],
-    };
+    // The PUT returns the same full-config shape as GET /config, so reuse one mapper
+    // (keeps every section — including servicenow_close — consistent in one place).
+    return mapFullConfigFromApi(response.data);
   } catch (error) {
     throw new Error(buildUserFriendlyErrorMessage(error));
   }

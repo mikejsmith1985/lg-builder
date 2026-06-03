@@ -59,6 +59,7 @@ from admin_console_api_models import (
     ExecutionLogEntryResponse,
     LangfuseConfigRequest,
     LangfuseConfigResponse,
+    ServiceNowCloseConfigResponse,
     ServiceNowConfigRequest,
     ServiceNowConfigResponse,
     ServiceNowFieldOptionResponse,
@@ -96,6 +97,7 @@ from admin_console_models import (
     NotificationChannelConfig,
     RuntimeExperienceConfig,
     RunnerConfig,
+    ServiceNowCloseConfig,
     ServiceNowConnectionConfig,
     ServiceNowIssueTypeConfig,
     ValidationKeywordConfig,
@@ -457,6 +459,12 @@ def _full_config_to_response(config: AdminConsoleConfig) -> FullConfigResponse:
         runtime=_runtime_to_response(config.runtime),
         workflow_blueprint=_workflow_blueprint_to_response(config.workflow_blueprint),
         notification_channels=[_channel_to_response(ch) for ch in config.notification_channels],
+        servicenow_close=ServiceNowCloseConfigResponse(
+            jira_done_statuses=list(config.servicenow_close.jira_done_statuses),
+            snow_close_state=config.servicenow_close.snow_close_state,
+            snow_close_code=config.servicenow_close.snow_close_code,
+            close_comment=config.servicenow_close.close_comment,
+        ),
     )
 
 
@@ -2484,6 +2492,18 @@ async def update_workflow_full_definition(
         not_ready_path_steps=list(definition_request.blueprint.not_ready_path_steps),
     )
 
+    # ── Close-on-production — settings for the deferred servicenow_close step ──────
+    new_servicenow_close = (
+        ServiceNowCloseConfig(
+            jira_done_statuses=list(definition_request.servicenow_close.jira_done_statuses),
+            snow_close_state=definition_request.servicenow_close.snow_close_state,
+            snow_close_code=definition_request.servicenow_close.snow_close_code,
+            close_comment=definition_request.servicenow_close.close_comment,
+        )
+        if definition_request.servicenow_close is not None
+        else active_config.servicenow_close
+    )
+
     updated_config = dataclasses.replace(
         active_config,
         servicenow=new_servicenow,
@@ -2491,6 +2511,7 @@ async def update_workflow_full_definition(
         runner=new_runner,
         validation=new_validation,
         workflow_blueprint=new_blueprint,
+        servicenow_close=new_servicenow_close,
     )
     store.upsert_full_config(updated_config)
     logger.info("PUT /api/config/workflow-definition — all sections saved atomically.")

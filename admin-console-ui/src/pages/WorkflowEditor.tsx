@@ -52,12 +52,20 @@ const DEFAULT_RUNNER = {
   environmentLabel: 'development',
 };
 
+const DEFAULT_SERVICENOW_CLOSE = {
+  jiraDoneStatuses: ['Done'],
+  snowCloseState: '7',
+  snowCloseCode: 'Solution provided',
+  closeComment: 'Work delivered to production — closing per the linked Jira issue.',
+};
+
 const EMPTY_DRAFT: WorkflowFullDefinitionPayload = {
   servicenow: null,
   jira: null,
   runner: DEFAULT_RUNNER,
   validation: DEFAULT_VALIDATION,
   blueprint: DEFAULT_BLUEPRINT,
+  servicenowClose: DEFAULT_SERVICENOW_CLOSE,
 };
 
 /** Project a full admin config (from load or from an applied template) into the editor draft. */
@@ -68,6 +76,7 @@ function configToDraft(config: AdminConsoleConfig): WorkflowFullDefinitionPayloa
     runner: config.runner,
     validation: config.validation,
     blueprint: config.workflowBlueprint ?? DEFAULT_BLUEPRINT,
+    servicenowClose: config.servicenowClose ?? DEFAULT_SERVICENOW_CLOSE,
   };
 }
 

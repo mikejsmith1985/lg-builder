@@ -178,6 +178,7 @@ WorkflowStepId = Literal[
     "hitl_pause",
     "jira_create",
     "servicenow_writeback",
+    "servicenow_close",
 ]
 
 
@@ -651,6 +652,36 @@ class WorkflowBlueprintConfigResponse(BaseModel):
     not_ready_path_steps: list[WorkflowStepId]
 
 
+# ── Close-on-production (servicenow_close step) request / response ─────────────
+
+
+class ServiceNowCloseConfigRequest(BaseModel):
+    """Inbound settings for the deferred Close ServiceNow Ticket step."""
+
+    jira_done_statuses: list[str] = Field(
+        default_factory=lambda: ["Done"],
+        description="Jira status names that count as 'reached production' and trigger the close.",
+    )
+    snow_close_state: str = Field("7", description="ServiceNow state value to set when closing (e.g. '7' = Closed).")
+    snow_close_code: str = Field(
+        "Solution provided",
+        description="ServiceNow resolution code (close_code) — usually mandatory on close.",
+    )
+    close_comment: str = Field(
+        "Work delivered to production — closing per the linked Jira issue.",
+        description="Resolution / close notes posted on the ServiceNow ticket when it is closed.",
+    )
+
+
+class ServiceNowCloseConfigResponse(BaseModel):
+    """Close-on-production settings returned by the API."""
+
+    jira_done_statuses: list[str]
+    snow_close_state: str
+    snow_close_code: str
+    close_comment: str
+
+
 # ── Unified workflow-definition request model ──────────────────────────────────
 
 
@@ -679,6 +710,9 @@ class WorkflowFullDefinitionRequest(BaseModel):
     )
     blueprint: WorkflowBlueprintConfigRequest = Field(
         ..., description="Pipeline step ordering and path branching configuration."
+    )
+    servicenow_close: ServiceNowCloseConfigRequest | None = Field(
+        None, description="Close-on-production settings; only acted on when the servicenow_close step is present."
     )
 
 
@@ -733,6 +767,7 @@ class FullConfigResponse(BaseModel):
     runtime: RuntimeExperienceResponse
     workflow_blueprint: WorkflowBlueprintConfigResponse
     notification_channels: list[NotificationChannelResponse]
+    servicenow_close: ServiceNowCloseConfigResponse
 
 
 # ── Workflow template gallery response models ─────────────────────────────────

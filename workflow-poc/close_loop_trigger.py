@@ -1,0 +1,215 @@
+"""
+Close-the-loop: close the originating ServiceNow ticket once its Jira issue reaches Done.
+
+This is the runtime behind the deferred "Close ServiceNow Ticket" workflow step. When that
+step is present in a workflow, the runner activates JiraDoneCloseTrigger. Each poll cycle it
+checks the Jira issues this workflow created (recorded as links at Jira-create time) and, for
+any that have reached a configured "done" status, closes the linked ServiceNow ticket.
+
+The link is persisted precisely (jira_issue_key -> servicenow ticket) so there is no guessing
+about which ticket to close. Reuses the existing ServiceNow REST client (fetch + patch +
+comment) and Jira REST client (get issue) — no new integration code.
+"""
+
+from __future__ import annotations
+
+import logging
+import sqlite3
+from contextlib import closing
+from dataclasses import dataclass
+from typing import Any, Optional
+
+logger = logging.getLogger(__name__)
+
+JIRA_SNOW_LINKS_TABLE_NAME = "jira_snow_links"
+
+
+@dataclass(frozen=True)
+class JiraSnowLink:
+    """A recorded link from a created Jira issue back to its originating ServiceNow ticket."""
+
+    jira_issue_key: str
+    snow_ticket_identifier: str
+    snow_table: str
+
+
+class SQLiteJiraSnowLinkRegistry:
+    """Persists jira_issue_key -> ServiceNow ticket links so close-on-production is precise.
+
+    Written at Jira-create time during intake; read each cycle by JiraDoneCloseTrigger. Lives
+    in the same workflow_state database as the other runner registries so it survives restarts.
+    """
+
+    def __init__(self, database_path: str) -> None:
+        self._database_path = database_path
+        self._ensure_schema()
+
+    def _connect(self) -> sqlite3.Connection:
+        return sqlite3.connect(self._database_path)
+
+    def _ensure_schema(self) -> None:
+        with closing(self._connect()) as connection:
+            connection.execute(
+                f"""
+                CREATE TABLE IF NOT EXISTS {JIRA_SNOW_LINKS_TABLE_NAME} (
+                    jira_issue_key TEXT PRIMARY KEY,
+                    snow_ticket_identifier TEXT NOT NULL,
+                    snow_table TEXT NOT NULL,
+                    is_closed INTEGER NOT NULL DEFAULT 0,
+                    created_timestamp TEXT,
+                    closed_timestamp TEXT
+                )
+                """
+            )
+            connection.commit()
+
+    def record_link(
+        self,
+        jira_issue_key: str,
+        snow_ticket_identifier: str,
+        snow_table: str,
+        created_timestamp: Optional[str] = None,
+    ) -> None:
+        """Record a new Jira->ServiceNow link (idempotent — re-recording the same key is a no-op)."""
+        if not jira_issue_key or not snow_ticket_identifier:
+            return
+        with closing(self._connect()) as connection:
+            connection.execute(
+                f"INSERT INTO {JIRA_SNOW_LINKS_TABLE_NAME} "
+                f"(jira_issue_key, snow_ticket_identifier, snow_table, is_closed, created_timestamp) "
+                f"VALUES (?, ?, ?, 0, ?) ON CONFLICT(jira_issue_key) DO NOTHING",
+                (jira_issue_key, snow_ticket_identifier, snow_table or "incident", created_timestamp),
+            )
+            connection.commit()
+
+    def open_links(self) -> list[JiraSnowLink]:
+        """Return all links whose ServiceNow ticket has not yet been closed."""
+        with closing(self._connect()) as connection:
+            rows = connection.execute(
+                f"SELECT jira_issue_key, snow_ticket_identifier, snow_table "
+                f"FROM {JIRA_SNOW_LINKS_TABLE_NAME} WHERE is_closed = 0"
+            ).fetchall()
+        return [JiraSnowLink(row[0], row[1], row[2]) for row in rows]
+
+    def mark_closed(self, jira_issue_key: str, closed_timestamp: Optional[str] = None) -> None:
+        """Mark a link's ServiceNow ticket as closed so it is not reprocessed."""
+        with closing(self._connect()) as connection:
+            connection.execute(
+                f"UPDATE {JIRA_SNOW_LINKS_TABLE_NAME} "
+                f"SET is_closed = 1, closed_timestamp = ? WHERE jira_issue_key = ?",
+                (closed_timestamp, jira_issue_key),
+            )
+            connection.commit()
+
+
+def _extract_jira_status_name(issue_payload: dict[str, Any]) -> str:
+    """Pull the human status name (e.g. 'Done') out of a Jira issue payload."""
+    fields = issue_payload.get("fields") or {}
+    status = fields.get("status") or {}
+    return str(status.get("name") or "").strip()
+
+
+class JiraDoneCloseTrigger:
+    """Deferred close-on-production trigger (implements the WorkflowTrigger contract).
+
+    Each cycle: for every open Jira<->ServiceNow link, read the Jira issue's status; if it has
+    reached one of the configured done statuses, close the originating ServiceNow ticket (set
+    the close state + post the comment) and mark the link closed so it is processed once.
+    """
+
+    name = "jira_done_close"
+
+    def __init__(
+        self,
+        *,
+        link_registry: SQLiteJiraSnowLinkRegistry,
+        close_config: Any,
+        is_step_present: bool,
+        jira_base_url: Optional[str],
+        jira_username: Optional[str],
+        jira_api_token: Optional[str],
+        snow_instance_url: Optional[str],
+        snow_username: Optional[str],
+        snow_password: Optional[str],
+    ) -> None:
+        self._link_registry = link_registry
+        self._close_config = close_config
+        self._is_step_present = is_step_present
+        self._jira_base_url = jira_base_url
+        self._jira_username = jira_username
+        self._jira_api_token = jira_api_token
+        self._snow_instance_url = snow_instance_url
+        self._snow_username = snow_username
+        self._snow_password = snow_password
+
+    def is_enabled(self) -> bool:
+        # Only act when the author added the Close ServiceNow Ticket step to the workflow.
+        return bool(self._is_step_present)
+
+    async def run_cycle(self) -> list[str]:
+        open_links = self._link_registry.open_links()
+        if not open_links:
+            return []
+        try:
+            jira_client = self._build_jira_client()
+        except Exception as jira_build_error:
+            logger.warning("Close-the-loop: could not build Jira client this cycle: %s", jira_build_error)
+            return []
+
+        done_statuses = {
+            status.strip().lower()
+            for status in (self._close_config.jira_done_statuses or [])
+            if status and status.strip()
+        }
+        closed_keys: list[str] = []
+        for link in open_links:
+            try:
+                issue_payload = jira_client.get_issue(link.jira_issue_key)
+                status_name = _extract_jira_status_name(issue_payload)
+                if not status_name or status_name.lower() not in done_statuses:
+                    continue
+                self._close_servicenow_ticket(link)
+                self._link_registry.mark_closed(link.jira_issue_key)
+                closed_keys.append(link.jira_issue_key)
+                logger.info(
+                    "Close-the-loop: closed ServiceNow %s (table=%s) after Jira %s reached '%s'.",
+                    link.snow_ticket_identifier, link.snow_table, link.jira_issue_key, status_name,
+                )
+            except Exception as link_error:  # noqa: BLE001 — one bad link must not stop the rest
+                logger.warning(
+                    "Close-the-loop: failed processing link %s -> %s: %s",
+                    link.jira_issue_key, link.snow_ticket_identifier, link_error,
+                )
+        return closed_keys
+
+    def _build_jira_client(self):
+        from jira_integration import JiraApiClient
+
+        return JiraApiClient(
+            base_url=self._jira_base_url,
+            username=self._jira_username,
+            api_token=self._jira_api_token,
+        )
+
+    def _close_servicenow_ticket(self, link: JiraSnowLink) -> None:
+        from intake_logic import ServiceNowApiClient
+
+        client = ServiceNowApiClient(
+            instance_url=self._snow_instance_url,
+            username=self._snow_username,
+            password=self._snow_password,
+            table_name=link.snow_table or "incident",
+        )
+        # patch_ticket_record addresses the record by sys_id; resolve it from the number first
+        # (fetch_ticket accepts either a number or a sys_id).
+        ticket_record = client.fetch_ticket(link.snow_ticket_identifier)
+        record_identifier = ticket_record.get("sys_id") or link.snow_ticket_identifier
+        # Closing an incident typically requires resolution code + close notes (a ServiceNow
+        # data policy rejects the state change otherwise), so set them in the same PATCH.
+        field_updates: dict[str, Any] = {"state": self._close_config.snow_close_state}
+        close_code = getattr(self._close_config, "snow_close_code", "") or ""
+        if close_code:
+            field_updates["close_code"] = close_code
+        if self._close_config.close_comment:
+            field_updates["close_notes"] = self._close_config.close_comment
+        client.patch_ticket_record(record_identifier, field_updates)

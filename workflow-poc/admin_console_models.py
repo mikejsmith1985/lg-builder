@@ -1174,6 +1174,50 @@ class FieldMappingConfig:
 
 
 @dataclass(frozen=True)
+class ServiceNowCloseConfig:
+    """Settings for the deferred 'Close ServiceNow Ticket' step (close-on-production).
+
+    When the servicenow_close step is present in a workflow, the runner activates a
+    trigger that watches the Jira issues this workflow created. Once such an issue
+    reaches one of jira_done_statuses, the originating ServiceNow ticket is moved to
+    snow_close_state and close_comment is posted. Authors configure this in plain
+    language on the step's card; no trigger concept is exposed to them.
+    """
+
+    # Jira status names that count as "work reached production" (e.g. ["Done", "Released"]).
+    jira_done_statuses: list = field(default_factory=lambda: ["Done"])
+    # ServiceNow state value to set when closing (e.g. "7" = Closed, or "Closed").
+    snow_close_state: str = "7"
+    # ServiceNow resolution code (close_code). ServiceNow data policies typically make this
+    # mandatory when an incident is closed — value must be one of the instance's choices.
+    snow_close_code: str = "Solution provided"
+    # Resolution / close notes (close_notes). Also commonly mandatory on close.
+    close_comment: str = "Work delivered to production — closing per the linked Jira issue."
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize the close settings to JSON-friendly data."""
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, payload: dict[str, Any]) -> ServiceNowCloseConfig:
+        """Rehydrate close settings from a JSON-compatible payload, using defaults for missing keys."""
+        if not payload:
+            return cls()
+        statuses = payload.get("jira_done_statuses")
+        return cls(
+            jira_done_statuses=list(statuses) if statuses else ["Done"],
+            snow_close_state=str(payload.get("snow_close_state", "7")),
+            snow_close_code=str(payload.get("snow_close_code", "Solution provided")),
+            close_comment=str(
+                payload.get(
+                    "close_comment",
+                    "Work delivered to production — closing per the linked Jira issue.",
+                )
+            ),
+        )
+
+
+@dataclass(frozen=True)
 class AdminConsoleConfig:
     """
     Top-level config object combining all sub-configs for the workflow.
@@ -1198,6 +1242,9 @@ class AdminConsoleConfig:
     # Custom templates the operator has saved. Each entry is a plain dict with keys:
     # id, name, description, icon, category, created_at, config_snapshot.
     custom_templates: list = field(default_factory=list)
+    # Settings for the deferred close-on-production step; only acted on when the
+    # servicenow_close step is present in workflow_blueprint.
+    servicenow_close: ServiceNowCloseConfig = field(default_factory=ServiceNowCloseConfig)
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize the full admin config to a JSON-friendly dictionary."""
@@ -1233,6 +1280,7 @@ class AdminConsoleConfig:
             workflow_blueprint=workflow_blueprint,
             notification_channels=channels,
             custom_templates=list(payload.get("custom_templates") or []),
+            servicenow_close=ServiceNowCloseConfig.from_dict(payload.get("servicenow_close") or {}),
         )
 
 

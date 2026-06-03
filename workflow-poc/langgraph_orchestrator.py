@@ -467,6 +467,9 @@ class LangGraphWorkflowOrchestrator:
         ]
         workflow_graph = StateGraph(OrchestrationGraphState)
         for descriptor in STEP_CATALOG.values():
+            # Deferred steps (e.g. close-on-production) run via a trigger, not the graph.
+            if not descriptor.runs_in_pipeline_graph:
+                continue
             workflow_graph.add_node(descriptor.node_name, getattr(self, descriptor.node_method))
         # Control nodes are not configurable steps, so they stay hardwired.
         workflow_graph.add_node("error_node", self._run_graph_error_node)
