@@ -95,8 +95,18 @@ export default function ChatPanel() {
               👋 Hi, I'm <span className="font-semibold text-gray-100">Flowbot</span> — your assistant for
               everything in this console. I can explain any feature and set up your workflow for you.
             </p>
-            <p className="text-gray-400">To get started, connect an AI provider:</p>
+            <p className="text-gray-400">
+              Connect <span className="text-gray-200">your own</span> AI provider to get started — that way
+              you're using your key, not a teammate's.
+            </p>
             <FlowbotSetup onComplete={completeOnboarding} />
+            <button
+              type="button"
+              onClick={completeOnboarding}
+              className="text-xs text-gray-500 hover:text-gray-300 underline transition-colors"
+            >
+              Skip for now
+            </button>
           </div>
         )}
         {!isOnboarding && messages.length === 0 && (

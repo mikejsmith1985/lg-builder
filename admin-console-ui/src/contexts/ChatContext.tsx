@@ -7,8 +7,7 @@
 // sendMessage POSTs to the SSE endpoint /api/chat/message and consumes the Server-Sent-Events
 // stream, appending assistant text token by token as it arrives.
 
-import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
-import { getSetupStatus } from '../api/client';
+import React, { createContext, useCallback, useContext, useRef, useState } from 'react';
 
 export type DockMode = 'closed' | 'float' | 'panel' | 'fullscreen';
 
@@ -31,9 +30,6 @@ interface ChatContextValue {
   completeOnboarding: () => void;
 }
 
-// Opened-once-per-session guard so Flowbot doesn't re-pop on every navigation.
-const ONBOARDING_OPENED_KEY = 'flowbot-onboarding-opened';
-
 const ChatContext = createContext<ChatContextValue | undefined>(undefined);
 
 /** Parse the complete SSE frames currently in the buffer, returning [frames, remainder]. */
@@ -44,34 +40,17 @@ function splitSseFrames(buffer: string): [string[], string] {
 }
 
 export function ChatProvider({ children }: { children: React.ReactNode }) {
-  const [dockMode, setDockMode] = useState<DockMode>('closed');
+  // Quick policy: this console is reached from a single shared URL with no login, so Flowbot
+  // ALWAYS opens its key-setup on launch — each teammate enters their own key rather than
+  // inheriting whatever is stored. They can "Skip for now" to use the app without setting up.
+  // (Per-user key isolation is a larger follow-up; for now the prompt nudges everyone to set
+  // their own key each session.)
+  const [dockMode, setDockMode] = useState<DockMode>('float');
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [isStreaming, setIsStreaming] = useState(false);
-  const [isOnboarding, setIsOnboarding] = useState(false);
+  const [isOnboarding, setIsOnboarding] = useState(true);
   // The server assigns a session id on the first turn; subsequent turns reuse it for continuity.
   const sessionIdRef = useRef<string | null>(null);
-
-  // On first load, if no AI provider key is configured yet, mark onboarding and pop Flowbot
-  // open (once per session) so the operator is walked through connecting a provider — chat-first,
-  // replacing the old full-screen setup wizard. Failures are ignored (assume configured).
-  useEffect(() => {
-    let isCancelled = false;
-    getSetupStatus()
-      .then(({ setupRequired }) => {
-        if (isCancelled || !setupRequired) return;
-        setIsOnboarding(true);
-        if (!sessionStorage.getItem(ONBOARDING_OPENED_KEY)) {
-          sessionStorage.setItem(ONBOARDING_OPENED_KEY, '1');
-          setDockMode('float');
-        }
-      })
-      .catch(() => {
-        /* status endpoint unavailable — don't block the app, assume configured */
-      });
-    return () => {
-      isCancelled = true;
-    };
-  }, []);
 
   const completeOnboarding = useCallback(() => setIsOnboarding(false), []);
 
