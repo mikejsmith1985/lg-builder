@@ -187,11 +187,37 @@ class ServiceNowApiClient:
 class TicketContentNormalizer:
     """Normalize raw ServiceNow payloads into the workflow's internal schema."""
 
-    def normalize_ticket(self, raw_ticket_payload: dict[str, Any]) -> dict[str, Any]:
-        normalized_title = self._resolve_title(raw_ticket_payload)
-        normalized_description = self._clean_description(
-            str(raw_ticket_payload.get("description") or raw_ticket_payload.get("short_description") or "")
-        )
+    def normalize_ticket(
+        self,
+        raw_ticket_payload: dict[str, Any],
+        selected_fields: list[dict[str, str]] | None = None,
+        display_field_names: list[str] | None = None,
+    ) -> dict[str, Any]:
+        if selected_fields:
+            # Build title from the first display field (or first selected field if no display list).
+            title_field = None
+            if display_field_names:
+                title_field = display_field_names[0]
+            else:
+                title_field = selected_fields[0]["field_name"]
+            title_raw = str(raw_ticket_payload.get(title_field) or raw_ticket_payload.get("number") or "").strip()
+            normalized_title = title_raw if title_raw else "Untitled ServiceNow Ticket"
+
+            # Build description by concatenating all selected fields.
+            parts = []
+            for field_entry in selected_fields:
+                fn = field_entry.get("field_name", "")
+                fl = field_entry.get("field_label", fn)
+                raw_val = str(raw_ticket_payload.get(fn) or "(not set)")
+                cleaned = self._clean_description(raw_val)
+                parts.append(f"{fl}: {cleaned}")
+            normalized_description = "\n".join(parts)
+        else:
+            normalized_title = self._resolve_title(raw_ticket_payload)
+            normalized_description = self._clean_description(
+                str(raw_ticket_payload.get("description") or raw_ticket_payload.get("short_description") or "")
+            )
+
         requester_name = self._resolve_requester_name(raw_ticket_payload)
         requester_role = self._resolve_requester_role(raw_ticket_payload)
 

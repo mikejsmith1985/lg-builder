@@ -198,19 +198,18 @@ class ServiceNowConfigRequest(BaseModel):
     poll_query_filter: str = Field("active=true", description="Query filter applied to each poll request.")
     poll_ticket_limit: int = Field(10, ge=1, le=100, description="Maximum tickets fetched per poll cycle.")
     request_timeout_seconds: int = Field(20, ge=1, le=120, description="HTTP request timeout in seconds.")
-    field_title: str = Field("short_description", description="ServiceNow field that maps to the ticket title.")
-    field_description: str = Field("description", description="ServiceNow field that maps to the description body.")
-    field_requester_role: str = Field(
-        "u_requester_role", description="ServiceNow field that holds the requester's role."
-    )
     writeback_ready_comment: str = Field(
         "DOR Met, proceed to dev", description="Comment posted back to the ticket when DOR is satisfied."
     )
     writeback_ready_state: str = Field("2", description="ServiceNow state code written when DOR is met.")
     webhook_secret: str = Field("", description="Shared secret for validating inbound webhook signatures.")
-    additional_fields: list[dict[str, str]] = Field(
+    selected_fields: list[dict[str, str]] = Field(
         default_factory=list,
-        description="Extra field mappings beyond the three standard fields. Each entry has 'field_name' (the ServiceNow API field name) and 'display_label' (human-readable name used in the AI context).",
+        description="Fields the AI reads when processing a ticket. Each entry has 'field_name' (ServiceNow API name) and 'field_label' (human-readable label shown to users).",
+    )
+    display_field_names: list[str] = Field(
+        default_factory=list,
+        description="Subset of selected field_names to display in pipeline/review queue cards.",
     )
 
 
@@ -225,13 +224,11 @@ class ServiceNowConfigResponse(BaseModel):
     poll_query_filter: str
     poll_ticket_limit: int
     request_timeout_seconds: int
-    field_title: str
-    field_description: str
-    field_requester_role: str
     writeback_ready_comment: str
     writeback_ready_state: str
     webhook_secret: str
-    additional_fields: list[dict[str, str]] = Field(default_factory=list)
+    selected_fields: list[dict[str, str]] = Field(default_factory=list)
+    display_field_names: list[str] = Field(default_factory=list)
 
 
 class ServiceNowFieldOptionResponse(BaseModel):

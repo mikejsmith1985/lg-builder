@@ -47,13 +47,11 @@ const DEFAULT_SERVICENOW_CONFIG: ServiceNowConfig = {
   pollQueryFilter: 'active=true',
   pollTicketLimit: 10,
   requestTimeoutSeconds: 20,
-  fieldTitle: 'short_description',
-  fieldDescription: 'description',
-  fieldRequesterRole: 'u_requester_role',
   writebackReadyComment: 'DOR Met, proceed to dev',
   writebackReadyState: '2',
   webhookSecret: '',
-  additionalFields: [],
+  selectedFields: [],
+  displayFieldNames: [],
 };
 
 const DEFAULT_JIRA_CONFIG: JiraConfig = {
@@ -203,10 +201,32 @@ function ServiceNowTab({ initialConfig, isSaving, onSave }: ServiceNowTabProps) 
     setSaveSuccessMessage('ServiceNow settings saved successfully.');
   };
 
-  const buildMappingFieldOptions = (currentFieldName: string): ServiceNowFieldOption[] => {
-    const hasCurrentFieldOption = serviceNowFieldOptions.some((o) => o.fieldName === currentFieldName);
-    if (!currentFieldName || hasCurrentFieldOption) return serviceNowFieldOptions;
-    return [{ fieldName: currentFieldName, fieldLabel: `Current value (${currentFieldName})` }, ...serviceNowFieldOptions];
+  const toggleSelectedField = (fieldName: string, fieldLabel: string) => {
+    const already = (formValues.selectedFields ?? []).some(f => f.fieldName === fieldName);
+    if (already) {
+      setFormValues(prev => ({
+        ...prev,
+        selectedFields: (prev.selectedFields ?? []).filter(f => f.fieldName !== fieldName),
+        displayFieldNames: (prev.displayFieldNames ?? []).filter(n => n !== fieldName),
+      }));
+    } else {
+      setFormValues(prev => ({
+        ...prev,
+        selectedFields: [...(prev.selectedFields ?? []), { fieldName, fieldLabel }],
+      }));
+    }
+    setSaveSuccessMessage(null);
+  };
+
+  const toggleDisplayField = (fieldName: string) => {
+    const inDisplay = (formValues.displayFieldNames ?? []).includes(fieldName);
+    setFormValues(prev => ({
+      ...prev,
+      displayFieldNames: inDisplay
+        ? (prev.displayFieldNames ?? []).filter(n => n !== fieldName)
+        : [...(prev.displayFieldNames ?? []), fieldName],
+    }));
+    setSaveSuccessMessage(null);
   };
 
   return (
@@ -328,8 +348,8 @@ function ServiceNowTab({ initialConfig, isSaving, onSave }: ServiceNowTabProps) 
       </SectionCard>
 
       <SectionCard
-        title="Field Mappings"
-        tip="Tells the AI which ServiceNow fields contain the ticket title, description, and who requested it. Different companies use different field names."
+        title="Field Selection"
+        tip="Choose which ServiceNow fields the AI reads when processing a ticket. Check fields to include them; use the 'Pipeline' toggle to show a field value in the pipeline card view."
       >
         <div className="flex flex-wrap items-center justify-between gap-3">
           <button
@@ -338,7 +358,7 @@ function ServiceNowTab({ initialConfig, isSaving, onSave }: ServiceNowTabProps) 
             disabled={isSaving || isLoadingFieldOptions}
             className="bg-gray-800 hover:bg-gray-700 border border-gray-300 dark:border-gray-700 text-gray-300 px-3 py-1.5 rounded-lg text-xs font-medium transition-colors disabled:opacity-50"
           >
-            {isLoadingFieldOptions ? 'Loading labels...' : 'Reload field labels'}
+            {isLoadingFieldOptions ? 'Loading fields...' : 'Load fields from ServiceNow'}
           </button>
         </div>
         {fieldOptionsErrorMessage && (
@@ -346,34 +366,48 @@ function ServiceNowTab({ initialConfig, isSaving, onSave }: ServiceNowTabProps) 
             {fieldOptionsErrorMessage}
           </div>
         )}
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-          {(
-            [
-              { id: 'sn-field-title', field: 'fieldTitle', label: 'Title Field', tip: 'The ServiceNow field that holds the short title of the ticket (what the issue is in one line).' },
-              { id: 'sn-field-description', field: 'fieldDescription', label: 'Description Field', tip: 'The ServiceNow field that holds the full description of the ticket (the long explanation).' },
-              { id: 'sn-field-role', field: 'fieldRequesterRole', label: 'Requester Role Field', tip: 'A custom field that says what type of person submitted the ticket (e.g. manager, developer).' },
-            ] as const
-          ).map(({ id, field, label, tip }) => (
-            <div key={id}>
-              <label htmlFor={id} className="block text-xs font-medium text-gray-400 mb-1.5 flex items-center">
-                {label}
-                <InfoTip tip={tip} />
-              </label>
-              <DarkSelect
-                id={id}
-                value={formValues[field]}
-                onChange={(e) => handleFieldChange(field, e.target.value)}
-                disabled={isSaving}
-              >
-                {buildMappingFieldOptions(formValues[field]).map((opt) => (
-                  <option key={`${field}-${opt.fieldName}`} value={opt.fieldName}>
-                    {opt.fieldLabel} ({opt.fieldName})
-                  </option>
-                ))}
-              </DarkSelect>
-            </div>
-          ))}
-        </div>
+        {serviceNowFieldOptions.length === 0 && !isLoadingFieldOptions && (
+          <p className="text-xs text-gray-500 italic">Click &lsquo;Load fields from ServiceNow&rsquo; to see your available fields.</p>
+        )}
+        {serviceNowFieldOptions.length > 0 && (
+          <div className="max-h-72 overflow-y-auto space-y-1 pr-1">
+            {serviceNowFieldOptions.map((opt) => {
+              const isChecked = (formValues.selectedFields ?? []).some(f => f.fieldName === opt.fieldName);
+              const isInPipeline = (formValues.displayFieldNames ?? []).includes(opt.fieldName);
+              return (
+                <div key={opt.fieldName} className="flex items-center gap-3 px-2 py-1.5 rounded-lg hover:bg-gray-800 transition-colors">
+                  <input
+                    type="checkbox"
+                    id={`sn-field-${opt.fieldName}`}
+                    checked={isChecked}
+                    onChange={() => toggleSelectedField(opt.fieldName, opt.fieldLabel)}
+                    disabled={isSaving}
+                    className="h-4 w-4 rounded border-gray-600 bg-gray-900 text-cyan-500 focus:ring-cyan-500 disabled:opacity-50"
+                  />
+                  <label htmlFor={`sn-field-${opt.fieldName}`} className="flex-1 text-sm text-gray-200 cursor-pointer select-none">
+                    {opt.fieldLabel}
+                    <span className="ml-1.5 text-xs text-gray-500">({opt.fieldName})</span>
+                  </label>
+                  {isChecked && (
+                    <button
+                      type="button"
+                      onClick={() => toggleDisplayField(opt.fieldName)}
+                      disabled={isSaving}
+                      className={`text-xs px-2 py-0.5 rounded border transition-colors disabled:opacity-50 ${
+                        isInPipeline
+                          ? 'border-cyan-500 text-cyan-400 bg-cyan-500/10'
+                          : 'border-gray-600 text-gray-500 hover:border-gray-400 hover:text-gray-300'
+                      }`}
+                      title="Toggle display in pipeline cards"
+                    >
+                      Pipeline
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
       </SectionCard>
 
       <SectionCard

@@ -515,12 +515,14 @@ def _build_servicenow_payload(**overrides) -> dict:
         "poll_query_filter": "active=true",
         "poll_ticket_limit": 10,
         "request_timeout_seconds": 20,
-        "field_title": "short_description",
-        "field_description": "description",
-        "field_requester_role": "u_requester_role",
         "writeback_ready_comment": "DOR Met, proceed to dev",
         "writeback_ready_state": "2",
         "webhook_secret": "",
+        "selected_fields": [
+            {"field_name": "short_description", "field_label": "Short Description"},
+            {"field_name": "description", "field_label": "Description"},
+        ],
+        "display_field_names": ["short_description"],
     }
     payload.update(overrides)
     return payload
@@ -1155,8 +1157,8 @@ def test_build_live_scenario_payload_keeps_ready_path_context_when_description_f
         instance_url="https://example.service-now.com",
         username="admin",
         password="password",
-        field_title="short_description",
-        field_description="",
+        selected_fields=({"field_name": "short_description", "field_label": "Short Description"},),
+        display_field_names=("short_description",),
     )
 
     incident_payload = admin_console_api._build_live_scenario_ticket_payload(
@@ -1181,8 +1183,11 @@ def test_build_live_scenario_payload_includes_dor_ready_persona_and_constraints(
         instance_url="https://example.service-now.com",
         username="admin",
         password="password",
-        field_title="short_description",
-        field_description="description",
+        selected_fields=(
+            {"field_name": "short_description", "field_label": "Short Description"},
+            {"field_name": "description", "field_label": "Description"},
+        ),
+        display_field_names=("short_description",),
     )
 
     incident_payload = admin_console_api._build_live_scenario_ticket_payload(
@@ -1209,8 +1214,11 @@ def test_build_live_scenario_payload_hitl_path_is_vague_hello_world():
         instance_url="https://example.service-now.com",
         username="admin",
         password="password",
-        field_title="short_description",
-        field_description="description",
+        selected_fields=(
+            {"field_name": "short_description", "field_label": "Short Description"},
+            {"field_name": "description", "field_label": "Description"},
+        ),
+        display_field_names=("short_description",),
     )
 
     incident_payload = admin_console_api._build_live_scenario_ticket_payload(
@@ -1799,12 +1807,14 @@ def _build_workflow_full_definition_payload(
             "poll_query_filter": "active=true",
             "poll_ticket_limit": 5,
             "request_timeout_seconds": 20,
-            "field_title": "short_description",
-            "field_description": "description",
-            "field_requester_role": "u_requester_role",
             "writeback_ready_comment": "Ready to proceed",
             "writeback_ready_state": "2",
             "webhook_secret": "",
+            "selected_fields": [
+                {"field_name": "short_description", "field_label": "Short Description"},
+                {"field_name": "description", "field_label": "Description"},
+            ],
+            "display_field_names": ["short_description"],
         },
         "jira": {
             "base_url": "https://example.atlassian.net",

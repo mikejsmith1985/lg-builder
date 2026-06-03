@@ -85,9 +85,9 @@ export interface CreateWorkflowPayload {
 // ── System integration configuration types ────────────────────────────────
 
 /** Connection and polling settings for the ServiceNow ticket source */
-export interface ServiceNowAdditionalField {
-  fieldName: string;
-  displayLabel: string;
+export interface ServiceNowSelectedField {
+  fieldName: string;   // SNow API name — hidden from users
+  fieldLabel: string;  // SNow human label — displayed to users
 }
 
 export interface ServiceNowConfig {
@@ -99,13 +99,11 @@ export interface ServiceNowConfig {
   pollQueryFilter: string;
   pollTicketLimit: number;
   requestTimeoutSeconds: number;
-  fieldTitle: string;
-  fieldDescription: string;
-  fieldRequesterRole: string;
   writebackReadyComment: string;
   writebackReadyState: string;
   webhookSecret: string;
-  additionalFields: ServiceNowAdditionalField[];
+  selectedFields: ServiceNowSelectedField[];
+  displayFieldNames: string[];   // which fieldNames to show in pipeline cards
 }
 
 /** ServiceNow table field metadata used to render PO-friendly mapping dropdowns */

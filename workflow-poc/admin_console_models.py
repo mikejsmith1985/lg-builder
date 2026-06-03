@@ -465,28 +465,31 @@ class ServiceNowConnectionConfig:
     poll_query_filter: str = "active=true"
     poll_ticket_limit: int = 10
     request_timeout_seconds: int = 20
-    field_title: str = "short_description"
-    field_description: str = "description"
-    field_requester_role: str = "u_requester_role"
     writeback_ready_comment: str = "DOR Met, proceed to dev"
     writeback_ready_state: str = "2"
     webhook_secret: str = ""
-    # Additional arbitrary field mappings — each entry is {"field_name": <SNow API name>,
-    # "display_label": <human-readable label>}. These are passed to the AI alongside the
-    # three standard fields so it has richer ticket context (e.g. a link field, priority,
-    # impact, or any custom field the team added to their ServiceNow schema).
-    additional_fields: tuple = ()
+    # Fields the AI reads when processing a ticket. Each entry: {field_name, field_label}.
+    # field_name is the ServiceNow API field name (hidden from users); field_label is what SNow shows.
+    selected_fields: tuple = ()
+    # Which field_names from selected_fields to show in the pipeline/review queue cards.
+    display_field_names: tuple = ()
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize ServiceNow connection settings to JSON-friendly data."""
         raw = asdict(self)
-        raw["additional_fields"] = list(raw.get("additional_fields") or [])
+        raw["selected_fields"] = list(raw.get("selected_fields") or [])
+        raw["display_field_names"] = list(raw.get("display_field_names") or [])
         return raw
 
     @classmethod
     def from_dict(cls, payload: dict[str, Any]) -> ServiceNowConnectionConfig:
         """Rehydrate ServiceNow connection settings from a JSON-compatible payload."""
-        raw_extra = payload.get("additional_fields") or []
+        _DEFAULT_SELECTED_FIELDS = (
+            {"field_name": "short_description", "field_label": "Short Description"},
+            {"field_name": "description", "field_label": "Description"},
+        )
+        raw_selected = payload.get("selected_fields")
+        raw_display = payload.get("display_field_names")
         return cls(
             instance_url=str(payload["instance_url"]),
             username=str(payload["username"]),
@@ -495,16 +498,15 @@ class ServiceNowConnectionConfig:
             poll_query_filter=str(payload.get("poll_query_filter", "active=true")),
             poll_ticket_limit=int(payload.get("poll_ticket_limit", 10)),
             request_timeout_seconds=int(payload.get("request_timeout_seconds", 20)),
-            field_title=str(payload.get("field_title", "short_description")),
-            field_description=str(payload.get("field_description", "description")),
-            field_requester_role=str(payload.get("field_requester_role", "u_requester_role")),
             writeback_ready_comment=str(payload.get("writeback_ready_comment", "DOR Met, proceed to dev")),
             writeback_ready_state=str(payload.get("writeback_ready_state", "2")),
             webhook_secret=str(payload.get("webhook_secret", "")),
-            additional_fields=tuple(
-                {"field_name": str(f.get("field_name", "")), "display_label": str(f.get("display_label", ""))}
-                for f in raw_extra if isinstance(f, dict)
-            ),
+            selected_fields=tuple(
+                {"field_name": str(f.get("field_name", "")), "field_label": str(f.get("field_label", ""))}
+                for f in raw_selected if isinstance(f, dict)
+            ) if raw_selected else _DEFAULT_SELECTED_FIELDS,
+            display_field_names=tuple(str(n) for n in raw_display if n)
+            if raw_display else ("short_description",),
         )
 
 

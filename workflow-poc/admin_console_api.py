@@ -328,13 +328,11 @@ def _servicenow_to_response(config: ServiceNowConnectionConfig) -> ServiceNowCon
         poll_query_filter=config.poll_query_filter,
         poll_ticket_limit=config.poll_ticket_limit,
         request_timeout_seconds=config.request_timeout_seconds,
-        field_title=config.field_title,
-        field_description=config.field_description,
-        field_requester_role=config.field_requester_role,
         writeback_ready_comment=config.writeback_ready_comment,
         writeback_ready_state=config.writeback_ready_state,
         webhook_secret=MASKED_SECRET_SENTINEL if config.webhook_secret else "",
-        additional_fields=list(config.additional_fields),
+        selected_fields=list(config.selected_fields),
+        display_field_names=list(config.display_field_names),
     )
 
 
@@ -1232,9 +1230,20 @@ def _fetch_servicenow_table_fields(servicenow_config: ServiceNowConfig) -> list[
 
 def _build_live_scenario_ticket_payload(servicenow_config: ServiceNowConfig, scenario_name: str) -> dict[str, str]:
     """Build ServiceNow incident payload for deterministic PO-UAT scenarios."""
-    title_field_name = servicenow_config.field_title.strip()
-    description_field_name = servicenow_config.field_description.strip()
-    requester_role_field_name = servicenow_config.field_requester_role.strip()
+    # Derive title and description field names from selected_fields / display_field_names.
+    # Fall back to the classic SNow defaults when no config is present.
+    _selected = list(servicenow_config.selected_fields)
+    _display = list(servicenow_config.display_field_names)
+    if _selected:
+        title_field_name = (_display[0] if _display else _selected[0]["field_name"]).strip()
+        # Description = the first selected field that isn't the title field.
+        # If every selected field is the title field (i.e. only one field selected), there is no description mapping.
+        _desc_candidates = [f["field_name"] for f in _selected if f["field_name"] != title_field_name]
+        description_field_name = _desc_candidates[0].strip() if _desc_candidates else ""
+    else:
+        title_field_name = "short_description"
+        description_field_name = "description"
+    requester_role_field_name = "u_requester_role"
 
     # Both scenarios describe the SAME hello-world feature so the entire chain is coherent:
     # intake -> SimHITL PO answer -> build (writes hello_world.py) -> deploy -> the missing-'!'
@@ -1902,16 +1911,14 @@ async def update_servicenow_config(
         poll_query_filter=servicenow_request.poll_query_filter,
         poll_ticket_limit=servicenow_request.poll_ticket_limit,
         request_timeout_seconds=servicenow_request.request_timeout_seconds,
-        field_title=servicenow_request.field_title,
-        field_description=servicenow_request.field_description,
-        field_requester_role=servicenow_request.field_requester_role,
         writeback_ready_comment=servicenow_request.writeback_ready_comment,
         writeback_ready_state=servicenow_request.writeback_ready_state,
         webhook_secret=servicenow_request.webhook_secret,
-        additional_fields=tuple(
-            {"field_name": f.get("field_name", ""), "display_label": f.get("display_label", "")}
-            for f in (servicenow_request.additional_fields or [])
+        selected_fields=tuple(
+            {"field_name": f.get("field_name", ""), "field_label": f.get("field_label", "")}
+            for f in (servicenow_request.selected_fields or [])
         ),
+        display_field_names=tuple(servicenow_request.display_field_names or []),
     )
     updated_config = dataclasses.replace(active_config, servicenow=new_servicenow)
     store.upsert_full_config(updated_config)
@@ -2162,16 +2169,14 @@ async def update_workflow_full_definition(
             poll_query_filter=definition_request.servicenow.poll_query_filter,
             poll_ticket_limit=definition_request.servicenow.poll_ticket_limit,
             request_timeout_seconds=definition_request.servicenow.request_timeout_seconds,
-            field_title=definition_request.servicenow.field_title,
-            field_description=definition_request.servicenow.field_description,
-            field_requester_role=definition_request.servicenow.field_requester_role,
             writeback_ready_comment=definition_request.servicenow.writeback_ready_comment,
             writeback_ready_state=definition_request.servicenow.writeback_ready_state,
             webhook_secret=resolved_webhook_secret,
-            additional_fields=tuple(
-                {"field_name": f.get("field_name", ""), "display_label": f.get("display_label", "")}
-                for f in (definition_request.servicenow.additional_fields or [])
+            selected_fields=tuple(
+                {"field_name": f.get("field_name", ""), "field_label": f.get("field_label", "")}
+                for f in (definition_request.servicenow.selected_fields or [])
             ),
+            display_field_names=tuple(definition_request.servicenow.display_field_names or []),
         )
 
     # ── Jira — resolve credential sentinel before persisting ────────────────────

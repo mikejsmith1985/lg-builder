@@ -31,12 +31,14 @@ const { mockAdminConfig } = vi.hoisted(() => {
         pollQueryFilter: 'active=true',
         pollTicketLimit: 10,
         requestTimeoutSeconds: 20,
-        fieldTitle: 'short_description',
-        fieldDescription: 'description',
-        fieldRequesterRole: 'u_requester_role',
         writebackReadyComment: 'DOR Met, proceed to dev',
         writebackReadyState: '2',
         webhookSecret: '',
+        selectedFields: [
+          { fieldName: 'short_description', fieldLabel: 'Short Description' },
+          { fieldName: 'description', fieldLabel: 'Description' },
+        ],
+        displayFieldNames: ['short_description'],
       },
       jira: {
         baseUrl: 'https://example.atlassian.net',

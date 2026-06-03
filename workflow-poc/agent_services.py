@@ -92,12 +92,36 @@ class IntakeAgentService(BaseAgentService):
         try:
             logger.info(f"Processing intake for ticket {ticket_id}")
 
+            # Load selected_fields / display_field_names from the active admin config.
+            try:
+                from admin_console_store import AdminConsoleStore
+                _store = AdminConsoleStore()
+                _active_cfg = _store.get_active_config()
+                _sn_cfg = _active_cfg.servicenow if _active_cfg else None
+                _selected = list(_sn_cfg.selected_fields) if _sn_cfg and _sn_cfg.selected_fields else None
+                _display = list(_sn_cfg.display_field_names) if _sn_cfg and _sn_cfg.display_field_names else None
+            except Exception:
+                _selected = None
+                _display = None
+
             if shouldFetchRawData:
-                normalized_data = self.servicenow_adapter.fetch_and_normalize(ticket_id)
+                # Fetch raw payload then re-normalize with config-aware field selection.
+                try:
+                    from integration_adapters import create_service_now_record_client
+                    _api_client = create_service_now_record_client()
+                    _raw = _api_client.fetch_ticket(ticket_id)
+                    normalized_data = self.normalizer.normalize_ticket(
+                        _raw, selected_fields=_selected, display_field_names=_display
+                    )
+                except Exception:
+                    # Fallback: use adapter's built-in fetch_and_normalize (no config awareness).
+                    normalized_data = self.servicenow_adapter.fetch_and_normalize(ticket_id)
             else:
                 if not raw_ticket_payload:
                     raise ValueError("raw_ticket_payload is required when fetch_raw_data is False")
-                normalized_data = self.normalizer.normalize_ticket(raw_ticket_payload)
+                normalized_data = self.normalizer.normalize_ticket(
+                    raw_ticket_payload, selected_fields=_selected, display_field_names=_display
+                )
 
             logger.info(f"Successfully normalized ticket {ticket_id}")
 
