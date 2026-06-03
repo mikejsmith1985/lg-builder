@@ -44,6 +44,7 @@ from observability import WorkflowObservabilityTracer
 from runtime_env_bootstrap import ensure_live_integration_environment
 from schemas import BuildState, TicketState, WorkflowStatus
 from servicenow_integration import ServiceNowOutboundIntegration
+from workflow_triggers import WorkflowTrigger, run_trigger_cycle
 
 logger = logging.getLogger(__name__)
 
@@ -1156,6 +1157,105 @@ def _parse_arguments() -> argparse.Namespace:
     return parser.parse_args()
 
 
+class IntakeServiceNowTrigger:
+    """First-class trigger: poll every configured ServiceNow issue type for new tickets
+    and run each through the intake workflow.
+
+    Wraps the runner's existing per-issue-type poll + intake handoff exactly as it ran
+    when it was inlined in the loop — same dedup, same orchestrator call, same Build/Jira
+    handoffs — now behind the WorkflowTrigger contract so the runner can host it alongside
+    other triggers (e.g. the Phase 3 Jira-reached-Done close trigger).
+    """
+
+    name = "servicenow_intake"
+
+    def __init__(
+        self,
+        *,
+        issue_type_poll_configs: list[tuple[str, str]],
+        active_admin_console_config: "AdminConsoleConfig | None",
+        service_now_api_client: Any,
+        workflow_orchestrator: LangGraphWorkflowOrchestrator,
+        processed_ticket_identifiers: set[str],
+        auto_resume_not_ready: bool,
+        processed_ticket_registry: Any,
+        active_workflow_run_registry: Any,
+        resolved_checkpoint_directory: str,
+        poll_ticket_limit: int,
+        human_decision_wait_seconds: float,
+        max_auto_resume_attempts: int,
+        is_auto_reject_enabled: bool,
+        external_resolution_refresh: Any,
+        execution_log_store: Any,
+    ) -> None:
+        self._issue_type_poll_configs = issue_type_poll_configs
+        self._active_admin_console_config = active_admin_console_config
+        self._service_now_api_client = service_now_api_client
+        self._workflow_orchestrator = workflow_orchestrator
+        self._processed_ticket_identifiers = processed_ticket_identifiers
+        self._auto_resume_not_ready = auto_resume_not_ready
+        self._processed_ticket_registry = processed_ticket_registry
+        self._active_workflow_run_registry = active_workflow_run_registry
+        self._resolved_checkpoint_directory = resolved_checkpoint_directory
+        self._poll_ticket_limit = poll_ticket_limit
+        self._human_decision_wait_seconds = human_decision_wait_seconds
+        self._max_auto_resume_attempts = max_auto_resume_attempts
+        self._is_auto_reject_enabled = is_auto_reject_enabled
+        self._external_resolution_refresh = external_resolution_refresh
+        self._execution_log_store = execution_log_store
+
+    def is_enabled(self) -> bool:
+        return bool(self._issue_type_poll_configs)
+
+    async def run_cycle(self) -> list["ContinuousRunnerTicketOutcome"]:
+        # Poll ALL configured issue types each cycle.
+        all_completed_outcomes: list[ContinuousRunnerTicketOutcome] = []
+        for _issue_table, _issue_query in self._issue_type_poll_configs:
+            # Create a per-issue-type REST client with the correct table name.
+            # In MCP mode the table is passed via the query, not the client constructor,
+            # so we fall back to the default shared client when not in REST mode.
+            try:
+                from intake_logic import ServiceNowApiClient as _SnowApiClient
+                from integration_adapters import resolve_integration_mode as _resolve_mode, IntegrationMode as _IntMode
+                if _resolve_mode() == _IntMode.REST:
+                    _sn_credentials = (
+                        self._active_admin_console_config.servicenow
+                        if self._active_admin_console_config
+                        else None
+                    )
+                    _issue_client = _SnowApiClient(
+                        instance_url=_sn_credentials.instance_url if _sn_credentials else None,
+                        username=_sn_credentials.username if _sn_credentials else None,
+                        password=_sn_credentials.password if _sn_credentials else None,
+                        table_name=_issue_table,
+                    )
+                else:
+                    _issue_client = self._service_now_api_client
+            except Exception:
+                _issue_client = self._service_now_api_client
+            issue_outcomes = await run_single_poll_iteration(
+                service_now_api_client=_issue_client,
+                workflow_orchestrator=self._workflow_orchestrator,
+                processed_ticket_identifiers=self._processed_ticket_identifiers,
+                auto_resume_not_ready=self._auto_resume_not_ready,
+                processed_ticket_registry=self._processed_ticket_registry,
+                active_workflow_run_registry=self._active_workflow_run_registry,
+                checkpoint_directory=self._resolved_checkpoint_directory,
+                poll_ticket_limit=self._poll_ticket_limit,
+                poll_query_filter=_issue_query,
+                human_decision_wait_seconds=self._human_decision_wait_seconds,
+                max_auto_resume_attempts=self._max_auto_resume_attempts,
+                is_auto_reject_enabled=self._is_auto_reject_enabled,
+                external_resolution_refresh=self._external_resolution_refresh,
+            )
+            all_completed_outcomes.extend(issue_outcomes)
+        # Handoff 1: Intake → Build — auto-create build runs and notify Discord.
+        for completed_outcome in all_completed_outcomes:
+            _maybe_trigger_build_run(self._execution_log_store, completed_outcome)
+            _notify_jira_created(completed_outcome)
+        return all_completed_outcomes
+
+
 async def run_continuous_live_runner(
     poll_interval_seconds: float,
     auto_resume_not_ready: bool,
@@ -1290,6 +1390,29 @@ async def run_continuous_live_runner(
         logger.info("Langfuse generation tracing active — LLM call spans will be linked to workflow traces.")
     service_now_api_client = create_service_now_record_client()
 
+    # First-class triggers the runner hosts this session. Today there is one — the
+    # ServiceNow intake poll — but the loop drives them uniformly, so Phase 3's
+    # Jira-reached-Done close trigger slots in here without touching the loop.
+    configured_triggers: list[WorkflowTrigger] = [
+        IntakeServiceNowTrigger(
+            issue_type_poll_configs=effective_issue_type_poll_configs,
+            active_admin_console_config=active_admin_console_config,
+            service_now_api_client=service_now_api_client,
+            workflow_orchestrator=workflow_orchestrator,
+            processed_ticket_identifiers=processed_ticket_identifiers,
+            auto_resume_not_ready=auto_resume_not_ready,
+            processed_ticket_registry=processed_ticket_registry,
+            active_workflow_run_registry=active_workflow_run_registry,
+            resolved_checkpoint_directory=resolved_checkpoint_directory,
+            poll_ticket_limit=effective_poll_ticket_limit,
+            human_decision_wait_seconds=effective_human_timeout,
+            max_auto_resume_attempts=effective_max_retries,
+            is_auto_reject_enabled=store_is_auto_reject_enabled,
+            external_resolution_refresh=external_resolution_refresh,
+            execution_log_store=execution_log_store,
+        ),
+    ]
+
     print(
         f"Continuous live runner started (poll_interval_seconds={effective_poll_interval}, "
         f"human_wait_timeout_seconds={effective_human_timeout}, "
@@ -1400,47 +1523,13 @@ async def run_continuous_live_runner(
                     logger.warning("Checkpoint maintenance failed: %s", maintenance_error)
             poll_iteration_index += 1
             try:
-                # Poll ALL configured issue types each cycle.
-                all_completed_outcomes: list[ContinuousRunnerTicketOutcome] = []
-                for _issue_table, _issue_query in effective_issue_type_poll_configs:
-                    # Create a per-issue-type REST client with the correct table name.
-                    # In MCP mode the table is passed via the query, not the client constructor,
-                    # so we fall back to the default shared client when not in REST mode.
-                    try:
-                        from intake_logic import ServiceNowApiClient as _SnowApiClient
-                        from integration_adapters import resolve_integration_mode as _resolve_mode, IntegrationMode as _IntMode
-                        if _resolve_mode() == _IntMode.REST:
-                            _sn_credentials = active_admin_console_config.servicenow if active_admin_console_config else None
-                            _issue_client = _SnowApiClient(
-                                instance_url=_sn_credentials.instance_url if _sn_credentials else None,
-                                username=_sn_credentials.username if _sn_credentials else None,
-                                password=_sn_credentials.password if _sn_credentials else None,
-                                table_name=_issue_table,
-                            )
-                        else:
-                            _issue_client = service_now_api_client
-                    except Exception:
-                        _issue_client = service_now_api_client
-                    issue_outcomes = await run_single_poll_iteration(
-                        service_now_api_client=_issue_client,
-                        workflow_orchestrator=workflow_orchestrator,
-                        processed_ticket_identifiers=processed_ticket_identifiers,
-                        auto_resume_not_ready=auto_resume_not_ready,
-                        processed_ticket_registry=processed_ticket_registry,
-                        active_workflow_run_registry=active_workflow_run_registry,
-                        checkpoint_directory=resolved_checkpoint_directory,
-                        poll_ticket_limit=effective_poll_ticket_limit,
-                        poll_query_filter=_issue_query,
-                        human_decision_wait_seconds=effective_human_timeout,
-                        max_auto_resume_attempts=effective_max_retries,
-                        is_auto_reject_enabled=store_is_auto_reject_enabled,
-                        external_resolution_refresh=external_resolution_refresh,
-                    )
-                    all_completed_outcomes.extend(issue_outcomes)
-                # Handoff 1: Intake → Build — auto-create build runs and notify Discord.
-                for completed_outcome in all_completed_outcomes:
-                    _maybe_trigger_build_run(execution_log_store, completed_outcome)
-                    _notify_jira_created(completed_outcome)
+                # Run every configured trigger this cycle (each polls its own source and
+                # handles its items; one failing is surfaced and skipped so it never stops
+                # the others). The on_error callback preserves the operator-facing error line.
+                await run_trigger_cycle(
+                    configured_triggers,
+                    on_error=lambda _name, error: print(_create_runner_error_line(error)),
+                )
             except KeyboardInterrupt:
                 raise
             except Exception as polling_error:
