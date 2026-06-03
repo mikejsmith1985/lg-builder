@@ -11,6 +11,7 @@ import {
   getAvailableModels,
   getLangfuseConfig,
   saveLangfuseConfig,
+  testLangfuseConnection,
 } from '../api/client';
 import type {
   RuntimeExperienceConfig,
@@ -212,10 +213,11 @@ export default function Runtime() {
   const [isLoadingModels, setIsLoadingModels] = useState<boolean>(false);
   const [modelsErrorMessage, setModelsErrorMessage] = useState<string | null>(null);
 
-  const DEFAULT_LANGFUSE: LangfuseConfig = { isEnabled: false, publicKey: '', secretKey: '', host: 'https://cloud.langfuse.com', dashboardUrl: 'https://cloud.langfuse.com' };
+  const DEFAULT_LANGFUSE: LangfuseConfig = { isEnabled: true, publicKey: '', secretKey: '', host: 'https://cloud.langfuse.com', dashboardUrl: 'https://cloud.langfuse.com' };
   const [langfuseConfig, setLangfuseConfig] = useState<LangfuseConfig>(DEFAULT_LANGFUSE);
   const [isSavingLangfuse, setIsSavingLangfuse] = useState(false);
-  const [langfuseSaveStatus, setLangfuseSaveStatus] = useState<'idle' | 'saved' | 'error'>('idle');
+  const [langfuseSaveStatus, setLangfuseSaveStatus] = useState<'idle' | 'saved' | 'testing' | 'connected' | 'bad_keys' | 'error'>('idle');
+  const [langfuseTestMessage, setLangfuseTestMessage] = useState('');
 
   const configuredModelName = runtimeConfig.aiRuntime.modelName.trim();
   const modelOptionNames = configuredModelName && !availableModels.includes(configuredModelName)
@@ -346,11 +348,24 @@ export default function Runtime() {
   const handleSaveLangfuse = async () => {
     setIsSavingLangfuse(true);
     setLangfuseSaveStatus('idle');
+    setLangfuseTestMessage('');
     try {
       const saved = await saveLangfuseConfig(langfuseConfig);
       setLangfuseConfig(saved);
-      setLangfuseSaveStatus('saved');
-      setTimeout(() => setLangfuseSaveStatus('idle'), 3500);
+      // Auto-test connectivity after saving so the operator gets immediate feedback.
+      if (langfuseConfig.publicKey && langfuseConfig.secretKey) {
+        setLangfuseSaveStatus('testing');
+        try {
+          const result = await testLangfuseConnection();
+          setLangfuseTestMessage(result.message);
+          setLangfuseSaveStatus(result.success ? 'connected' : 'bad_keys');
+        } catch {
+          setLangfuseSaveStatus('saved');
+        }
+      } else {
+        setLangfuseSaveStatus('saved');
+        setTimeout(() => setLangfuseSaveStatus('idle'), 3000);
+      }
     } catch {
       setLangfuseSaveStatus('error');
     } finally {
@@ -898,10 +913,19 @@ export default function Runtime() {
             disabled={isSavingLangfuse}
             className="px-4 py-2 rounded-lg text-sm font-semibold bg-cyan-500 hover:bg-cyan-400 text-gray-950 transition-colors disabled:opacity-50"
           >
-            {isSavingLangfuse ? 'Saving…' : 'Save Langfuse Settings'}
+            {isSavingLangfuse ? 'Saving…' : langfuseSaveStatus === 'testing' ? 'Testing…' : 'Save & Verify'}
           </button>
           {langfuseSaveStatus === 'saved' && (
-            <span className="text-sm text-emerald-400">✓ Saved — set WORKFLOW_OBSERVABILITY_PROVIDER=langfuse in your env to activate</span>
+            <span className="text-sm text-emerald-400">✓ Settings saved</span>
+          )}
+          {langfuseSaveStatus === 'testing' && (
+            <span className="text-sm text-gray-400 animate-pulse">Checking connection…</span>
+          )}
+          {langfuseSaveStatus === 'connected' && (
+            <span className="text-sm text-emerald-400">✓ Connected — {langfuseTestMessage}</span>
+          )}
+          {langfuseSaveStatus === 'bad_keys' && (
+            <span className="text-sm text-rose-400">✗ {langfuseTestMessage}</span>
           )}
           {langfuseSaveStatus === 'error' && (
             <span className="text-sm text-rose-400">Save failed — check the console</span>

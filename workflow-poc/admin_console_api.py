@@ -1993,6 +1993,39 @@ def _langfuse_to_response(cfg: LangfuseConfig) -> LangfuseConfigResponse:
     )
 
 
+@app.post("/api/config/test-langfuse", response_model=ConnectionTestResponse)
+async def test_langfuse_connection(store: StoreDep) -> ConnectionTestResponse:
+    """Verify the stored Langfuse credentials by hitting the projects API endpoint.
+
+    Uses the stored keys (saved via PUT /api/config/langfuse) so the operator
+    doesn't need to re-enter them.  Returns 400 when no keys are configured yet.
+    """
+    logger.info("POST /api/config/test-langfuse")
+    active_config = store.get_active_config()
+    if active_config is None or active_config.langfuse is None or not active_config.langfuse.public_key:
+        raise HTTPException(status_code=400, detail="No Langfuse credentials configured. Save settings first.")
+
+    lf = active_config.langfuse
+    host = (lf.host or "https://cloud.langfuse.com").rstrip("/")
+    url = f"{host}/api/public/projects"
+    credentials = base64.b64encode(f"{lf.public_key}:{lf.secret_key}".encode()).decode()
+    http_request = urllib.request.Request(
+        url,
+        headers={"Authorization": f"Basic {credentials}", "Accept": "application/json"},
+        method="GET",
+    )
+    try:
+        with urllib.request.urlopen(http_request, timeout=10) as resp:
+            http_status = resp.status
+        return ConnectionTestResponse(is_reachable=True, status_message="Connected — Langfuse keys are valid.", http_status_code=http_status)
+    except urllib.error.HTTPError as http_err:
+        if http_err.code == 401:
+            return ConnectionTestResponse(is_reachable=False, status_message="Invalid keys — Langfuse returned 401 Unauthorized. Double-check your public and secret keys.", http_status_code=http_err.code)
+        return ConnectionTestResponse(is_reachable=False, status_message=f"Langfuse returned HTTP {http_err.code}.", http_status_code=http_err.code)
+    except Exception as conn_err:
+        return ConnectionTestResponse(is_reachable=False, status_message=f"Could not reach Langfuse at {host}: {conn_err}", http_status_code=None)
+
+
 @app.put("/api/config/runner", response_model=RunnerConfigResponse)
 async def update_runner_config(
     runner_request: RunnerConfigRequest, store: StoreDep

@@ -883,6 +883,17 @@ export async function saveLangfuseConfig(config: LangfuseConfig): Promise<Langfu
   return mapLangfuseFromApi(response.data);
 }
 
+/** Tests the stored Langfuse credentials by hitting the Langfuse projects API. */
+export async function testLangfuseConnection(): Promise<{ success: boolean; message: string }> {
+  const response = await httpClient.post<{ is_reachable?: boolean; status_message?: string }>(
+    '/config/test-langfuse',
+  );
+  return {
+    success: response.data.is_reachable !== false,
+    message: response.data.status_message ?? '',
+  };
+}
+
 function mapLangfuseFromApi(raw: Record<string, unknown>): LangfuseConfig {
   return {
     isEnabled: Boolean(raw['is_enabled'] ?? false),
