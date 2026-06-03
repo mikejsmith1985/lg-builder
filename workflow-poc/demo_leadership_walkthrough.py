@@ -34,8 +34,8 @@ class DemoJiraIssueCreator:
     def __init__(self):
         self.issue_counter = 0
 
-    def create_issue_from_workflow(self, jira_content, normalized_ticket, project_key):
-        del jira_content, normalized_ticket, project_key
+    def create_issue_from_workflow(self, jira_content, normalized_ticket, project_key, field_configs=None):
+        del jira_content, normalized_ticket, project_key, field_configs
         self.issue_counter += 1
         jira_issue_id = f"INT-DEMO-{self.issue_counter}"
         return {

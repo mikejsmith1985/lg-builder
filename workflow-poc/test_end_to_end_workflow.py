@@ -19,8 +19,8 @@ class StubJiraIssueCreator:
     def __init__(self):
         self.created_issue_count = 0
 
-    def create_issue_from_workflow(self, jira_content, normalized_ticket, project_key):
-        del jira_content, normalized_ticket, project_key
+    def create_issue_from_workflow(self, jira_content, normalized_ticket, project_key, field_configs=None):
+        del jira_content, normalized_ticket, project_key, field_configs
         self.created_issue_count += 1
         issue_number = 900 + self.created_issue_count
         jira_issue_id = f"INT-{issue_number}"

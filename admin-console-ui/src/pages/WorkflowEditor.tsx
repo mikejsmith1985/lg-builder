@@ -16,10 +16,13 @@ import type {
 import TemplateGallery from '../components/TemplateGallery';
 import { IntakeStepCard } from '../components/step-cards/IntakeStepCard';
 import { ValidationStepCard } from '../components/step-cards/ValidationStepCard';
-import { GapAnalysisStepCard } from '../components/step-cards/GapAnalysisStepCard';
-import { HitlPauseStepCard } from '../components/step-cards/HitlPauseStepCard';
-import { JiraCreateStepCard } from '../components/step-cards/JiraCreateStepCard';
-import { ServiceNowWritebackStepCard } from '../components/step-cards/ServiceNowWritebackStepCard';
+import {
+  OPTIONAL_STEP_IDS,
+  OPTIONAL_STEP_CATALOG,
+  CONNECTOR_LABELS,
+  getOptionalStepDescriptor,
+  type ConnectorKind,
+} from '../config/optionalStepCatalog';
 import WorkflowDiagramPreview from './WorkflowDiagramPreview';
 
 // ── Defaults ─────────────────────────────────────────────────────────────────
@@ -68,11 +71,8 @@ function configToDraft(config: AdminConsoleConfig): WorkflowFullDefinitionPayloa
   };
 }
 
-// ── Optional step ID list (used for ordering / move logic) ────────────────────
-
-const OPTIONAL_STEP_IDS: WorkflowStepId[] = [
-  'gap_analysis', 'hitl_pause', 'jira_create', 'servicenow_writeback',
-];
+// OPTIONAL_STEP_IDS now comes from the step catalog (config/optionalStepCatalog) — the
+// single source of truth for which optional steps exist, in what order, and how they render.
 
 // ── Blueprint mutation helpers ────────────────────────────────────────────────
 
@@ -209,20 +209,11 @@ function OptionalStepCard({ stepId, draft, setDraft, optionalSteps, expandedCard
     isExpanded: expandedCards.has(stepId), onToggleExpand: () => toggleExpand(stepId),
   };
 
-  if (stepId === 'gap_analysis') return <GapAnalysisStepCard {...sharedProps} />;
-  if (stepId === 'hitl_pause') return <HitlPauseStepCard {...sharedProps} />;
-  if (stepId === 'servicenow_writeback') return <ServiceNowWritebackStepCard {...sharedProps} />;
-  if (stepId === 'jira_create') {
-    return (
-      <JiraCreateStepCard
-        {...sharedProps} isSaving={isSaving}
-        jira={draft.jira ?? undefined}
-        onChange={(cfg: JiraConfig) => setDraft((prev) => ({ ...prev, jira: cfg }))}
-        snowFields={draft.servicenow?.issueTypes?.[0]?.selectedFields ?? []}
-      />
-    );
-  }
-  return null;
+  // Card lookup via the catalog — no if/else dispatch. Each descriptor knows how to wire
+  // its own (possibly connector-specific) props.
+  const descriptor = getOptionalStepDescriptor(stepId);
+  if (!descriptor) return null;
+  return <>{descriptor.render({ sharedProps, draft, setDraft, isSaving })}</>;
 }
 
 // ── Save-as-template inline form ──────────────────────────────────────────────
@@ -456,20 +447,35 @@ export default function WorkflowEditor() {
             />
           ))}
 
-          {/* Add optional steps that aren't in the pipeline yet */}
-          {OPTIONAL_STEP_IDS.some((id) => !draft.blueprint.pipelineSteps.includes(id)) && (
-            <div className="flex flex-wrap gap-2 pt-1">
-              <p className="w-full text-xs text-gray-500">Add optional steps:</p>
-              {OPTIONAL_STEP_IDS.filter((id) => !draft.blueprint.pipelineSteps.includes(id)).map((id) => (
-                <button
-                  key={id} type="button"
-                  onClick={() => setDraft((prev) => addStep(prev, id))}
-                  disabled={isSaving}
-                  className="text-xs px-3 py-1.5 bg-gray-800 border border-gray-700 text-gray-300 rounded-lg hover:bg-gray-700 disabled:opacity-50 transition-colors"
-                >
-                  + {id.replace(/_/g, ' ')}
-                </button>
-              ))}
+          {/* Add optional steps that aren't in the pipeline yet — grouped by the system
+              (connector) they act on, with friendly labels, so non-technical authors can
+              see at a glance what each step talks to. */}
+          {OPTIONAL_STEP_CATALOG.some((d) => !draft.blueprint.pipelineSteps.includes(d.stepId)) && (
+            <div className="space-y-2 pt-1">
+              <p className="text-xs text-gray-500">Add optional steps:</p>
+              {(['servicenow', 'jira', 'internal'] as ConnectorKind[]).map((connector) => {
+                const available = OPTIONAL_STEP_CATALOG.filter(
+                  (d) => d.connectorKind === connector && !draft.blueprint.pipelineSteps.includes(d.stepId),
+                );
+                if (available.length === 0) return null;
+                return (
+                  <div key={connector} className="flex flex-wrap items-center gap-2">
+                    <span className="text-[10px] uppercase tracking-wide text-gray-500 w-20 shrink-0">
+                      {CONNECTOR_LABELS[connector]}
+                    </span>
+                    {available.map((d) => (
+                      <button
+                        key={d.stepId} type="button"
+                        onClick={() => setDraft((prev) => addStep(prev, d.stepId))}
+                        disabled={isSaving}
+                        className="text-xs px-3 py-1.5 bg-gray-800 border border-gray-700 text-gray-300 rounded-lg hover:bg-gray-700 disabled:opacity-50 transition-colors"
+                      >
+                        + {d.label}
+                      </button>
+                    ))}
+                  </div>
+                );
+              })}
             </div>
           )}
 

@@ -716,8 +716,8 @@ class TestJiraAgentService:
         service = JiraAgentService(config)
 
         class StubJiraAdapter:
-            def create_issue_from_workflow(self, jira_content, normalized_ticket, project_key):
-                del jira_content, normalized_ticket
+            def create_issue_from_workflow(self, jira_content, normalized_ticket, project_key, field_configs=None):
+                del jira_content, normalized_ticket, field_configs
                 return {
                     "jira_issue_id": "INT-342",
                     "jira_issue_url": "https://example.atlassian.net/browse/INT-342",

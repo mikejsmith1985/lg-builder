@@ -24,21 +24,18 @@ DEFAULT_CHECKPOINT_DIRECTORY = ".hitl_checkpoints"
 LEGACY_HUMAN_WAIT_TIMEOUT_SECONDS = 300.0
 LEGACY_MAX_AUTO_RESUME_ATTEMPTS = 3
 DEFAULT_STORAGE_FILE_NAME = "admin_console.sqlite3"
-WORKFLOW_STEP_INTAKE = "intake"
-WORKFLOW_STEP_VALIDATION = "validation"
-WORKFLOW_STEP_GAP_ANALYSIS = "gap_analysis"
-WORKFLOW_STEP_HITL_PAUSE = "hitl_pause"
-WORKFLOW_STEP_JIRA_CREATE = "jira_create"
-WORKFLOW_STEP_SERVICENOW_WRITEBACK = "servicenow_writeback"
-ALLOWED_WORKFLOW_STEP_IDS = frozenset(
-    {
-        WORKFLOW_STEP_INTAKE,
-        WORKFLOW_STEP_VALIDATION,
-        WORKFLOW_STEP_GAP_ANALYSIS,
-        WORKFLOW_STEP_HITL_PAUSE,
-        WORKFLOW_STEP_JIRA_CREATE,
-        WORKFLOW_STEP_SERVICENOW_WRITEBACK,
-    }
+# The intake-workflow step IDs and the allowed-set now live in workflow_step_catalog
+# (the single source of truth). Re-exported here so the many modules that historically
+# did `from admin_console_models import WORKFLOW_STEP_INTAKE, ALLOWED_WORKFLOW_STEP_IDS`
+# keep working unchanged.
+from workflow_step_catalog import (  # noqa: E402
+    WORKFLOW_STEP_INTAKE,
+    WORKFLOW_STEP_VALIDATION,
+    WORKFLOW_STEP_GAP_ANALYSIS,
+    WORKFLOW_STEP_HITL_PAUSE,
+    WORKFLOW_STEP_JIRA_CREATE,
+    WORKFLOW_STEP_SERVICENOW_WRITEBACK,
+    ALLOWED_WORKFLOW_STEP_IDS,
 )
 
 

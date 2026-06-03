@@ -44,6 +44,7 @@ from admin_console_models import (
     WorkflowBlueprintConfig,
     WorkflowExecutionLogEntry,
 )
+from workflow_step_catalog import STEP_CATALOG, step_node_mapping
 from schemas import (
     GapAnalysisResult,
     JiraContent,
@@ -450,14 +451,10 @@ class LangGraphWorkflowOrchestrator:
         )
 
     def _create_compiled_workflow_graph(self):
-        step_id_to_node_name = {
-            WORKFLOW_STEP_INTAKE: "intake_node",
-            WORKFLOW_STEP_VALIDATION: "validation_node",
-            WORKFLOW_STEP_GAP_ANALYSIS: "gap_analysis_node",
-            WORKFLOW_STEP_HITL_PAUSE: "hitl_pause_node",
-            WORKFLOW_STEP_JIRA_CREATE: "jira_create_node",
-            WORKFLOW_STEP_SERVICENOW_WRITEBACK: "servicenow_writeback_node",
-        }
+        # Node identity and wiring are derived from the single-source-of-truth step
+        # catalog: each catalog step contributes one graph node bound to its node method.
+        # Adding a step is a catalog entry + its node method — no edits here.
+        step_id_to_node_name = step_node_mapping()
         ready_path_node_names = [
             step_id_to_node_name[step_id]
             for step_id in self.workflow_blueprint.ready_path_steps
@@ -469,12 +466,9 @@ class LangGraphWorkflowOrchestrator:
             if step_id in step_id_to_node_name
         ]
         workflow_graph = StateGraph(OrchestrationGraphState)
-        workflow_graph.add_node("intake_node", self._run_graph_intake_node)
-        workflow_graph.add_node("validation_node", self._run_graph_validation_node)
-        workflow_graph.add_node("gap_analysis_node", self._run_graph_gap_analysis_node)
-        workflow_graph.add_node("hitl_pause_node", self._run_graph_hitl_pause_node)
-        workflow_graph.add_node("jira_create_node", self._run_graph_jira_create_node)
-        workflow_graph.add_node("servicenow_writeback_node", self._run_graph_servicenow_writeback_node)
+        for descriptor in STEP_CATALOG.values():
+            workflow_graph.add_node(descriptor.node_name, getattr(self, descriptor.node_method))
+        # Control nodes are not configurable steps, so they stay hardwired.
         workflow_graph.add_node("error_node", self._run_graph_error_node)
         workflow_graph.add_node("blocked_node", self._run_graph_blocked_node)
         workflow_graph.set_entry_point("intake_node")

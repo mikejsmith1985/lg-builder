@@ -114,6 +114,7 @@ from admin_console_models import (
     WorkflowStopResponse,
     WorkflowWatcherDefinition,
 )
+from workflow_step_catalog import LOCKED_STEP_IDS_IN_ORDER, is_locked_step
 from admin_console_store import AdminConsoleStore, resolve_default_database_path
 from sim_hitl_e2e import SIM_HITL_E2E_CORRELATION_ID
 
@@ -668,10 +669,14 @@ def _validate_workflow_blueprint_payload(workflow_blueprint: WorkflowBlueprintCo
             raise ValueError(f"{field_name} contains unknown step IDs: {', '.join(unknown_steps)}.")
         _validate_no_duplicates(step_list, field_name)
 
-    if WORKFLOW_STEP_INTAKE not in pipeline_steps or WORKFLOW_STEP_VALIDATION not in pipeline_steps:
+    # Locked steps and their required head-of-pipeline order are derived from the step
+    # catalog (the single source of truth) rather than hardcoded here.
+    locked_steps_in_order = LOCKED_STEP_IDS_IN_ORDER
+    missing_locked = [step_id for step_id in locked_steps_in_order if step_id not in pipeline_steps]
+    if missing_locked:
         raise ValueError("pipeline_steps must include required locked steps: intake and validation.")
 
-    if len(pipeline_steps) < 2 or pipeline_steps[0] != WORKFLOW_STEP_INTAKE or pipeline_steps[1] != WORKFLOW_STEP_VALIDATION:
+    if pipeline_steps[: len(locked_steps_in_order)] != locked_steps_in_order:
         raise ValueError("pipeline_steps must start with intake then validation in locked order.")
 
     pipeline_step_set = set(pipeline_steps)
@@ -679,9 +684,11 @@ def _validate_workflow_blueprint_payload(workflow_blueprint: WorkflowBlueprintCo
         raise ValueError("ready_path_steps must be a subset of pipeline_steps.")
     if not set(not_ready_path_steps).issubset(pipeline_step_set):
         raise ValueError("not_ready_path_steps must be a subset of pipeline_steps.")
-    if WORKFLOW_STEP_INTAKE in ready_path_steps or WORKFLOW_STEP_VALIDATION in ready_path_steps:
+    locked_in_ready = [s for s in ready_path_steps if is_locked_step(s)]
+    if locked_in_ready:
         raise ValueError("ready_path_steps cannot include locked intake or validation steps.")
-    if WORKFLOW_STEP_INTAKE in not_ready_path_steps or WORKFLOW_STEP_VALIDATION in not_ready_path_steps:
+    locked_in_not_ready = [s for s in not_ready_path_steps if is_locked_step(s)]
+    if locked_in_not_ready:
         raise ValueError("not_ready_path_steps cannot include locked intake or validation steps.")
 
     is_ready_completion_path_valid = _has_ordered_step_sequence(

@@ -29,8 +29,10 @@ class FakeJiraIssueCreator:
         jira_content: dict[str, Any],
         normalized_ticket: dict[str, Any],
         project_key: Optional[str] = None,
+        field_configs: Optional[list] = None,
     ) -> dict[str, Any]:
         """Produce a fake but well-formed issue-creation result for the given content."""
+        del field_configs  # fake ignores per-field overrides; real creator applies them
         self._created_issue_count += 1
         resolved_project_key = project_key or self._default_project_key
         issue_id = f"{resolved_project_key}-{self._created_issue_count}"
