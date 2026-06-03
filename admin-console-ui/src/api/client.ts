@@ -402,24 +402,36 @@ export async function getJiraFieldOptions(
   issueType: string,
   credentials?: { baseUrl: string; username: string; apiToken: string },
 ): Promise<JiraFieldOption[]> {
-  const response = await httpClient.post<Array<Record<string, unknown>>>(
-    '/config/jira/fields',
-    {
-      project: projectKey,
-      issuetype: issueType,
-      // Pass credentials so discovery works before the config is saved.
-      // The backend ignores api_token when it equals the masked sentinel '***'.
-      base_url: credentials?.baseUrl ?? '',
-      username: credentials?.username ?? '',
-      api_token: credentials?.apiToken ?? '',
-    },
-  );
-  return response.data.map((f) => ({
-    fieldKey: String(f['field_key'] ?? ''),
-    fieldLabel: String(f['field_label'] ?? ''),
-    isRequired: Boolean(f['is_required'] ?? false),
-    fieldType: String(f['field_type'] ?? 'string'),
-  }));
+  try {
+    const response = await httpClient.post<Array<Record<string, unknown>>>(
+      '/config/jira/fields',
+      {
+        project: projectKey,
+        issuetype: issueType,
+        // Pass credentials so discovery works before the config is saved.
+        // The backend ignores api_token when it equals the masked sentinel '***'.
+        base_url: credentials?.baseUrl ?? '',
+        username: credentials?.username ?? '',
+        api_token: credentials?.apiToken ?? '',
+      },
+    );
+    return response.data.map((f) => ({
+      fieldKey: String(f['field_key'] ?? ''),
+      fieldLabel: String(f['field_label'] ?? ''),
+      isRequired: Boolean(f['is_required'] ?? false),
+      fieldType: String(f['field_type'] ?? 'string'),
+    }));
+  } catch (error) {
+    // Surface the backend's actionable 'detail' message (e.g. "enter your API token")
+    // instead of axios's generic "Request failed with status code 400".
+    if (axios.isAxiosError(error)) {
+      const detail = error.response?.data?.detail;
+      if (typeof detail === 'string' && detail) {
+        throw new Error(detail);
+      }
+    }
+    throw error;
+  }
 }
 
 /** Maps a runner config from the API's snake_case shape to our TypeScript interface */

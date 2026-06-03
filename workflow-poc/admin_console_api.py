@@ -2185,6 +2185,24 @@ async def get_jira_fields(
         resolved_username = active_config.jira.username
         resolved_token = active_config.jira.api_token
 
+    # The stored token can itself be the masked sentinel (saved before a real token was ever
+    # entered). Calling Jira with '***' returns an empty result and a misleading 200, so guard
+    # it here and tell the operator exactly what to do instead of failing silently.
+    if not resolved_token or resolved_token == MASKED_SECRET_SENTINEL:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                "No valid Jira API token is available. Enter your Jira API token in the API Token "
+                "field above, then click 'Load fields from Jira' (the saved token is masked and "
+                "cannot be reused for discovery)."
+            ),
+        )
+    if not resolved_username:
+        raise HTTPException(
+            status_code=400,
+            detail="No Jira username is available. Enter your Jira username/email in the form, then load fields.",
+        )
+
     base_url = resolved_base_url
     credentials_bytes = f"{resolved_username}:{resolved_token}".encode("utf-8")
     auth_header = "Basic " + base64.b64encode(credentials_bytes).decode("ascii")
@@ -2228,12 +2246,38 @@ async def get_jira_fields(
                     ],
                     key=lambda f: f["field_label"].lower(),
                 )
-    except (urllib.error.HTTPError, urllib.error.URLError, Exception) as err:
+    except urllib.error.HTTPError as http_err:
+        # Surface auth/permission problems clearly rather than as a generic 502.
+        if http_err.code in (401, 403):
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    "Jira rejected the credentials (HTTP "
+                    f"{http_err.code}). Check the username/email and API token, then load fields again."
+                ),
+            ) from http_err
+        logger.error("Jira createmeta field discovery failed: %s", http_err)
+        raise HTTPException(
+            status_code=502,
+            detail=f"Could not retrieve Jira field metadata: {http_err}",
+        ) from http_err
+    except (urllib.error.URLError, Exception) as err:
         logger.error("Jira createmeta field discovery failed: %s", err)
         raise HTTPException(
             status_code=502,
             detail=f"Could not retrieve Jira field metadata: {err}",
         ) from err
+
+    # A valid call that returns nothing usually means the project key or issue type is wrong —
+    # tell the operator instead of silently rendering an empty list (the 'no error' symptom).
+    if not fields_data:
+        raise HTTPException(
+            status_code=404,
+            detail=(
+                f"No fields found for project '{project}' and issue type '{issuetype}'. "
+                "Double-check the Project Key and Issue Type match your Jira project exactly."
+            ),
+        )
 
     return [JiraFieldOptionResponse(**f) for f in fields_data]
 

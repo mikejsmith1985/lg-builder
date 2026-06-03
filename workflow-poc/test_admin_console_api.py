@@ -1072,6 +1072,32 @@ def test_test_jira_with_saved_config_returns_connection_result(test_client_and_s
     assert "status_message" in result
 
 
+def test_jira_fields_no_credentials_returns_clear_400(test_client_and_store):
+    """GIVEN no Jira config and no token in the body WHEN loading fields THEN a clear 400 (not a silent empty 200)."""
+    api_client, _ = test_client_and_store
+    response = api_client.post(
+        "/api/config/jira/fields",
+        json={"project": "SBRO", "issuetype": "Story", "base_url": "", "username": "", "api_token": ""},
+    )
+    assert response.status_code == 400
+    assert "Jira" in response.json()["detail"]
+
+
+def test_jira_fields_masked_stored_token_returns_actionable_400(test_client_and_store):
+    """GIVEN a saved Jira config whose token is the masked sentinel AND a masked token in the body
+    WHEN loading fields THEN a clear, actionable 400 — never a silent empty 200 (the reported bug)."""
+    api_client, _ = test_client_and_store
+    # Reproduce the bug state: stored token is the masked sentinel '***'.
+    api_client.put("/api/config/jira", json=_build_jira_payload(api_token="***"))
+    response = api_client.post(
+        "/api/config/jira/fields",
+        json={"project": "SBRO", "issuetype": "Story", "base_url": "", "username": "", "api_token": "***"},
+    )
+    assert response.status_code == 400
+    detail = response.json()["detail"]
+    assert "API token" in detail  # tells the operator exactly what to do
+
+
 def test_test_notification_for_nonexistent_channel_returns_404(test_client_and_store):
     """GIVEN no channel with the given name WHEN testing notification THEN 404 is returned."""
     api_client, _ = test_client_and_store
