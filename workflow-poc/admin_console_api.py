@@ -45,6 +45,7 @@ from admin_console_api_models import (
     JiraFieldConfigResponse,
     JiraFieldDiscoveryRequest,
     JiraFieldOptionResponse,
+    SaveCustomTemplateRequest,
     JiraFieldMappingEntryModel,
     NotificationChannelRequest,
     NotificationChannelResponse,
@@ -1801,7 +1802,21 @@ async def get_full_config(store: StoreDep) -> FullConfigResponse:
 async def list_workflow_templates(store: StoreDep) -> list[WorkflowTemplateResponse]:
     """List the pre-built workflow templates available in the Template Gallery."""
     logger.info("GET /api/config/workflow-templates")
-    return [
+    active_config = store.get_active_config()
+    custom_responses = []
+    if active_config:
+        for ct in active_config.custom_templates:
+            custom_responses.append(
+                WorkflowTemplateResponse(
+                    template_id=str(ct.get("id", "")),
+                    name=str(ct.get("name", "Unnamed")),
+                    category="Custom",
+                    description=str(ct.get("description", "")),
+                    icon=str(ct.get("icon", "📋")),
+                    is_builtin=False,
+                )
+            )
+    builtin_responses = [
         WorkflowTemplateResponse(
             template_id=template.template_id,
             name=template.name,
@@ -1812,6 +1827,70 @@ async def list_workflow_templates(store: StoreDep) -> list[WorkflowTemplateRespo
         )
         for template in store.list_workflow_templates()
     ]
+    return custom_responses + builtin_responses
+
+
+@app.post("/api/config/workflow-templates/custom", response_model=WorkflowTemplateResponse)
+async def save_custom_template(
+    request: SaveCustomTemplateRequest, store: StoreDep
+) -> WorkflowTemplateResponse:
+    """Save the current active workflow configuration as a named custom template.
+
+    Snapshots the full configuration minus raw credential values (passwords/tokens are
+    stored as the masked sentinel so they are never written into the template store).
+    The snapshot is written into custom_templates on the active AdminConsoleConfig.
+    """
+    logger.info("POST /api/config/workflow-templates/custom — name=%s", request.name)
+    active_config = _get_or_create_default_full_config(store)
+
+    # Build the config snapshot — serialize everything, then mask credentials so the
+    # template is safe to apply to any environment without leaking secrets.
+    snapshot = active_config.to_dict()
+    if snapshot.get("jira"):
+        snapshot["jira"]["api_token"] = MASKED_SECRET_SENTINEL
+    if snapshot.get("servicenow"):
+        for it in snapshot["servicenow"].get("issue_types", []):
+            pass  # SNow credentials live at the top level; mask them below
+        snapshot["servicenow"]["password"] = MASKED_SECRET_SENTINEL
+        snapshot["servicenow"]["webhook_secret"] = MASKED_SECRET_SENTINEL if snapshot["servicenow"].get("webhook_secret") else ""
+    # Strip the custom_templates list from the snapshot to avoid recursive nesting.
+    snapshot.pop("custom_templates", None)
+
+    import uuid as _uuid
+    new_template: dict[str, Any] = {
+        "id": f"cust_{_uuid.uuid4().hex[:12]}",
+        "name": request.name,
+        "description": request.description,
+        "icon": request.icon,
+        "category": "Custom",
+        "config_snapshot": snapshot,
+    }
+
+    updated_templates = list(active_config.custom_templates) + [new_template]
+    updated_config = dataclasses.replace(active_config, custom_templates=updated_templates)
+    store.upsert_full_config(updated_config)
+
+    return WorkflowTemplateResponse(
+        template_id=new_template["id"],
+        name=new_template["name"],
+        category="Custom",
+        description=new_template["description"],
+        icon=new_template["icon"],
+        is_builtin=False,
+    )
+
+
+@app.delete("/api/config/workflow-templates/custom/{template_id}", status_code=204)
+async def delete_custom_template(template_id: str, store: StoreDep) -> None:
+    """Delete a custom template by its ID."""
+    logger.info("DELETE /api/config/workflow-templates/custom/%s", template_id)
+    active_config = store.get_active_config()
+    if active_config is None:
+        raise HTTPException(status_code=404, detail="No active configuration found.")
+    updated = [ct for ct in active_config.custom_templates if ct.get("id") != template_id]
+    if len(updated) == len(active_config.custom_templates):
+        raise HTTPException(status_code=404, detail=f"Custom template '{template_id}' not found.")
+    store.upsert_full_config(dataclasses.replace(active_config, custom_templates=updated))
 
 
 @app.post("/api/config/workflow-templates/{template_id}/apply", response_model=FullConfigResponse)
@@ -1823,6 +1902,47 @@ async def apply_workflow_template(template_id: str, store: StoreDep) -> FullConf
     can refresh its draft immediately from the response.
     """
     logger.info("POST /api/config/workflow-templates/%s/apply", template_id)
+
+    # Custom templates (id prefix "cust_") are stored on the active config and applied
+    # by restoring their config_snapshot while preserving current credentials.
+    if template_id.startswith("cust_"):
+        active_config = store.get_active_config()
+        if active_config is None:
+            raise HTTPException(status_code=404, detail="No active configuration found.")
+        custom = next((ct for ct in active_config.custom_templates if ct.get("id") == template_id), None)
+        if custom is None:
+            raise HTTPException(status_code=404, detail=f"Custom template '{template_id}' not found.")
+        snapshot = custom.get("config_snapshot", {})
+        # Restore the snapshot as an AdminConsoleConfig, then re-inject current credentials
+        # so the masked sentinels in the snapshot do not overwrite real stored values.
+        restored = AdminConsoleConfig.from_dict({
+            **snapshot,
+            "config_id": active_config.config_id,
+            "config_name": active_config.config_name,
+            "is_active": True,
+        })
+        # Re-apply live credentials from the current active config.
+        merged_config = dataclasses.replace(
+            restored,
+            servicenow=(
+                dataclasses.replace(
+                    restored.servicenow,
+                    password=active_config.servicenow.password if active_config.servicenow else "",
+                    webhook_secret=active_config.servicenow.webhook_secret if active_config.servicenow else "",
+                ) if restored.servicenow else active_config.servicenow
+            ),
+            jira=(
+                dataclasses.replace(
+                    restored.jira,
+                    api_token=active_config.jira.api_token if active_config.jira else "",
+                ) if restored.jira else active_config.jira
+            ),
+            custom_templates=active_config.custom_templates,
+            notification_channels=active_config.notification_channels,
+        )
+        store.upsert_full_config(merged_config)
+        return _full_config_to_response(merged_config)
+
     try:
         merged_config = store.apply_workflow_template(template_id)
     except KeyError:

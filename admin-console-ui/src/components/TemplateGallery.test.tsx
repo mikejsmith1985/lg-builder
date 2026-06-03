@@ -34,6 +34,7 @@ const { mockTemplates, mockMergedConfig } = vi.hoisted(() => ({
 vi.mock('../api/client', () => ({
   getWorkflowTemplates: vi.fn().mockResolvedValue(mockTemplates),
   applyWorkflowTemplate: vi.fn().mockResolvedValue(mockMergedConfig),
+  deleteCustomTemplate: vi.fn().mockResolvedValue(undefined),
 }));
 
 function renderGallery(overrides?: {

@@ -806,6 +806,24 @@ export async function getWorkflowTemplates(): Promise<WorkflowTemplate[]> {
 
 /** Applies a template to the active configuration and returns the merged config so the
  *  Workflow Builder can refresh its draft immediately. Operator credentials are preserved. */
+/** Saves the current active configuration as a named custom template and returns the new entry. */
+export async function saveCustomTemplate(
+  name: string,
+  description: string,
+  icon: string,
+): Promise<WorkflowTemplate> {
+  const response = await httpClient.post<Record<string, unknown>>(
+    '/config/workflow-templates/custom',
+    { name, description, icon },
+  );
+  return mapWorkflowTemplateFromApi(response.data);
+}
+
+/** Deletes a custom template by ID. */
+export async function deleteCustomTemplate(templateId: string): Promise<void> {
+  await httpClient.delete(`/config/workflow-templates/custom/${encodeURIComponent(templateId)}`);
+}
+
 export async function applyWorkflowTemplate(templateId: string): Promise<AdminConsoleConfig> {
   const response = await httpClient.post<Record<string, unknown>>(
     `/config/workflow-templates/${encodeURIComponent(templateId)}/apply`,

@@ -3,7 +3,7 @@
 // Saving the workflow definition is a single atomic PUT to /api/config/workflow-definition.
 
 import React, { useEffect, useState } from 'react';
-import { getAdminConfig, saveWorkflowFullDefinition } from '../api/client';
+import { getAdminConfig, saveWorkflowFullDefinition, saveCustomTemplate } from '../api/client';
 import type {
   AdminConsoleConfig,
   WorkflowFullDefinitionPayload,
@@ -225,6 +225,78 @@ function OptionalStepCard({ stepId, draft, setDraft, optionalSteps, expandedCard
   return null;
 }
 
+// ── Save-as-template inline form ──────────────────────────────────────────────
+
+function SaveAsTemplateForm() {
+  const [isOpen, setIsOpen] = useState(false);
+  const [name, setName] = useState('');
+  const [description, setDescription] = useState('');
+  const [icon, setIcon] = useState('📋');
+  const [isSaving, setIsSaving] = useState(false);
+  const [saved, setSaved] = useState(false);
+  const [error, setError] = useState('');
+
+  const handleSave = async () => {
+    if (!name.trim()) { setError('Name is required.'); return; }
+    setIsSaving(true);
+    setError('');
+    try {
+      await saveCustomTemplate(name.trim(), description.trim(), icon);
+      setName(''); setDescription(''); setIcon('📋');
+      setIsOpen(false);
+      setSaved(true);
+      setTimeout(() => setSaved(false), 3000);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to save template.');
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  if (!isOpen) {
+    return (
+      <div className="flex items-center gap-3">
+        <button
+          type="button"
+          onClick={() => setIsOpen(true)}
+          className="text-xs px-3 py-1.5 border border-dashed border-gray-600 text-gray-400 rounded-lg hover:border-cyan-500/50 hover:text-cyan-400 transition-colors"
+        >
+          + Save as template
+        </button>
+        {saved && <span className="text-xs text-emerald-400">✓ Template saved</span>}
+      </div>
+    );
+  }
+
+  return (
+    <div className="bg-gray-800/60 border border-gray-700 rounded-xl p-4 space-y-3">
+      <p className="text-xs font-semibold text-gray-300">Save this configuration as a reusable template</p>
+      <div className="flex gap-2">
+        <input type="text" value={icon} onChange={(e) => setIcon(e.target.value)}
+          placeholder="📋" maxLength={4}
+          className="w-12 text-center px-2 py-1.5 rounded-lg text-sm bg-gray-900 border border-gray-700 text-gray-100 focus:outline-none focus:border-cyan-500" />
+        <input type="text" value={name} onChange={(e) => setName(e.target.value)}
+          placeholder="Template name (required)" maxLength={80}
+          className="flex-1 px-3 py-1.5 rounded-lg text-sm bg-gray-900 border border-gray-700 text-gray-100 placeholder-gray-500 focus:outline-none focus:border-cyan-500" />
+      </div>
+      <input type="text" value={description} onChange={(e) => setDescription(e.target.value)}
+        placeholder="Short description (optional)" maxLength={300}
+        className="w-full px-3 py-1.5 rounded-lg text-sm bg-gray-900 border border-gray-700 text-gray-100 placeholder-gray-500 focus:outline-none focus:border-cyan-500" />
+      {error && <p className="text-xs text-rose-400">{error}</p>}
+      <div className="flex gap-2">
+        <button type="button" onClick={() => void handleSave()} disabled={isSaving || !name.trim()}
+          className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-cyan-500 hover:bg-cyan-400 text-gray-950 disabled:opacity-50 transition-colors">
+          {isSaving ? 'Saving…' : 'Save template'}
+        </button>
+        <button type="button" onClick={() => { setIsOpen(false); setError(''); }}
+          className="px-3 py-1.5 rounded-lg text-xs text-gray-400 hover:text-gray-200 transition-colors">
+          Cancel
+        </button>
+      </div>
+    </div>
+  );
+}
+
 // ── Save status bar ────────────────────────────────────────────────────────────
 
 function SaveBar({
@@ -236,20 +308,23 @@ function SaveBar({
   onSave: () => void;
 }) {
   return (
-    <div className="flex items-center gap-4 pt-2">
-      <button
-        type="button" onClick={onSave} disabled={isSaving}
-        className="px-5 py-2 rounded-lg text-sm font-semibold transition-all duration-150
-          bg-cyan-500 hover:bg-cyan-400 text-gray-950 disabled:opacity-50 disabled:cursor-not-allowed"
-      >
-        {isSaving ? 'Saving…' : 'Save Workflow Definition'}
-      </button>
-      {saveStatus === 'saved' && (
-        <span className="text-sm text-emerald-400">✓ Saved — takes effect on the next workflow run</span>
-      )}
-      {saveStatus === 'error' && saveErrorMessage && (
-        <span className="text-sm text-rose-400">{saveErrorMessage}</span>
-      )}
+    <div className="space-y-3 pt-2">
+      <div className="flex items-center gap-4">
+        <button
+          type="button" onClick={onSave} disabled={isSaving}
+          className="px-5 py-2 rounded-lg text-sm font-semibold transition-all duration-150
+            bg-cyan-500 hover:bg-cyan-400 text-gray-950 disabled:opacity-50 disabled:cursor-not-allowed"
+        >
+          {isSaving ? 'Saving…' : 'Save Workflow Definition'}
+        </button>
+        {saveStatus === 'saved' && (
+          <span className="text-sm text-emerald-400">✓ Saved — takes effect on the next workflow run</span>
+        )}
+        {saveStatus === 'error' && saveErrorMessage && (
+          <span className="text-sm text-rose-400">{saveErrorMessage}</span>
+        )}
+      </div>
+      <SaveAsTemplateForm />
     </div>
   );
 }

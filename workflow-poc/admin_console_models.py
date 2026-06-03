@@ -1198,6 +1198,9 @@ class AdminConsoleConfig:
     workflow_blueprint: WorkflowBlueprintConfig = field(default_factory=WorkflowBlueprintConfig.default)
     # Typed as plain list so JSON round-trips remain simple; elements are NotificationChannelConfig.
     notification_channels: list = field(default_factory=list)
+    # Custom templates the operator has saved. Each entry is a plain dict with keys:
+    # id, name, description, icon, category, created_at, config_snapshot.
+    custom_templates: list = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize the full admin config to a JSON-friendly dictionary."""
@@ -1232,6 +1235,7 @@ class AdminConsoleConfig:
             runtime=runtime,
             workflow_blueprint=workflow_blueprint,
             notification_channels=channels,
+            custom_templates=list(payload.get("custom_templates") or []),
         )
 
 

@@ -99,6 +99,8 @@ vi.mock('../api/client', () => ({
   // so existing editor assertions are unaffected (the gallery renders nothing when empty).
   getWorkflowTemplates: vi.fn().mockResolvedValue([]),
   applyWorkflowTemplate: vi.fn().mockResolvedValue(mockAdminConfig),
+  saveCustomTemplate: vi.fn().mockResolvedValue({ templateId: 'cust_1', name: 'Test', category: 'Custom', description: '', icon: '📋', isBuiltin: false }),
+  deleteCustomTemplate: vi.fn().mockResolvedValue(undefined),
   // Kept for backward compat — not called by the new WorkflowEditor
   saveValidationConfig: vi.fn().mockResolvedValue({}),
   saveWorkflowBlueprintConfig: vi.fn().mockResolvedValue({}),

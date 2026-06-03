@@ -93,6 +93,11 @@ vi.mock('./api/client', () => ({
       temperature: 0.2,
     },
   }),
+  getWorkflowTemplates: vi.fn().mockResolvedValue([]),
+  applyWorkflowTemplate: vi.fn().mockResolvedValue({}),
+  saveCustomTemplate: vi.fn().mockResolvedValue({ templateId: 'cust_1', name: 'Test', category: 'Custom', description: '', icon: '📋', isBuiltin: false }),
+  deleteCustomTemplate: vi.fn().mockResolvedValue(undefined),
+  saveWorkflowFullDefinition: vi.fn().mockResolvedValue({}),
 }));
 
 function renderWithRouter(component: React.ReactElement) {

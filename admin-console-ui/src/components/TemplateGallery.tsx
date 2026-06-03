@@ -1,21 +1,22 @@
-// TemplateGallery — one-click, pre-built workflow configurations.
-// Shown at the top of the Workflow Builder so operators can start from a ready-made
-// template (SDLC, ITSM, BPA, Customer Service) instead of configuring every field by
-// hand. Selecting a template applies it server-side — preserving the operator's existing
-// credentials — and hands the merged configuration back so the builder refreshes instantly.
+// TemplateGallery — one-click workflow configurations: built-in catalog + custom saved configs.
+// Operators start from a ready-made template or a custom one they saved previously.
+// Applying any template updates the config server-side, preserving existing credentials.
 
 import React, { useEffect, useState } from 'react';
-import { getWorkflowTemplates, applyWorkflowTemplate } from '../api/client';
+import {
+  getWorkflowTemplates,
+  applyWorkflowTemplate,
+  deleteCustomTemplate,
+} from '../api/client';
 import type { AdminConsoleConfig, WorkflowTemplate } from '../types';
 
 interface TemplateGalleryProps {
-  /** Called with the merged configuration after a template is applied successfully. */
   onTemplateApplied: (config: AdminConsoleConfig, template: WorkflowTemplate) => void;
-  /** Called when the operator chooses to build a workflow from scratch instead. */
   onStartFromScratch: () => void;
+  /** Called after a custom template is deleted so the parent can react if needed. */
+  onCustomTemplateDeleted?: () => void;
 }
 
-// Sentinel for the "All" category filter pill (no real category uses this value).
 const ALL_CATEGORIES = '__all__';
 
 function TemplateCard({
@@ -23,22 +24,41 @@ function TemplateCard({
   isApplying,
   isDisabled,
   onUse,
+  onDelete,
 }: {
   template: WorkflowTemplate;
   isApplying: boolean;
   isDisabled: boolean;
   onUse: () => void;
+  onDelete?: () => void;
 }) {
   return (
     <div className="flex flex-col bg-gray-800/40 border border-gray-700 rounded-xl p-4 hover:border-cyan-500/50 transition-colors">
-      <div className="flex items-start gap-3">
-        <span className="text-2xl leading-none" aria-hidden="true">{template.icon}</span>
-        <div className="min-w-0">
-          <h3 className="text-sm font-semibold text-gray-100 truncate">{template.name}</h3>
-          <span className="inline-block mt-1 text-[10px] uppercase tracking-wide text-cyan-300/80 bg-cyan-500/10 px-2 py-0.5 rounded">
-            {template.category}
-          </span>
+      <div className="flex items-start justify-between gap-2">
+        <div className="flex items-start gap-3 min-w-0">
+          <span className="text-2xl leading-none" aria-hidden="true">{template.icon}</span>
+          <div className="min-w-0">
+            <h3 className="text-sm font-semibold text-gray-100 truncate">{template.name}</h3>
+            <span className={`inline-block mt-1 text-[10px] uppercase tracking-wide px-2 py-0.5 rounded ${
+              template.isBuiltin
+                ? 'text-cyan-300/80 bg-cyan-500/10'
+                : 'text-amber-300/80 bg-amber-500/10'
+            }`}>
+              {template.category}
+            </span>
+          </div>
         </div>
+        {onDelete && (
+          <button
+            type="button"
+            onClick={onDelete}
+            disabled={isDisabled}
+            title="Delete custom template"
+            className="text-gray-600 hover:text-rose-400 transition-colors text-xs disabled:opacity-40 shrink-0"
+          >
+            ✕
+          </button>
+        )}
       </div>
       <p className="text-xs text-gray-400 mt-3 flex-1">{template.description}</p>
       <button
@@ -54,7 +74,7 @@ function TemplateCard({
   );
 }
 
-export default function TemplateGallery({ onTemplateApplied, onStartFromScratch }: TemplateGalleryProps) {
+export default function TemplateGallery({ onTemplateApplied, onStartFromScratch, onCustomTemplateDeleted }: TemplateGalleryProps) {
   const [templates, setTemplates] = useState<WorkflowTemplate[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [applyingTemplateId, setApplyingTemplateId] = useState<string | null>(null);
@@ -64,18 +84,13 @@ export default function TemplateGallery({ onTemplateApplied, onStartFromScratch 
   const [activeCategory, setActiveCategory] = useState<string>(ALL_CATEGORIES);
 
   useEffect(() => {
-    (async () => {
-      setIsLoading(true);
-      try {
-        setTemplates(await getWorkflowTemplates());
-      } catch {
-        // A failed template load should never block the Workflow Builder — the operator
-        // can still configure manually, so we simply render no gallery.
-        setTemplates([]);
-      } finally {
-        setIsLoading(false);
-      }
-    })();
+    let cancelled = false;
+    setIsLoading(true);
+    getWorkflowTemplates()
+      .then((result) => { if (!cancelled) setTemplates(result); })
+      .catch(() => { if (!cancelled) setTemplates([]); })
+      .finally(() => { if (!cancelled) setIsLoading(false); });
+    return () => { cancelled = true; };
   }, []);
 
   const handleUseTemplate = async (template: WorkflowTemplate) => {
@@ -95,18 +110,25 @@ export default function TemplateGallery({ onTemplateApplied, onStartFromScratch 
     }
   };
 
-  // Render nothing while loading the first time, and nothing at all when there are no
-  // templates to offer — keeping the Workflow Builder uncluttered in that case.
-  if (isLoading) {
-    return (
-      <div className="h-20 bg-gray-800/40 border border-gray-700 rounded-xl animate-pulse" />
-    );
-  }
-  if (templates.length === 0) {
-    return null;
-  }
+  const handleDelete = async (templateId: string) => {
+    try {
+      await deleteCustomTemplate(templateId);
+      setTemplates((prev) => prev.filter((t) => t.templateId !== templateId));
+      if (appliedTemplate?.templateId === templateId) {
+        setAppliedTemplate(null);
+        setIsCollapsed(false);
+      }
+      onCustomTemplateDeleted?.();
+    } catch (err) {
+      setApplyErrorMessage(err instanceof Error ? err.message : 'Failed to delete template.');
+    }
+  };
 
-  // Collapsed summary bar shown after a template has been applied.
+  if (isLoading) {
+    return <div className="h-20 bg-gray-800/40 border border-gray-700 rounded-xl animate-pulse" />;
+  }
+  if (templates.length === 0) return null;
+
   if (isCollapsed && appliedTemplate) {
     return (
       <div className="flex items-center justify-between bg-gray-800/40 border border-gray-700 rounded-xl px-4 py-3">
@@ -126,11 +148,11 @@ export default function TemplateGallery({ onTemplateApplied, onStartFromScratch 
     );
   }
 
-  const categories = Array.from(new Set(templates.map((template) => template.category)));
+  const categories = Array.from(new Set(templates.map((t) => t.category)));
   const visibleTemplates =
     activeCategory === ALL_CATEGORIES
       ? templates
-      : templates.filter((template) => template.category === activeCategory);
+      : templates.filter((t) => t.category === activeCategory);
 
   return (
     <div className="bg-gray-800/20 border border-gray-700 rounded-xl p-4 space-y-4">
@@ -138,7 +160,7 @@ export default function TemplateGallery({ onTemplateApplied, onStartFromScratch 
         <div>
           <h2 className="text-sm font-semibold text-gray-100">Start from a template</h2>
           <p className="text-xs text-gray-400 mt-0.5">
-            Pick a ready-made workflow, then customize it below. Your connection credentials are preserved.
+            Pick a ready-made workflow or load one you saved before. Credentials are preserved.
           </p>
         </div>
         <button
@@ -150,22 +172,14 @@ export default function TemplateGallery({ onTemplateApplied, onStartFromScratch 
         </button>
       </div>
 
-      {/* Category filter pills */}
-      <div className="flex flex-wrap gap-2">
-        <FilterPill
-          label="All"
-          isActive={activeCategory === ALL_CATEGORIES}
-          onClick={() => setActiveCategory(ALL_CATEGORIES)}
-        />
-        {categories.map((category) => (
-          <FilterPill
-            key={category}
-            label={category}
-            isActive={activeCategory === category}
-            onClick={() => setActiveCategory(category)}
-          />
-        ))}
-      </div>
+      {categories.length > 1 && (
+        <div className="flex flex-wrap gap-2">
+          <FilterPill label="All" isActive={activeCategory === ALL_CATEGORIES} onClick={() => setActiveCategory(ALL_CATEGORIES)} />
+          {categories.map((category) => (
+            <FilterPill key={category} label={category} isActive={activeCategory === category} onClick={() => setActiveCategory(category)} />
+          ))}
+        </div>
+      )}
 
       {applyErrorMessage && (
         <div className="bg-rose-400/10 border border-rose-400/30 text-rose-400 px-4 py-2 rounded-lg text-xs">
@@ -180,7 +194,8 @@ export default function TemplateGallery({ onTemplateApplied, onStartFromScratch 
             template={template}
             isApplying={applyingTemplateId === template.templateId}
             isDisabled={applyingTemplateId !== null}
-            onUse={() => handleUseTemplate(template)}
+            onUse={() => void handleUseTemplate(template)}
+            onDelete={template.isBuiltin ? undefined : () => void handleDelete(template.templateId)}
           />
         ))}
       </div>
@@ -188,15 +203,7 @@ export default function TemplateGallery({ onTemplateApplied, onStartFromScratch 
   );
 }
 
-function FilterPill({
-  label,
-  isActive,
-  onClick,
-}: {
-  label: string;
-  isActive: boolean;
-  onClick: () => void;
-}) {
+function FilterPill({ label, isActive, onClick }: { label: string; isActive: boolean; onClick: () => void }) {
   return (
     <button
       type="button"

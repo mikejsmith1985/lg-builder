@@ -739,12 +739,7 @@ class FullConfigResponse(BaseModel):
 
 
 class WorkflowTemplateResponse(BaseModel):
-    """A selectable Template Gallery entry returned by the templates list endpoint.
-
-    Carries only the gallery presentation metadata, not the full config bundle — the
-    bundle is applied server-side when the operator selects a template, so the client
-    never needs to download or interpret it.
-    """
+    """A selectable Template Gallery entry returned by the templates list endpoint."""
 
     template_id: str = Field(..., description="Stable identifier used to apply the template.")
     name: str = Field(..., description="Display name shown on the template card.")
@@ -752,6 +747,14 @@ class WorkflowTemplateResponse(BaseModel):
     description: str = Field(..., description="One-line summary of what the template configures.")
     icon: str = Field(..., description="Icon glyph shown on the template card.")
     is_builtin: bool = Field(..., description="True for catalog-provided templates the system manages.")
+
+
+class SaveCustomTemplateRequest(BaseModel):
+    """Request body for saving the current workflow configuration as a named custom template."""
+
+    name: str = Field(..., min_length=1, max_length=80, description="Display name for the custom template.")
+    description: str = Field("", max_length=300, description="One-line summary of what this template configures.")
+    icon: str = Field("📋", description="Emoji icon shown on the template card.")
 
 
 # ── Connection test response model ────────────────────────────────────────────
