@@ -1195,9 +1195,14 @@ def _fetch_servicenow_table_fields(
         servicenow_config.issue_types[0].table_name if servicenow_config.issue_types else "incident"
     )
     normalized_base_url = _normalize_servicenow_instance_base_url(servicenow_config.instance_url)
+    # Include the 'task' parent table in the query — incident, problem, and change_request
+    # all extend task, which owns the core fields (short_description, description, priority,
+    # state, urgency, etc.).  Without this, only fields defined directly on the child table
+    # are returned and the most useful fields are invisible to operators.
+    parent_clause = "^ORname=task" if resolved_table != "task" else ""
     metadata_url = (
         f"{normalized_base_url}/api/now/table/sys_dictionary"
-        f"?sysparm_query=name={urllib.parse.quote_plus(resolved_table)}"
+        f"?sysparm_query=name={urllib.parse.quote_plus(resolved_table)}{parent_clause}"
         f"&sysparm_fields=element,column_label"
         f"&sysparm_limit={SERVICENOW_FIELD_DISCOVERY_LIMIT}"
     )
