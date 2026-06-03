@@ -41,6 +41,13 @@ describe('API client exports', () => {
     expect(typeof client.saveWorkflowBlueprintConfig).toBe('function');
   });
 
+  it('exports GitHub write-connector config functions', async () => {
+    const client = await import('./client');
+    expect(typeof client.getGitHubConfig).toBe('function');
+    expect(typeof client.saveGitHubConfig).toBe('function');
+    expect(typeof client.testGitHubConnection).toBe('function');
+  });
+
   it('exports stop event approval functions', async () => {
     const client = await import('./client');
     expect(typeof client.getStopEvents).toBe('function');

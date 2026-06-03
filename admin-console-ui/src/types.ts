@@ -197,12 +197,43 @@ export interface ServiceNowCloseConfig {
   closeComment: string;
 }
 
+/** A generic action a step performs against a connector. */
+export type ActionKind = 'create' | 'writeback' | 'close';
+
+/** The external system a composable action binds to. */
+export type ActionConnector = 'jira' | 'github' | 'servicenow';
+
+/**
+ * One composable action instance in a workflow's ready path. Unlike the fixed spine steps,
+ * action steps are generic, repeatable, and reorderable: each binds an action kind to a connector
+ * plus its own configuration. They run in order on the shared ticket state after validation passes.
+ */
+export interface ActionStep {
+  instanceId: string;
+  actionKind: ActionKind;
+  connector: ActionConnector;
+  config: Record<string, unknown>;
+}
+
 /** Saved workflow blueprint structure managed by the no-freeform Workflow Builder UI */
 export interface WorkflowBlueprintConfig {
   pipelineSteps: WorkflowStepId[];
   isNotReadyPathEnabled: boolean;
   readyPathSteps: WorkflowStepId[];
   notReadyPathSteps: WorkflowStepId[];
+  /** The composable, ordered ready-path actions. Optional for back-compat with older payloads. */
+  actionSteps?: ActionStep[];
+}
+
+/** GitHub App write-connector settings (create/comment/label/close issues). */
+export interface GitHubConfig {
+  repo: string;
+  appId: string;
+  /** Returned as the masked sentinel "***" when a key is stored; send "***" to keep it unchanged. */
+  privateKey: string;
+  installationId: string;
+  defaultLabels: string[];
+  isConfigured?: boolean;
 }
 
 /** Platform values supported for webhook notification channels */

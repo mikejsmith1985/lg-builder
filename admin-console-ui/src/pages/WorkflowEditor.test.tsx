@@ -86,6 +86,10 @@ const { mockAdminConfig } = vi.hoisted(() => {
         isNotReadyPathEnabled: true,
         readyPathSteps: ['jira_create', 'servicenow_writeback'],
         notReadyPathSteps: ['gap_analysis', 'hitl_pause'],
+        actionSteps: [
+          { instanceId: 'jira-create-0', actionKind: 'create', connector: 'jira', config: {} },
+          { instanceId: 'servicenow-writeback-1', actionKind: 'writeback', connector: 'servicenow', config: {} },
+        ],
       },
       notificationChannels: [],
     },
@@ -107,6 +111,14 @@ vi.mock('../api/client', () => ({
   getWorkflows: vi.fn().mockResolvedValue([]),
   createWorkflow: vi.fn().mockResolvedValue({}),
   deleteWorkflow: vi.fn().mockResolvedValue(undefined),
+  // GitHub write-connector section loads its config on mount.
+  getGitHubConfig: vi.fn().mockResolvedValue({
+    repo: '', appId: '', privateKey: '', installationId: '', defaultLabels: [], isConfigured: false,
+  }),
+  saveGitHubConfig: vi.fn().mockResolvedValue({
+    repo: '', appId: '', privateKey: '', installationId: '', defaultLabels: [], isConfigured: false,
+  }),
+  testGitHubConnection: vi.fn().mockResolvedValue({ success: false, message: '' }),
 }));
 
 function renderPage() {
@@ -195,6 +207,35 @@ describe('WorkflowEditor page', () => {
     await userEvent.click(screen.getByRole('button', { name: /Save Workflow Definition/i }));
 
     expect(await screen.findByText(/error|failed/i)).toBeInTheDocument();
+  });
+
+  it('renders the composable ready-path action builder with the default actions', async () => {
+    renderPage();
+    await screen.findByText('Ready-path actions');
+    // The two default actions migrated from the legacy ready path show as titled cards.
+    expect(screen.getByText('Create → Jira')).toBeInTheDocument();
+    expect(screen.getByText('Writeback → ServiceNow')).toBeInTheDocument();
+  });
+
+  it('adds a Create → GitHub action and includes it in the saved definition', async () => {
+    const { saveWorkflowFullDefinition } = await import('../api/client');
+    renderPage();
+    await screen.findByText('Ready-path actions');
+
+    await userEvent.click(screen.getByRole('button', { name: '+ Create' }));
+    await userEvent.click(screen.getByRole('button', { name: 'GitHub' }));
+    await userEvent.click(screen.getByRole('button', { name: /Save Workflow Definition/i }));
+
+    await waitFor(() => expect(saveWorkflowFullDefinition).toHaveBeenCalledOnce());
+    const savedPayload = vi.mocked(saveWorkflowFullDefinition).mock.calls[0][0];
+    const savedActions = savedPayload.blueprint.actionSteps ?? [];
+    expect(savedActions.some((s) => s.actionKind === 'create' && s.connector === 'github')).toBe(true);
+  });
+
+  it('shows the GitHub write-connector section', async () => {
+    renderPage();
+    await screen.findByText('Intake');
+    expect(screen.getByRole('button', { name: /GitHub connection/i })).toBeInTheDocument();
   });
 
   it('expanding Validation card reveals AI evaluation prompt label', async () => {

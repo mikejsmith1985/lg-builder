@@ -4,7 +4,31 @@
 // configuration at a glance immediately after saving.
 
 import React from 'react';
-import type { WorkflowBlueprintConfig, WorkflowStepId } from '../types';
+import type { WorkflowBlueprintConfig, WorkflowStepId, ActionStep, ActionConnector } from '../types';
+
+// ── Composable action display ──────────────────────────────────────────────
+
+const ACTION_KIND_LABELS: Record<string, string> = { create: 'Create', writeback: 'Writeback', close: 'Close' };
+const ACTION_CONNECTOR_LABELS: Record<ActionConnector, string> = {
+  jira: 'Jira', github: 'GitHub', servicenow: 'ServiceNow',
+};
+const ACTION_CONNECTOR_DOT: Record<ActionConnector, string> = {
+  jira: 'bg-blue-400', github: 'bg-purple-400', servicenow: 'bg-emerald-400',
+};
+
+function ActionNode({ step }: { step: ActionStep }) {
+  return (
+    <div
+      className="flex items-center gap-1.5 px-3 py-2 rounded-lg border border-emerald-400/40 bg-emerald-400/10 min-w-[72px]"
+      title={`${ACTION_KIND_LABELS[step.actionKind] ?? step.actionKind} → ${ACTION_CONNECTOR_LABELS[step.connector]}`}
+    >
+      <span aria-hidden className={`w-2 h-2 rounded-full inline-block ${ACTION_CONNECTOR_DOT[step.connector]}`} />
+      <span className="text-xs font-medium text-emerald-200 leading-tight">
+        {ACTION_KIND_LABELS[step.actionKind] ?? step.actionKind} → {ACTION_CONNECTOR_LABELS[step.connector]}
+      </span>
+    </div>
+  );
+}
 
 // ── Step display metadata ──────────────────────────────────────────────────
 
@@ -169,6 +193,24 @@ export default function WorkflowDiagramPreview({ config }: WorkflowDiagramPrevie
           );
         })}
       </div>
+
+      {/* Composable ready-path actions, in execution order — the connector actions that run for a
+          Ready ticket after validation passes. */}
+      {config.actionSteps && config.actionSteps.length > 0 && (
+        <div className="pt-1 space-y-1.5">
+          <p className="text-xs font-medium text-gray-400 uppercase tracking-wider">Ready-path actions</p>
+          <div className="flex items-center flex-wrap gap-y-2" role="list" aria-label="Ready-path actions">
+            {config.actionSteps.map((step, index) => (
+              <React.Fragment key={step.instanceId}>
+                {index > 0 && <PipelineArrow />}
+                <div role="listitem">
+                  <ActionNode step={step} />
+                </div>
+              </React.Fragment>
+            ))}
+          </div>
+        </div>
+      )}
     </div>
   );
 }

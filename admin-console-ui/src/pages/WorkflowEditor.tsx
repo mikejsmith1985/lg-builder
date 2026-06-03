@@ -24,6 +24,9 @@ import {
   type ConnectorKind,
 } from '../config/optionalStepCatalog';
 import WorkflowDiagramPreview from './WorkflowDiagramPreview';
+import ActionStepBuilder from '../components/ActionStepBuilder';
+import GitHubWriteConnectorSection from '../components/GitHubWriteConnectorSection';
+import type { ActionStep } from '../types';
 
 // ── Defaults ─────────────────────────────────────────────────────────────────
 
@@ -42,6 +45,10 @@ const DEFAULT_BLUEPRINT: WorkflowBlueprintConfig = {
   isNotReadyPathEnabled: true,
   readyPathSteps: ['jira_create', 'servicenow_writeback'],
   notReadyPathSteps: ['gap_analysis', 'hitl_pause'],
+  actionSteps: [
+    { instanceId: 'jira-create-default', actionKind: 'create', connector: 'jira', config: {} },
+    { instanceId: 'servicenow-writeback-default', actionKind: 'writeback', connector: 'servicenow', config: {} },
+  ],
 };
 
 const DEFAULT_RUNNER = {
@@ -494,6 +501,22 @@ export default function WorkflowEditor() {
               })}
             </div>
           )}
+
+          {/* Composable ready-path actions — the heart of the builder. Repeatable, reorderable
+              Create/Writeback/Close actions bound to connectors, run in order after validation. */}
+          <ActionStepBuilder
+            actionSteps={draft.blueprint.actionSteps ?? []}
+            isSaving={isSaving}
+            onChange={(nextActionSteps: ActionStep[]) =>
+              setDraft((prev) => ({
+                ...prev,
+                blueprint: { ...prev.blueprint, actionSteps: nextActionSteps },
+              }))
+            }
+          />
+
+          {/* GitHub write-connector connection — needed for any Create/Writeback/Close → GitHub action. */}
+          <GitHubWriteConnectorSection />
 
           {/* Save bar */}
           <SaveBar

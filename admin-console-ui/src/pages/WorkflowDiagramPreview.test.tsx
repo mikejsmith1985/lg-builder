@@ -76,4 +76,20 @@ describe('WorkflowDiagramPreview', () => {
     expect(screen.queryByText('Gap Analysis')).not.toBeInTheDocument();
     expect(screen.queryByText('HITL Pause')).not.toBeInTheDocument();
   });
+
+  it('renders the composable ready-path actions in order when present', () => {
+    const withActions: WorkflowBlueprintConfig = {
+      ...MINIMAL_CONFIG,
+      actionSteps: [
+        { instanceId: 'g1', actionKind: 'create', connector: 'github', config: {} },
+        { instanceId: 'c1', actionKind: 'create', connector: 'jira', config: {} },
+        { instanceId: 'w1', actionKind: 'writeback', connector: 'servicenow', config: {} },
+      ],
+    };
+    render(<WorkflowDiagramPreview config={withActions} />);
+    expect(screen.getByText('Ready-path actions')).toBeInTheDocument();
+    expect(screen.getByTitle('Create → GitHub')).toBeInTheDocument();
+    expect(screen.getByTitle('Create → Jira')).toBeInTheDocument();
+    expect(screen.getByTitle('Writeback → ServiceNow')).toBeInTheDocument();
+  });
 });

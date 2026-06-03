@@ -19,6 +19,8 @@ import type {
   RunnerConfig,
   ValidationConfig,
   WorkflowBlueprintConfig,
+  ActionStep,
+  GitHubConfig,
   NotificationChannel,
   AdminConsoleConfig,
   ConversationPolicyConfig,
@@ -493,6 +495,26 @@ function mapValidationToApi(config: ValidationConfig): Record<string, unknown> {
   };
 }
 
+/** Maps one composable action step from the API's snake_case shape to our TypeScript interface */
+function mapActionStepFromApi(raw: Record<string, unknown>): ActionStep {
+  return {
+    instanceId: String(raw['instance_id'] ?? ''),
+    actionKind: (raw['action_kind'] as ActionStep['actionKind']) ?? 'create',
+    connector: (raw['connector'] as ActionStep['connector']) ?? 'jira',
+    config: (raw['config'] as Record<string, unknown>) ?? {},
+  };
+}
+
+/** Maps one composable action step from our TypeScript interface to the API's snake_case shape */
+function mapActionStepToApi(step: ActionStep): Record<string, unknown> {
+  return {
+    instance_id: step.instanceId,
+    action_kind: step.actionKind,
+    connector: step.connector,
+    config: step.config ?? {},
+  };
+}
+
 /** Maps workflow blueprint config from API snake_case shape to TypeScript interface */
 function mapWorkflowBlueprintFromApi(raw: Record<string, unknown>): WorkflowBlueprintConfig {
   return {
@@ -506,6 +528,9 @@ function mapWorkflowBlueprintFromApi(raw: Record<string, unknown>): WorkflowBlue
     notReadyPathSteps: Array.isArray(raw['not_ready_path_steps'])
       ? (raw['not_ready_path_steps'] as WorkflowBlueprintConfig['notReadyPathSteps'])
       : ['gap_analysis', 'hitl_pause'],
+    actionSteps: Array.isArray(raw['action_steps'])
+      ? (raw['action_steps'] as Record<string, unknown>[]).map(mapActionStepFromApi)
+      : [],
   };
 }
 
@@ -516,6 +541,8 @@ function mapWorkflowBlueprintToApi(config: WorkflowBlueprintConfig): Record<stri
     is_not_ready_path_enabled: config.isNotReadyPathEnabled,
     ready_path_steps: config.readyPathSteps,
     not_ready_path_steps: config.notReadyPathSteps,
+    // Only send action_steps when present; omitting lets the backend derive them from ready_path_steps.
+    ...(config.actionSteps ? { action_steps: config.actionSteps.map(mapActionStepToApi) } : {}),
   };
 }
 
@@ -962,6 +989,52 @@ export async function saveWorkflowFullDefinition(
   } catch (error) {
     throw new Error(buildUserFriendlyErrorMessage(error));
   }
+}
+
+// ── GitHub write-connector config ─────────────────────────────────────────────
+
+/** Maps GitHub write-connector config from the API's snake_case shape to our TypeScript interface */
+function mapGitHubConfigFromApi(raw: Record<string, unknown>): GitHubConfig {
+  return {
+    repo: String(raw['repo'] ?? ''),
+    appId: String(raw['app_id'] ?? ''),
+    privateKey: String(raw['private_key'] ?? ''),
+    installationId: String(raw['installation_id'] ?? ''),
+    defaultLabels: Array.isArray(raw['default_labels']) ? (raw['default_labels'] as string[]) : [],
+    isConfigured: Boolean(raw['is_configured'] ?? false),
+  };
+}
+
+/** Loads the saved GitHub write-connector settings (private key returned masked). */
+export async function getGitHubConfig(): Promise<GitHubConfig> {
+  try {
+    const response = await httpClient.get<Record<string, unknown>>('/config/github');
+    return mapGitHubConfigFromApi(response.data);
+  } catch (error) {
+    throw new Error(buildUserFriendlyErrorMessage(error));
+  }
+}
+
+/** Saves GitHub write-connector settings; a masked ("***") private key preserves the stored one. */
+export async function saveGitHubConfig(config: GitHubConfig): Promise<GitHubConfig> {
+  try {
+    const response = await httpClient.put<Record<string, unknown>>('/config/github', {
+      repo: config.repo,
+      app_id: config.appId,
+      private_key: config.privateKey,
+      installation_id: config.installationId,
+      default_labels: config.defaultLabels,
+    });
+    return mapGitHubConfigFromApi(response.data);
+  } catch (error) {
+    throw new Error(buildUserFriendlyErrorMessage(error));
+  }
+}
+
+/** Verifies the stored GitHub App can authenticate and reach the configured repo. */
+export async function testGitHubConnection(): Promise<ConnectionTestResult> {
+  const response = await httpClient.post<Record<string, unknown>>('/config/test-github');
+  return mapConnectionTestFromApi(response.data);
 }
 
 /** Saves PO-facing runtime settings and returns the updated runtime configuration */
