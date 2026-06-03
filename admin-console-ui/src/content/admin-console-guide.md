@@ -68,10 +68,15 @@ ServiceNow incident
   (Software Feature Development, Customer Request Management, Incident Response,
   and more) that pre-fill a validated blueprint and let operators get started in
   seconds.
-- **Integration configuration** — ServiceNow, Jira, GitHub (PR auto-detection),
-  the AI provider (Anthropic / OpenAI / Gemini), Langfuse observability, and
-  notification channels — each with a one-click "Test connection" / "Save &
-  Verify" button that gives a real pass/fail rather than just confirming the save.
+- **Composable ready-path actions** — the post-validation path is built from generic
+  actions (**Create / Writeback / Close**) bound to a connector (**Jira / GitHub /
+  ServiceNow**), added as many times as you like, in any order. One flow can create a
+  Jira issue *and* a GitHub issue *and* write back to the originating ServiceNow ticket.
+- **Integration configuration** — ServiceNow, Jira, GitHub (both read-only PR
+  auto-detection *and* an App-authenticated **write** connector for issue
+  create/comment/label/close), the AI provider (Anthropic / OpenAI / Gemini), Langfuse
+  observability, and notification channels — each with a one-click "Test connection" /
+  "Save & Verify" button that gives a real pass/fail rather than just confirming the save.
 - **Human-in-the-Loop queue** — every workflow pause surfaces as a stop event
   the operator can **approve**, **reject**, **modify** (with notes), or
   **reopen**. Build-phase PR review checkpoints also show structured
@@ -221,7 +226,10 @@ Integration configuration, organized into tabs:
   `SBRO`). The admin console is the source of truth for the project key.
 - **GitHub** — repository (`owner/repo`), Personal Access Token (stored masked),
   and branch pattern (default: `{jira_id}`). Once saved, the build runner polls
-  GitHub every ~15 s and auto-advances the build when a matching PR is found.
+  GitHub every ~15 s and auto-advances the build when a matching PR is found. This
+  is the **read-only** PR-detection integration; the separate **write** connector
+  (App-authenticated, for Create/Writeback/Close → GitHub actions) is configured in
+  the Workflow Builder's "GitHub connection (write)" section.
 - **Test** — one-click **Run Ready Path Test** and **Run HITL Path Test** buttons
   that create tagged demo incidents (`POST /api/test/live-scenarios/...`).
 
@@ -249,15 +257,32 @@ Click "Use this template" to apply. You can then tweak the result before saving.
   the AI uses to decide if a ticket is ready), minimum word count, maximum
   questions per ticket, Gap Question Prompt, and keyword hint lists (Business
   Value, User Persona, Acceptance Criteria). Every field has an ⓘ tooltip.
-- **Optional steps** — Gap Analysis, HITL Pause, Jira Create, ServiceNow
-  Writeback — add, remove, and reorder these to suit your workflow.
-- **Ready path** and **Not-ready path** define which optional steps run in each
-  case.
+- **Optional spine steps** — Gap Analysis and HITL Pause — add, remove, and reorder
+  these to shape the not-ready (clarification) path.
+- **Ready-path actions** — what happens *after* a ticket passes validation. Instead
+  of a fixed Jira-create → ServiceNow-writeback pair, you compose an ordered,
+  **repeatable, reorderable** list of generic actions: pick an **Action**
+  (**Create / Writeback / Close**), then a **Connector** (**Jira / GitHub /
+  ServiceNow**). So a single flow can, for example, **Create → Jira** *and*
+  **Create → GitHub** *and* **Writeback → ServiceNow**, in any order. Cards show the
+  title (e.g. "Create → GitHub"), have up/down/remove controls, and a small
+  per-action config (GitHub issue labels; writeback/close comments). The palette only
+  offers the action+connector pairs the runner can actually execute. A Create records
+  the issue it made so a later Writeback/Close for the same connector finds it
+  automatically — no field mapping or expression language.
+- **GitHub connection (write)** — a collapsible section configuring the GitHub **App**
+  the Create/Writeback/Close → GitHub actions use: repository (`owner/name`), App ID,
+  installation ID, the PEM private key (stored masked — leave blank to keep the saved
+  key), and default issue labels. **Save** persists it; **Test connection** mints a real
+  installation token and reads the repo to prove the credentials end-to-end. This is
+  distinct from the read-only GitHub PR-detection settings on the Config page.
+- **Not-ready path** defines which spine steps run when a ticket needs clarification.
 
 *"Locked"* on Intake and Validation means they are always present and cannot be
 removed — they are not disabled. Expand them by clicking to configure.
 
-Saved via `PUT /api/config/workflow-definition`.
+Saved via `PUT /api/config/workflow-definition`; the ready-path actions ride the
+blueprint's `action_steps`.
 
 ### Review Queue (`/approvals`)
 
@@ -541,8 +566,11 @@ Point the webhooks at the Discord/Teams/Slack channel your team actually watches
 
 ### 11.2 What you do *not* change
 
-- The pipeline steps (Intake → Validation → Jira → Build → Production) are
-  defined by the blueprint in the Workflow Builder. The runners implement them.
+- The **spine** (Intake → Validation, then the optional Gap Analysis / HITL Pause)
+  is fixed and single-instance. What runs *after* validation is now yours to compose
+  — see the Workflow Builder's Ready-path actions (e.g. add a "Create → GitHub" so an
+  issue is opened in your repo alongside the Jira ticket). The runners implement the
+  spine and dispatch each action to its connector.
 - The ServiceNow and Jira field mappings in the Intake step card cover most
   standard schemas. You only change these if your ServiceNow uses non-standard
   field names.
