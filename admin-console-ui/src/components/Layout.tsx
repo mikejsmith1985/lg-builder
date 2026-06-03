@@ -4,6 +4,7 @@ import React, { useState } from 'react';
 import { NavLink, useLocation } from 'react-router-dom';
 import { useTheme } from '../contexts/ThemeContext';
 import { useOptionalChat } from '../contexts/ChatContext';
+import { useFontSize, MIN_STEP, MAX_STEP } from '../contexts/FontSizeContext';
 
 // ── Constants ──────────────────────────────────────────────────────────────
 
@@ -62,6 +63,7 @@ interface LayoutProps {
 export default function Layout({ children }: LayoutProps) {
   const [isMobileSidebarOpen, setIsMobileSidebarOpen] = useState(false);
   const { theme, toggleTheme } = useTheme();
+  const { step, increase, decrease, reset } = useFontSize();
   // When the assistant is docked as a right-side panel, shift the whole app left so the
   // panel sits beside the content instead of covering it (large screens only).
   const chat = useOptionalChat();
@@ -154,6 +156,40 @@ export default function Layout({ children }: LayoutProps) {
           <div className="flex-1" />
 
           <div className="flex items-center gap-3">
+            {/* Font size control */}
+            <div
+              className="hidden sm:flex items-center border border-gray-200 dark:border-gray-700 rounded-lg overflow-hidden"
+              title="Adjust text size (double-click label to reset)"
+            >
+              <button
+                type="button"
+                onClick={decrease}
+                disabled={step <= MIN_STEP}
+                aria-label="Decrease font size"
+                className="px-2 py-1.5 text-[11px] font-bold leading-none text-gray-500 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-700 disabled:opacity-25 transition-colors select-none"
+              >
+                A
+              </button>
+              <button
+                type="button"
+                onDoubleClick={reset}
+                onClick={() => {}}
+                aria-label={`Font size: ${step === 0 ? 'default' : step > 0 ? `+${step}` : step} (double-click to reset)`}
+                className="px-2 py-1 text-[10px] leading-none text-gray-400 dark:text-gray-500 border-x border-gray-200 dark:border-gray-700 hover:bg-gray-50 dark:hover:bg-gray-800 transition-colors select-none min-w-[2rem] text-center"
+              >
+                {step === 0 ? 'Aa' : step > 0 ? `+${step}` : step}
+              </button>
+              <button
+                type="button"
+                onClick={increase}
+                disabled={step >= MAX_STEP}
+                aria-label="Increase font size"
+                className="px-2 py-1.5 text-[17px] font-bold leading-none text-gray-500 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-700 disabled:opacity-25 transition-colors select-none"
+              >
+                A
+              </button>
+            </div>
+
             {/* Dark / light mode toggle */}
             <button
               onClick={toggleTheme}

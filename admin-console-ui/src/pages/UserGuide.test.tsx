@@ -15,6 +15,6 @@ describe('UserGuide page', () => {
     ).toBeInTheDocument();
 
     // A later section is present too, confirming the full manual is rendered.
-    expect(screen.getByText(/Extending the flow to a more complex feature/i)).toBeInTheDocument();
+    expect(screen.getByText(/Extending the flow to your own features/i)).toBeInTheDocument();
   });
 });

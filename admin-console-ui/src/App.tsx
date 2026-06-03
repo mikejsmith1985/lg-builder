@@ -17,6 +17,7 @@ import Observability from './pages/Observability';
 import DiagramViewer from './pages/DiagramViewer';
 import UserGuide from './pages/UserGuide';
 import { ChatProvider } from './contexts/ChatContext';
+import { FontSizeProvider } from './contexts/FontSizeContext';
 import ChatContainer from './components/chat/ChatContainer';
 import FlowbotSpotlight from './components/chat/FlowbotSpotlight';
 
@@ -25,6 +26,7 @@ export default function App() {
   // conversational configurator (rendered as ChatContainer, overlaid above the routed
   // pages) keeps its state across navigation and dock-mode changes.
   return (
+    <FontSizeProvider>
     <ChatProvider>
       <BrowserRouter>
         <Layout>
@@ -47,5 +49,6 @@ export default function App() {
         <ChatContainer />
       </BrowserRouter>
     </ChatProvider>
+    </FontSizeProvider>
   );
 }

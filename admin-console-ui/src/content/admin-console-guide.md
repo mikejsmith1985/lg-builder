@@ -23,7 +23,7 @@ chained AI workflows:
 |----------|--------------|-----------|
 | **Intake** | Normalizes a raw ServiceNow incident, validates it against a Definition of Ready (DoR), asks the Product Owner clarifying questions when needed, and creates a developer-ready Jira issue. | `continuous_live_runner.py` |
 | **Build** | Assigns a developer, generates an AI implementation plan, pauses for a developer PR and a PR review, then merges and deploys the artifact. | `build_workflow_runner.py` |
-| **Production** | Pauses for human production verification, scans the live deployment for defects via a monitoring provider, and — on a detected defect — spawns a bug-fix intake so the loop closes itself. | `production_workflow_runner.py` |
+| **Production** | Pauses for human production verification, scans the live deployment for defects via a monitoring provider (including retry logic to catch late-ingesting telemetry), and — on a detected defect — spawns a bug-fix intake so the loop closes itself. | `production_workflow_runner.py` |
 
 The workflows run as independent background runners that poll the same SQLite
 store the console reads and writes. The console never blocks the runners; it
@@ -38,134 +38,267 @@ ServiceNow incident
    DoR met? ──no──► HITL checkpoint ──► Product Owner answers (Discord/console) ──► re-validate
         │ yes                                                   (bounded: parks as BLOCKED if unresolvable)
         ▼
-   Jira issue created (e.g. SBRO-123)
+   Jira issue created (e.g. SBRO-123)  ← Jira status: In Progress (on PR detected)
         │  (Build runner)
         ▼
    Developer assigned → AI plan → HITL: dev PR → HITL: PR review → merge & deploy
-        │
+        │                                                             Jira → In Review
         ▼
-   Production run → HITL: production verification → monitoring scan
+   Production run → HITL: production verification → monitoring scan (retries up to 3×)
         │
    defect? ──yes──► spawn bug-fix intake (loops back to Build) ──► clean re-deploy
         │ no
         ▼
-   PRODUCTION_COMPLETE  (Jira issue closed)
+   PRODUCTION_COMPLETE  (Jira issue → Done and closed)
 ```
 
 ---
 
 ## 2. Core capabilities
 
-- **Zero-touch first-run setup** — a fresh deployment prompts only for the
-  operator's LLM provider key and model; everything else is pre-seeded.
-- **Integration configuration** — ServiceNow, Jira, the AI provider
-  (Anthropic / OpenAI / Gemini), Langfuse observability, and notification
-  channels, each with a one-click "Test connection" button.
-- **Workflow Builder** — a rules editor that defines the Definition of Ready,
-  the gap-question templates, and which steps run on the "ready" vs "not-ready"
-  paths.
-- **Human-in-the-Loop queue** — every workflow pause surfaces as a stop event the
-  operator can **approve**, **reject**, **modify** (with notes), or **reopen**.
+- **Flowbot — conversational assistant** — a built-in chat panel (🤖 bottom-right)
+  that answers questions about any feature of the console, helps operators
+  configure their workflow in plain English, and applies changes directly via
+  tools. Flowbot opens automatically on every launch so each teammate connects
+  their own AI key before using the shared URL.
+- **Inline onboarding** — on first launch (or any launch before a key is set)
+  Flowbot guides the operator through choosing an AI provider, loading live
+  models, and verifying the connection — all without leaving the page.
+- **Workflow Template Gallery** — one-click templates in the Workflow Builder
+  (Software Feature Development, Customer Request Management, Incident Response,
+  and more) that pre-fill a validated blueprint and let operators get started in
+  seconds.
+- **Integration configuration** — ServiceNow, Jira, GitHub (PR auto-detection),
+  the AI provider (Anthropic / OpenAI / Gemini), Langfuse observability, and
+  notification channels — each with a one-click "Test connection" / "Save &
+  Verify" button that gives a real pass/fail rather than just confirming the save.
+- **Human-in-the-Loop queue** — every workflow pause surfaces as a stop event
+  the operator can **approve**, **reject**, **modify** (with notes), or
+  **reopen**. Build-phase PR review checkpoints also show structured
+  Approve / Reject (code issue) / Reject (requirements) buttons.
+- **Jira auto-transitions** — the build runner automatically moves the linked
+  Jira issue through the board: PR detected → In Progress; build approved /
+  deploying → In Review; production complete (clean monitoring) → Done.
 - **Multi-platform HITL notifications** — checkpoints are pushed to Discord,
   Microsoft Teams, Slack, or Webex; humans reply in-channel and the reply bridge
-  feeds the decision back into the workflow.
+  feeds the decision back into the workflow. The bridge accepts both Discord
+  threaded replies *and* natural standalone messages ("approved", "verified") in
+  the checkpoint channel.
 - **Unified Pipeline view** — a single page shows every request as a nested
   timeline from the originating ServiceNow ticket through intake, HITL, Jira
   creation, developer build, and production monitoring. Filter by status to scope
   to items that need attention (e.g. pending HITL decisions or active builds).
 - **Pluggable production monitoring** — a `simulated` provider for CI/offline
   demos and a real **Azure Application Insights** provider that detects genuine
-  `failed_request` telemetry via KQL.
+  `failed_request` telemetry via KQL, with a configurable retry loop (default:
+  3 scans, 60 s apart) to catch errors that App Insights ingests with a delay.
 - **Built-in test scenarios** — one-click "Ready Path" and "HITL Path" buttons
   create tagged ServiceNow incidents so an operator can exercise the whole chain
-  on demand.
+  on demand (Config → Test tab).
 - **Observability** — an execution-log timeline plus optional Langfuse tracing of
-  every LLM call.
+  every LLM call. Langfuse connectivity is verified live when you save the keys.
 - **SimHITL demo mode** — automated Discord "Product Owner" and "Boss" bots that
   answer checkpoints with a real LLM, so the full chain can be demonstrated with
   no human in the loop (POC-only, gated behind `SIM_HITL_MODE=true`).
+- **Adjustable text size** — a font-size control (A / Aa / A) in the header lets
+  each operator set their preferred reading size (range: −10 to +10 steps from
+  the 17 px default); preference is saved per browser.
 
 ---
 
-## 3. First-run setup
+## 3. First-run setup — Flowbot onboarding
 
-On first launch the app calls `GET /api/setup/status`. If the deployment has no
-AI key configured, the **Setup Wizard** replaces the whole UI until it is
-completed:
+On every launch the app opens **Flowbot** automatically — the chat assistant
+in the bottom-right corner. The background dims (spotlight effect) to draw
+attention to it. For teammates on a shared URL, this ensures each person connects
+their **own** AI provider key rather than inheriting whatever is stored from a
+previous session.
 
-1. **Choose an AI provider** — Anthropic, OpenAI, or Gemini.
-2. **Paste your API key and pick a model** — the key is validated against the
-   provider, stored obfuscated in SQLite, and never displayed back.
-3. **Finish** — the console seeds the rest of the configuration from environment
-   variables (`startup_configure.py`) and drops you onto the Dashboard.
+The inline setup form walks you through three steps:
 
-Existing deployments (a key already present) skip the wizard entirely.
+1. **Choose an AI provider** — Anthropic (Claude), OpenAI (GPT), or Gemini.
+2. **Paste your API key and click "Load models"** — Flowbot fetches the live
+   model list from that provider using the key you just entered. No hardcoded
+   names; the dropdown always reflects what's actually available.
+3. **Pick a model and click "Connect & start"** — the key is validated against
+   the provider, stored obfuscated in SQLite, and never displayed back to you.
+   Flowbot switches to normal chat mode.
+
+**Skip for now** — click this link (or anywhere on the dim backdrop) if you want
+to explore the console without connecting a key. Flowbot will be in chat mode but
+will warn you when it tries to make an AI call.
+
+Once a key is connected, Flowbot persists across navigation — dock it as a
+floating panel, a side panel, or full-screen using the mode buttons in its header.
 
 ---
 
-## 4. Page-by-page manual
+## 4. Flowbot — your in-app assistant
+
+Flowbot (🤖) is the chat panel built into the console. It is not just a workflow
+configurator — it can help with **every feature of the app**.
+
+### What Flowbot can do
+
+| Task | Example prompt |
+|------|---------------|
+| Explain any feature | "How does the HITL review queue work?" |
+| Walk through setup | "Help me connect my ServiceNow instance" |
+| Configure the workflow | "Set up a software delivery workflow for me" |
+| Apply a template | "Show me the available templates" |
+| Answer config questions | "What does the poll filter do?" |
+| Explain the pipeline | "Why is my ticket stuck in WAITING_DEV?" |
+
+### Dock modes
+
+| Button | Mode |
+|--------|------|
+| ▢ | Floating panel (bottom-right, default) |
+| ⬓ | Docked to the right side of the screen |
+| ⛶ | Full screen — chat on the left, live Workflow Builder preview on the right |
+| ✕ | Close (launcher button reappears) |
+
+### Quick actions
+
+Below the greeting, Flowbot shows four one-click prompts to get started quickly.
+Click any of them to send that question immediately.
+
+### How Flowbot is powered
+
+Flowbot uses whichever AI provider you connected in the onboarding form. It reads
+your workflow configuration, the current pipeline state, and this user manual as
+its source of truth, then calls tools to make actual configuration changes when
+you ask it to. It always describes what it will change *before* changing it and
+waits for your confirmation.
+
+---
+
+## 5. Page-by-page manual
 
 The left navigation (in order) maps to these pages (route in parentheses).
 **Pipeline** is the primary operational view — start here to track any work item.
-Build Pipeline and Production Pipeline are secondary pages for advanced use:
 
 ### Dashboard (`/`)
-The landing page. Shows overall system status (`GET /api/status`,
-`GET /api/runtime/status`): whether the runners are live, counts of active
-workflows and pending approvals, and recent activity. Start here to confirm the
-stack is healthy.
+
+The landing page. Shows overall system health: count of pending HITL approvals
+(amber badge if any), active notification channels, and configured validation
+rules. A **Recent Completions** section lists the last 10 fully resolved pipeline
+runs so completed work doesn't just disappear.
+
+Quick Actions at the bottom give one-click links to the most common tasks:
+Review Approvals, Configure Rules, Configure Channels, Configure Runtime, and
+Configure Sources.
 
 ### Runtime (`/runtime`)
+
 The AI + conversation control panel. Configure:
-- **AI runtime** — provider, model, system prompt, temperature, and the
-  credential (entered as a password, stored obfuscated; a "Remove stored key"
-  control clears it). The model dropdown is populated live from the provider.
-- **Conversation policy** — the primary HITL channel platform, the **response
-  SLA** and **escalation SLA** (minutes), auto-reject on timeout, reopen
-  allowed, and the multi-response policy (e.g. first-response-wins).
+
+- **AI runtime** — provider, model (populated live from the provider), system
+  prompt, temperature, and the credential (entered as a password, stored
+  obfuscated; never displayed back). You can also set your key here after
+  skipping Flowbot onboarding.
+- **Conversation policy** — the primary HITL channel platform, **response SLA**
+  and **escalation SLA** (minutes), auto-reject on timeout, reopen allowed, and
+  the multi-response policy (first-response-wins).
 - **SimHITL** — enable the simulated Product Owner mode and set the SimHITL
   webhook for demos.
-Saved via `PUT /api/config/runtime`; "Test AI" verifies the key live.
+- **Langfuse observability** — public key, secret key, host URL. Click
+  **Save & Verify** to save *and* immediately test connectivity — you see
+  "✓ Connected" or "✗ Invalid keys" rather than just a save confirmation.
+  Langfuse is enabled by default; disable it if you don't have an account.
 
-### Watchers (`/watchers`)
+Saved via `PUT /api/config/runtime` and `PUT /api/config/langfuse`.
+
+### Config (`/watchers`)
+
 Integration configuration, organized into tabs:
-- **ServiceNow** — instance URL, credentials, the incident query, and field
-  mappings; "Test connection" validates live.
+
+- **ServiceNow** — instance URL, credentials, the incident query filter, poll
+  limit, field mappings (title, description, requester role fields), and writeback
+  settings. "Test connection" validates live. Every field has an ⓘ tooltip
+  explaining it in plain English.
 - **Jira** — base URL, account email, API token, and **project key** (e.g.
-  `SBRO`). The admin console is the source of truth for the project key — a
-  configured value always wins over any environment default.
-- **Test** — one-click **Run Ready Path Test** and **Run HITL Path Test**
-  buttons that create tagged demo incidents (`POST /api/test/live-scenarios/...`)
-  and a live log of the result.
+  `SBRO`). The admin console is the source of truth for the project key.
+- **GitHub** — repository (`owner/repo`), Personal Access Token (stored masked),
+  and branch pattern (default: `{jira_id}`). Once saved, the build runner polls
+  GitHub every ~15 s and auto-advances the build when a matching PR is found.
+- **Test** — one-click **Run Ready Path Test** and **Run HITL Path Test** buttons
+  that create tagged demo incidents (`POST /api/test/live-scenarios/...`).
 
-### Workflow Builder / Rules (`/rules`)
-Defines workflow behavior without code: the Definition of Ready criteria, the
-gap-question templates used when a criterion is missing, the maximum number of
-clarification questions, and which steps execute on the ready vs not-ready paths.
-Saved via `PUT /api/config/workflow-blueprint`.
+### Workflow Builder (`/rules`)
 
-### Approvals — Stop Event Queue (`/approvals`)
+Defines workflow behavior without code. Two sections:
+
+**Template Gallery** — four pre-built workflow templates you can apply in one
+click:
+- *Software Feature Development* — full intake → build → production cycle with
+  DoR validation and PR review.
+- *Customer Request Management* — lighter weight, focused on fast intake and
+  triage.
+- *Incident Response* — streamlined for operational incidents requiring rapid
+  action.
+- *Minimal Pipeline* — bare-bones intake only; useful as a starting point to
+  build up from.
+
+Click "Use this template" to apply. You can then tweak the result before saving.
+
+**Custom Blueprint** — edit the pipeline step-by-step:
+- **Intake** (locked — always first) — ServiceNow connection and field mappings.
+  Every field has an ⓘ tooltip.
+- **Validation** (locked — always second) — AI Evaluation Prompt (the checklist
+  the AI uses to decide if a ticket is ready), minimum word count, maximum
+  questions per ticket, Gap Question Prompt, and keyword hint lists (Business
+  Value, User Persona, Acceptance Criteria). Every field has an ⓘ tooltip.
+- **Optional steps** — Gap Analysis, HITL Pause, Jira Create, ServiceNow
+  Writeback — add, remove, and reorder these to suit your workflow.
+- **Ready path** and **Not-ready path** define which optional steps run in each
+  case.
+
+*"Locked"* on Intake and Validation means they are always present and cannot be
+removed — they are not disabled. Expand them by clicking to configure.
+
+Saved via `PUT /api/config/workflow-definition`.
+
+### Review Queue (`/approvals`)
+
 The Human-in-the-Loop work queue. Every paused workflow appears as a stop event
-showing the ticket, why it paused, and the questions asked. For each item the
-operator can:
-- **Approve** (`POST /api/stops/{id}/approve`) — let the workflow proceed.
-- **Reject** (`/reject`) — stop the workflow; the source ticket is updated.
-- **Modify** (`/modify`) — supply corrected/clarifying input and resume.
-- **Reopen** (`/reopen`) — re-open a previously resolved checkpoint.
+showing the ticket, why it paused, and the questions asked. For each item:
+
+- **Approve** — let the workflow proceed.
+- **Reject** — stop the workflow; the source ticket is updated.
+- **Modify** — supply corrected/clarifying input and resume.
+- **Reopen** — re-open a previously resolved checkpoint.
+
+**Build PR review checkpoints** additionally show three structured buttons:
+- **Approve PR** — merge is approved, build continues to deployment.
+- **Reject — code issue** — implementation problem; developer should fix and
+  resubmit.
+- **Reject — requirements** — the requirements were unclear; route back to intake
+  for clarification.
+
 This is the console-side equivalent of replying in the Discord channel — both
-routes resolve the same checkpoint.
+routes resolve the same checkpoint. Reply via Discord with keywords (`approve`,
+`reject_code`, `reject_requirements`, `verified`, `issue_found`) or as a plain
+natural-language message in the checkpoint channel.
 
 ### Notification Routes (`/routes`)
+
 Configure where HITL checkpoints are delivered. Add channels (Discord, Teams,
-Slack, Webex) with their webhooks, choose which events notify each channel, and
-test delivery with `POST /api/config/test-notification/{channel}`.
+Slack, Webex) with their webhooks, choose which events notify each channel
+(`notify_on_stop`, `notify_on_complete`, `notify_on_error`), and test delivery.
+
+The **primary channel** (`poc-chat`) carries all HITL checkpoint notifications.
+The **escalation channel** (`poc-escalation-chat`) receives SLA escalation alerts.
+Both are seeded automatically on cold start from `DISCORD_WEBHOOK_URL` and
+`DISCORD_ESCALATION_WEBHOOK_URL` environment variables.
 
 ### Pipeline (`/pipeline`)
+
 The unified work-item view — the primary way to track any request end-to-end.
 Every ServiceNow ticket that has entered the system appears here as a card,
 keyed by its INC number, with all phases in one chronological timeline.
 
-**Filter bar** scopes the list to items that need attention:
+**Filter bar** scopes the list:
 
 | Filter | What it shows |
 |---|---|
@@ -174,9 +307,6 @@ keyed by its INC number, with all phases in one chronological timeline.
 | Building | Currently in the developer build phase |
 | In Production | Deployed and under monitoring |
 | Complete | Fully resolved (including defect-fix cycles) |
-
-**Work item card — collapsed:**
-SNow ticket ID + title · Jira badge + link · overall status · PR link · last updated
 
 **Work item card — expanded:** a chronological event timeline across all phases:
 
@@ -188,317 +318,262 @@ SNow ticket ID + title · Jira badge + link · overall status · PR link · last
 | 🔧 Build | Developer assigned, AI plan, PR submitted (links to PR), PR reviewed, merged |
 | 🚀 Production | Deployed, verified, defect detected, bug-fix intake spawned |
 
-**GitHub PR Detection** (collapsible config section on this page):
-
-| Field | What to enter |
-|---|---|
-| GitHub Repository | `owner/repo` — e.g. `smithbros/ai-transformation-vision` |
-| Personal Access Token | GitHub PAT with `repo` scope. Stored masked (`***`). |
-| Branch Pattern | `{jira_id}` (default) — matched against open PR branch names |
-
-Once saved, the build runner polls GitHub every 15 s. When a matching PR is
-found the workflow advances automatically and a Discord notification is posted.
-
 ### Build Pipeline (`/build-pipeline`) — advanced / secondary
+
 Flat table of build runs for manual intervention — start a build run by hand,
 submit a PR URL directly, or review AI plan details. Not needed for normal
 operation; the intake runner and GitHub poller handle the build pipeline
 automatically.
 
 ### Production Pipeline (`/production-pipeline`) — advanced / secondary
+
 Flat table of production runs for monitoring configuration (simulated vs Azure
-App Insights backend, defect auto-spawn toggle) and manual verification
-decisions when the Discord reply bridge is not in use.
+App Insights backend, defect auto-spawn toggle) and manual verification decisions
+when the Discord reply bridge is not in use.
 
 ### Observability (`/observability`)
-The execution-log timeline (`GET /api/execution-log`) — a chronological record of
-every workflow event (validation, gap analysis, checkpoint created/resolved,
-Jira created, deploy, defect detected). When Langfuse is configured, every LLM
-call is also traced there.
+
+The execution-log timeline — a chronological record of every workflow event
+(validation, gap analysis, checkpoint created/resolved, Jira created, deploy,
+defect detected). Langfuse connection status is shown here; when Langfuse is
+active every LLM call is also traced in the Langfuse dashboard.
 
 ### Diagrams (`/diagrams`)
+
 Renders the SDLC architecture and per-workflow diagrams for orientation and
 stakeholder walkthroughs.
 
+### User Guide (`/guide`)
+
+This manual, rendered in-app. Always reflects the current deployed version.
+
 ---
 
-## 5. The HITL lifecycle (how a pause works)
+## 6. The HITL lifecycle (how a pause works)
 
 1. A workflow node needs human input and creates a **checkpoint** (the HITL
    coordinator records a stop event and writes a checkpoint file).
 2. The configured notifier posts the checkpoint to the channel(s) — for Discord,
-   a structured message with the stage, checkpoint id, and explicit reply
-   instructions. (The **workflow identity** posts these — never the Product
-   Owner's identity.)
-3. A human replies — either in-channel (the reply bridge classifies the reply with
-   keyword + LLM intent detection) or on the **Approvals** page.
-4. The decision (approve / modify / reject) is written back to the checkpoint and
-   the runner resumes the workflow from where it paused.
-5. **SLA enforcement** runs each poll: if no response arrives within the response
-   SLA the checkpoint is escalated; if the full SLA elapses and auto-reject is
-   enabled, it is rejected and the source ticket updated.
+   this is a formatted message with the ticket title and reply instructions.
+3. A human responds — either in Discord (threaded reply **or** a natural
+   standalone message containing the decision keyword) or via the Review Queue
+   buttons in the console.
+4. The Discord bridge or the console API writes a resume record to the store.
+5. On the next poll cycle (typically ≤15 s) the runner picks up the resume,
+   calls the orchestrator, and the workflow continues from where it paused.
 
-The intake clarification loop is **bounded** — if the Product Owner's answers
-never satisfy the Definition of Ready after the configured number of rounds, the
-ticket is parked as `BLOCKED` for senior review instead of looping forever.
+**SLA timers** — if no response arrives within the configured response SLA
+(minutes), the checkpoint is escalated to the escalation channel. If still
+unresolved after the total SLA, the checkpoint is auto-rejected (if
+`is_auto_reject_enabled` is set).
 
 ---
 
-## 6. SimHITL demo mode (no human required)
+## 7. SimHITL demo mode (no human required)
 
-For demonstrations, SimHITL mode replaces the human with two automated Discord
-personas (POC-only; the bots refuse to start unless `SIM_HITL_MODE=true`):
+When `SIM_HITL_MODE=true` is set on the container (or toggled on the Runtime
+page), two Discord bots take over the HITL roles automatically:
 
-- **DBAI-TestBot** — the Product Owner on the primary channel. It reads the actual
-  clarifying questions in a checkpoint and answers them with a **real LLM**, then
-  answers the build PR and production-verification checkpoints.
-- **DBAI-BossBot** — the escalation authority on the escalation channel. If the
-  response SLA expires without DBAI-TestBot answering, the checkpoint escalates
-  and DBAI-BossBot provides an override decision.
+- **DBAI-TestBot** (primary channel) — acts as the developer / PO, answers
+  intake clarification questions using a real LLM, and submits PR approvals.
+- **Boss Nass** (escalation channel) — handles escalated checkpoints.
 
-This proves the entire idea → production → bug-fix loop end-to-end with zero human
-interaction, while using the same checkpoint/notification/reply machinery the
-real human path uses.
+The bots use the same AI provider as the rest of the system. They answer the
+*actual* questions posed by the workflow — not canned keywords — so the
+conversation looks realistic.
 
----
-
-## 7. Configuration reference
-
-| Area | Endpoint | Notes |
-|------|----------|-------|
-| Runtime (AI + conversation policy + SimHITL) | `PUT /api/config/runtime` | AI key stored obfuscated |
-| ServiceNow | `PUT /api/config/servicenow` | + `GET /fields`, `POST /test-servicenow` |
-| Jira | `PUT /api/config/jira` | project key authoritative |
-| Build workflow | `PUT /api/config/build-workflow` | assignment mode + default developer |
-| Production workflow | `PUT /api/config/production-workflow` | monitoring provider + defect auto-spawn |
-| Workflow blueprint | `PUT /api/config/workflow-blueprint` | DoR + gap questions + path steps |
-| Field mappings | `PUT /api/config/field-mappings` | ServiceNow → normalized fields |
-| Notification channels | `POST /api/config/channels` | Discord / Teams / Slack / Webex |
-| Langfuse | `PUT /api/config/langfuse` | LLM tracing |
-| Full config (read) | `GET /api/config` | everything, for verification |
-
-**Secrets are never stored in the database in plaintext.** Provider API keys are
-obfuscated; the Azure App Insights API key is injected at runtime via the
-`AZURE_APP_INSIGHTS_API_KEY` environment variable (Forge Vault pattern), never
-through the UI.
+SimHITL is a POC-only feature. For real human testing, set `SIM_HITL_MODE=false`
+(or disable it on the Runtime page) and reply to Discord checkpoints yourself.
 
 ---
 
-## 8. Deployment
+## 8. Configuration reference
+
+### Environment variables (team.env / ACA secrets)
+
+| Variable | Purpose |
+|---|---|
+| `JIRA_BASE_URL` | Jira instance base URL |
+| `JIRA_USERNAME` | Jira account email |
+| `JIRA_API_TOKEN` | Jira API token (seeded into DB on cold start) |
+| `JIRA_PROJECT_KEY` | Default Jira project key |
+| `SERVICE_NOW_INSTANCE_URL` | ServiceNow instance URL |
+| `SNOW_DEV_ADMIN_USERNAME` | ServiceNow username |
+| `SNOW_DEV_ADMIN_PASSWORD` | ServiceNow password |
+| `GITHUB_API_TOKEN` | GitHub PAT for PR polling (seeded on cold start) |
+| `GITHUB_REPO_URL` | GitHub repo (`owner/repo`) for PR polling |
+| `DISCORD_WEBHOOK_URL` | Primary Discord webhook (primary checkpoint channel) |
+| `DISCORD_ESCALATION_WEBHOOK_URL` | Escalation Discord webhook |
+| `SIM_HITL_MODE` | `true` to enable SimHITL bots |
+| `AZURE_APP_INSIGHTS_APP_ID` | App Insights application ID for production monitoring |
+| `LANGFUSE_PUBLIC_KEY` | Langfuse public key (seeded on cold start) |
+| `LANGFUSE_SECRET_KEY` | Langfuse secret key |
+| `MODEL_NAME` | LLM model name used by the runners |
+| `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` / `GEMINI_API_KEY` | Provider key for the runners |
+
+Cold-start seeding: on every container start, `startup_configure.py` reads these
+variables and writes them into the SQLite DB so the console and runners are fully
+configured even after a scale-to-zero restart. The AI key entered through Flowbot
+onboarding or the Runtime page is stored separately (obfuscated in SQLite) and
+bridged into the runners' environment automatically.
+
+### Monitoring scan retry (production)
+
+The production runner re-scans App Insights up to `monitoring_scan_max_attempts`
+times (default: 3) with `monitoring_scan_retry_delay_seconds` between attempts
+(default: 60 s). This handles the typical 1–3 minute ingest lag. The scan stops
+early when defects are found or when the query fails — retrying is only useful
+while the result is "clean and no error."
+
+---
+
+## 9. Deployment
 
 ### Local (Docker Compose)
-From the repository root, with team credentials in `team.env`:
 
 ```bash
-docker compose up --build -d --force-recreate --remove-orphans
-# Admin console:  http://localhost:3000
-```
+# Copy and fill in secrets
+cp team.env.example team.env
 
-The compose stack builds the admin API + UI and the workflow runner from the
-current source, so a rebuild always picks up the latest code.
+# Start everything (admin API, runners, UI, invoice-processor)
+docker compose up --build
+
+# Admin console:  http://localhost:3000
+# Invoice API:    http://localhost:8001
+```
 
 ### Azure Container Apps
-The admin console runs on ACA (scale-to-zero). A typical redeploy of the admin
-image:
+
+The combined single-container image serves nginx (SPA + API proxy) + uvicorn
+(FastAPI) + all runners under supervisord. It scales to zero when idle.
 
 ```bash
+# Build and push
 docker build -f deploy/aca/Dockerfile -t <registry>/dbai-admin:latest .
 docker push <registry>/dbai-admin:latest
-az containerapp update --name dbai-poc --resource-group dbai-poc-rg \
-  --image <registry>/dbai-admin:latest --output table
+
+# Roll a new revision
+az containerapp update \
+  --name dbai-poc \
+  --resource-group dbai-poc-rg \
+  --image <registry>/dbai-admin:latest \
+  --revision-suffix <unique-suffix>
 ```
 
-The demonstrator **hello-world** application (the app the workflow builds,
-deploys, and monitors) is a separate image/container app; for the
-production-monitoring leg to detect a real defect it must be instrumented with
-`azure-monitor-opentelemetry` so its `/hello` failures surface in Application
-Insights.
+Live URL: `https://dbai-poc.gentledune-76ebb71e.eastus.azurecontainerapps.io`
 
-On every ACA cold start, `startup_configure.py` re-seeds the console
-configuration (Jira project, SimHITL, App Insights, AI provider, Langfuse) from
-environment variables so the deployment comes up ready to use.
+Secrets are injected via ACA secret references mapped to environment variables;
+Forge Vault handles the API key at runtime.
 
 ---
 
-## 9. Walkthrough: the built-in Hello World scenario
-
-The repository ships a complete, self-contained reference scenario so you can see
-the entire idea → build → production → bug-fix loop run against real services
-without inventing your own feature. Understanding it is the fastest way to learn
-the platform — and it is the template you copy when you build something real
-(section 10).
+## 10. Walkthrough: a software feature request end-to-end
 
 ### What the scenario is
 
-- **The target application** — `hello-world-app/`, a tiny FastAPI service with one
-  endpoint, `/hello`, deployed to Azure Container Apps. It is the stand-in for
-  "the thing the AI builds and operates."
-- **The deliberate defect** — the app reads an `INTRODUCE_BUG` environment
-  variable. When `false`, `/hello` returns `200 {"message": "Hello, World!"}`.
-  When `true`, `/hello` returns **HTTP 500** (the "missing exclamation mark"
-  defect). The Docker image never changes — the build's deploy step just toggles
-  the env var, which is enough to make App Insights record a real
-  `failed_request`.
-- **The detection** — the production monitoring scan runs a KQL query against
-  Azure Application Insights for failed requests; the 500 surfaces as a
-  `DefectSignal`, which triggers an automatic bug-fix.
-- **The two ServiceNow scenarios** — both describe the same hello-world feature so
-  the narrative is coherent:
-  - **Ready Path** — a Definition-of-Ready-complete incident that sails straight
-    through intake to Jira with no clarification.
-  - **HITL Path** — a deliberately vague incident ("we need a little hello-world
-    app for the team") that forces a clarification checkpoint before it can
-    proceed.
+This walkthrough exercises the full idea-to-production chain using the
+**invoice-processor** app (already deployed and wired to Azure App Insights).
 
-### Running it from the console (operator-driven)
+A new ServiceNow ticket requests a feature for the invoice API. The AI validates
+it, creates a Jira issue, assigns a developer, generates an implementation plan,
+pauses for PR review, approves the merge, verifies the production deployment, and
+scans for defects.
 
-1. Complete setup and configure ServiceNow + Jira + a notification channel
-   (sections 3–4). For a hands-off demo, enable **SimHITL** on **Runtime**.
-2. Go to **Watchers → Test** and click **Run HITL Path Test**. This creates a
-   tagged, vague ServiceNow incident.
-3. The **Intake** runner picks it up, fails the DoR check, generates clarifying
-   questions, and pauses at a checkpoint. You'll see it on **Approvals** and in
-   your HITL channel.
-4. Answer the questions — either on **Approvals** (Modify/Approve) or by replying
-   in the channel. (In SimHITL mode, DBAI-TestBot answers automatically.) Intake
-   re-validates and creates a Jira issue (e.g. `SBRO-NN`).
-5. The **Build** runner takes over: assigns the developer, generates the AI plan,
-   and pauses for a developer PR, then a PR review. Answer both (or let SimHITL).
-   Watch the status climb on **Pipeline** to `DEPLOYING`.
-6. The build's deploy step ships the **buggy** hello-world (for the defect demo),
-   and a **Production** run is created. It pauses for production verification —
-   answer it on **Approvals** / in-channel.
-7. Generate a little traffic to `/hello` so the 500s are recorded (the monitoring
-   scan reads real telemetry). The **Production** monitoring scan detects the
-   defect, **spawns a bug-fix intake**, and the loop re-runs the build to deploy
-   a clean version. When the scan comes back clean the run reaches
-   `PRODUCTION_COMPLETE` and the Jira issue is closed.
-8. Follow the whole thing on **Pipeline** and
-   **Observability**.
+### Before you start
 
-### Running it from the live harness (one command, end-to-end)
+1. Open the console and let Flowbot walk you through connecting your AI key.
+2. In the Workflow Builder, apply the **Software Feature Development** template
+   or configure the workflow manually (Intake → Validation → Gap Analysis →
+   HITL Pause → Jira Create → ServiceNow Writeback).
+3. In Config, confirm ServiceNow and Jira credentials are saved and tested.
+4. In Notification Routes, confirm the primary Discord channel is active.
 
-For a scripted, repeatable full-chain run there is a launcher that boots every
-backend process (admin API, both SimHITL bots, all three runners) in order:
+### Create the ServiceNow ticket
 
-```bash
-cd workflow-poc
-# secrets injected + team.env sourced first; then:
-python run_live_harness.py --introduce-defect
-```
+Open ServiceNow and create a new Incident with:
 
-`--introduce-defect` makes the initial build deploy the genuinely buggy app so the
-monitoring → defect → bug-fix loop fires against **real** App Insights. Other
-flags: `--sim-build` (wire the ACA deploy without the bug), `--force-escalation`
-(testbot stays silent so the SLA escalates to DBAI-BossBot), and `--reset`
-(clear local run state and close the harness's own test incidents for a clean
-baseline). The Playwright specs `live-e2e-setup.spec.ts` (configures the console)
-and `live-e2e-drive.spec.ts` (drives and asserts every handoff) automate the
-operator steps above.
+- **Short description:** `Add per-line-item discount support to the invoice processor API`
+- **Description:** (see the long description in your walkthrough notes — includes
+  requirements, acceptance criteria, and the expected HTTP 422 on invalid input)
+
+### Follow the pipeline
+
+| Step | What you'll see | What to do |
+|---|---|---|
+| ~15 s | Pipeline card appears (INC number) | Watch the Intake stage fill in |
+| DoR check | Discord: "Does this ticket have business value?" | Reply `approve` or let SimHITL answer |
+| Jira | Jira issue created (e.g. SBRO-456) | Jira board shows "Backlog" |
+| Build | Developer assigned, AI plan generated | Check Pipeline → Build stage |
+| PR | Discord: "PR detected" | Jira moves to "In Progress" |
+| PR review | Discord/console: Approve PR / Reject | Click Approve PR in Review Queue |
+| Deploy | Build completes | Jira moves to "In Review" |
+| Production | Discord: "Production verification required" | Reply `verified` |
+| Monitoring | App Insights scan (up to 3 retries) | Watch for MONITORING_CLEAN or DEFECTS_DETECTED |
+| Complete | Jira → Done | Pipeline card shows PRODUCTION_COMPLETE |
 
 ### What "done" looks like
 
-A completed production run shows, on **Pipeline** (expand the work item), a non-empty
-**defects detected** list and a **spawned bug-fix intake run**, ending at
-`PRODUCTION_COMPLETE` — i.e. the system found its own bug, fixed it, and verified
-the fix, with humans only approving at the checkpoints.
+- Pipeline card: `PRODUCTION_COMPLETE`
+- Jira issue: **Done** (auto-transitioned)
+- ServiceNow ticket: writeback comment added, state updated
+- Langfuse dashboard: full LLM trace of every AI call in the run
 
 ---
 
-## 10. Extending the flow to a more complex feature
+## 11. Extending the flow to your own features
 
-The workflow engine is **generic** — intake normalization, DoR validation, gap
-questions, AI planning, the HITL checkpoints, SLA/escalation, notifications, and
-the defect → bug-fix loop are all reusable as-is. To run the same flow for a real,
-more complex deliverable you customize **three things**; everything else stays the
-same.
+### 11.1 The three things you change
 
-### 10.1 The three things you change
+**1. The DoR prompt** (Workflow Builder → Validation → AI Evaluation Prompt)
 
-1. **The target application + how it's deployed.**
-   The hello-world app is a placeholder. Replace it with your real service and
-   replace the deploy step that ships it:
-   - The build's merge/deploy stage currently calls a small deployment service
-     (`hello_world_aca_deployment.py`) that toggles an env var on an ACA app.
-     Swap this for your real deployment mechanism — your CI/CD pipeline, an
-     `az containerapp`/Kubernetes deploy, a Terraform apply, etc. Keep the same
-     contract: the stage receives the build context and returns success/failure.
-   - **The artifact must be observable.** Defect detection only works if your app
-     emits telemetry the monitoring provider can query (instrument it with App
-     Insights / OpenTelemetry, or whatever your monitoring backend reads).
+This is the checklist the AI uses. Tune it to match your team's actual Definition
+of Ready. For example, if your team requires a link to a design doc, add that.
 
-2. **The signal that defines "a defect" for your app.**
-   Monitoring is pluggable via the `MonitoringProvider` abstraction
-   (`monitoring_providers.py`). Hello-world uses
-   `AzureAppInsightsMonitoringProvider` with a KQL query for failed requests. For
-   a complex app you either:
-   - tune the App Insights query to your app's real failure signature (specific
-     exceptions, error rates, latency thresholds, failed dependencies), or
-   - implement a new provider (Datadog, PagerDuty, Prometheus, synthetic checks)
-     by subclassing `MonitoringProvider` and registering it in the factory.
-   Whatever returns a `DefectSignal` drives the same automatic bug-fix loop.
+**2. The keyword hints** (Workflow Builder → Validation → Keyword Hints)
 
-3. **The Definition of Ready and the Jira target.**
-   - In **Workflow Builder**, set the DoR criteria and gap-question templates that
-     match your domain (a payments feature needs different "ready" criteria than a
-     hello-world app). This is what decides when intake can proceed vs. must ask
-     the Product Owner for more.
-   - On **Watchers → Jira**, point at the real project key so issues land in the
-     right backlog.
+Add the terms your team actually uses for business value, user persona, and
+acceptance criteria. These guide the AI's keyword search before it reaches the
+full LLM evaluation.
 
-### 10.2 What you do *not* change
+**3. The notification channels** (Notification Routes)
 
-- **Intake** — feeding from ServiceNow incidents, normalization, and the
-  clarify → re-validate loop work for any ticket content.
-- **HITL** — the checkpoint/notification/reply machinery, the Approvals queue,
-  SLA escalation, and auto-reject are domain-agnostic.
-- **AI planning** — the planning agent generates an implementation brief from
-  whatever the (now richer) requirements are.
-- **The bug-fix loop** — a detected defect always spawns a bug-fix intake that
-  re-enters the build workflow; clean re-deploy clears it.
+Point the webhooks at the Discord/Teams/Slack channel your team actually watches.
 
-### 10.3 Recommended path to your first real feature
+### 11.2 What you do *not* change
 
-1. **Start from the scenario.** Copy `hello-world-app/` to a new app, get it
-   building and deploying through the same build stage, and confirm it appears on
-   **Pipeline** — before adding complexity.
-2. **Make it observable, then prove detection.** Wire your telemetry, point the
-   monitoring provider at your real failure signal, and verify a deliberately
-   broken deploy is detected on **Pipeline** (the hello-world
-   `INTRODUCE_BUG` trick is the template: have a way to deploy a known-bad build
-   to prove the loop).
-3. **Author the DoR.** In **Workflow Builder**, encode what "ready to build" means
-   for this feature; run a vague incident through the **HITL Path** to confirm the
-   right clarifying questions are asked.
-4. **Scale the HITL.** Keep humans at the same checkpoints (DoR clarification, dev
-   PR, PR review, production verification). For higher-risk features, tighten the
-   SLAs and require human (not SimHITL) approval; SimHITL remains a demo/CI tool.
-5. **Iterate on the plan quality.** As features get more complex, refine the AI
-   planning system prompt (on **Runtime**) and the DoR so the generated brief and
-   the clarifying questions stay genuinely useful.
+- The pipeline steps (Intake → Validation → Jira → Build → Production) are
+  defined by the blueprint in the Workflow Builder. The runners implement them.
+- The ServiceNow and Jira field mappings in the Intake step card cover most
+  standard schemas. You only change these if your ServiceNow uses non-standard
+  field names.
+- The GitHub poller, Discord bridge, and App Insights scanner are infrastructure
+  — they are configured via environment variables and the Config page, not edited.
 
-The guiding principle: **the platform automates the *process* (intake → build →
-deploy → monitor → fix) and keeps humans at the decision points; you supply the
-*content* (the app, its deploy, its "what is a defect" signal, and its Definition
-of Ready).**
+### 11.3 Recommended path to your first real feature
+
+1. Start with the **Software Feature Development** template.
+2. Tune the DoR prompt to reflect your team's real readiness criteria.
+3. Add your team's business value and acceptance criteria keywords.
+4. Create a real (but small, low-risk) ticket in ServiceNow and watch it flow.
+5. Use Flowbot to ask questions as you go — it knows the whole app and can
+   explain any behaviour you're unsure about.
 
 ---
 
-## 11. Quick start for a new operator
+## 12. Quick start for a new operator
 
-1. Open the console; complete the **Setup Wizard** (AI key + model).
-2. On **Watchers**, confirm ServiceNow and Jira (set the Jira project key) and
-   click **Test connection** on each.
-3. On **Runtime**, set the conversation policy (channel, SLAs) and, for a demo,
-   enable **SimHITL**.
-4. On **Notification Routes**, add and test your HITL channel.
-5. On **Watchers → Test**, click **Run HITL Path Test** to create a demo incident
-   (or run the live harness — section 9).
-6. Watch it flow on **Pipeline**; resolve any
-   pauses on **Approvals** (or let SimHITL answer them); follow events on
-   **Observability**.
-
----
-
-*This document is a living reference. Keep it in step with the console as pages,
-endpoints, and workflow behavior evolve.*
+1. **Open the console** — Flowbot opens automatically.
+2. **Connect your AI key** — choose Anthropic/OpenAI/Gemini, paste your key,
+   load models, pick one, and click "Connect & start".
+3. **Check Config** — confirm ServiceNow and Jira are connected (green "Test
+   connection" result on the Config page).
+4. **Open the Workflow Builder** — apply the Software Feature Development
+   template or ask Flowbot to set it up for you.
+5. **Create a test ticket** — use Config → Test → "Run Ready Path Test" to
+   create a tagged ServiceNow incident automatically.
+6. **Watch Pipeline** — your ticket should appear within ~15 s and progress
+   through the stages. Any HITL checkpoints will appear in Discord and in the
+   Review Queue.
+7. **Ask Flowbot** — if anything is unclear at any point, open Flowbot and ask.
+   It reads this manual and the live configuration, so its answers are specific
+   to your current setup.
