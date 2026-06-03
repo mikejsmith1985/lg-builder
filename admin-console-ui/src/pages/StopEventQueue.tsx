@@ -396,6 +396,71 @@ function ReviewPanel({ event, onSubmit, onPrReviewDecision, onClose, isSubmittin
   );
 }
 
+// ── Bulk Action Bar ──
+
+interface BulkActionBarProps {
+  count: number;
+  onApproveAll: (responderId: string) => Promise<void>;
+  onRejectAll: (responderId: string) => Promise<void>;
+  onClear: () => void;
+  isBusy: boolean;
+}
+
+function BulkActionBar({ count, onApproveAll, onRejectAll, onClear, isBusy }: BulkActionBarProps) {
+  const [responderId, setResponderId] = React.useState('');
+  const [validationError, setValidationError] = React.useState('');
+
+  const withValidation = (action: (id: string) => Promise<void>) => async () => {
+    if (!responderId.trim()) {
+      setValidationError('Enter your name or email first');
+      return;
+    }
+    setValidationError('');
+    await action(responderId.trim());
+  };
+
+  return (
+    <div className="flex flex-wrap items-center gap-3 px-4 py-3 bg-cyan-500/10 border border-cyan-500/30 rounded-xl mb-3">
+      <span className="text-sm font-semibold text-cyan-300 shrink-0">
+        {count} selected
+      </span>
+      <input
+        type="text"
+        value={responderId}
+        onChange={(e) => { setResponderId(e.target.value); setValidationError(''); }}
+        placeholder="Your name or email"
+        disabled={isBusy}
+        className="flex-1 min-w-[160px] max-w-[240px] px-3 py-1.5 rounded-lg text-sm bg-gray-800 border border-gray-700 text-gray-100 placeholder-gray-500 focus:outline-none focus:border-cyan-500 disabled:opacity-50"
+      />
+      {validationError && <span className="text-xs text-rose-400">{validationError}</span>}
+      <button
+        type="button"
+        disabled={isBusy}
+        onClick={() => void withValidation(onApproveAll)()}
+        className="px-3 py-1.5 rounded-lg text-sm font-semibold bg-emerald-500 hover:bg-emerald-400 text-gray-950 disabled:opacity-50 transition-colors"
+      >
+        {isBusy ? 'Working…' : `Approve ${count}`}
+      </button>
+      <button
+        type="button"
+        disabled={isBusy}
+        onClick={() => void withValidation(onRejectAll)()}
+        className="px-3 py-1.5 rounded-lg text-sm font-semibold bg-rose-500/10 hover:bg-rose-500/20 text-rose-400 border border-rose-500/30 disabled:opacity-50 transition-colors"
+      >
+        {isBusy ? 'Working…' : `Reject ${count}`}
+      </button>
+      <button
+        type="button"
+        disabled={isBusy}
+        onClick={onClear}
+        className="text-xs text-gray-500 hover:text-gray-300 transition-colors"
+      >
+        Clear
+      </button>
+    </div>
+  );
+}
+
 interface EventTableProps {
   events: StopEvent[];
   showReviewButton: boolean;
@@ -405,6 +470,9 @@ interface EventTableProps {
   isReopening?: boolean;
   emptyMessage?: string;
   emptySubMessage?: string;
+  selectedIds?: Set<string>;
+  onToggleSelect?: (id: string) => void;
+  onSelectAll?: (allIds: string[]) => void;
 }
 
 function EventTable({
@@ -416,8 +484,14 @@ function EventTable({
   isReopening = false,
   emptyMessage = 'No events to display',
   emptySubMessage,
+  selectedIds,
+  onToggleSelect,
+  onSelectAll,
 }: EventTableProps) {
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const hasCheckboxes = Boolean(selectedIds && onToggleSelect && onSelectAll);
+  const allSelected = hasCheckboxes && events.length > 0 && events.every((e) => selectedIds!.has(e.id));
+  const someSelected = hasCheckboxes && events.some((e) => selectedIds!.has(e.id));
 
   const handleCopyId = (id: string) => {
     void navigator.clipboard.writeText(id);
@@ -440,6 +514,18 @@ function EventTable({
       <table className="min-w-full">
         <thead>
           <tr className="border-b border-gray-200 dark:border-gray-800">
+            {hasCheckboxes && (
+              <th className="px-4 py-3 w-10">
+                <input
+                  type="checkbox"
+                  checked={allSelected}
+                  ref={(el) => { if (el) el.indeterminate = someSelected && !allSelected; }}
+                  onChange={() => onSelectAll!(allSelected ? [] : events.map((e) => e.id))}
+                  className="accent-cyan-400 cursor-pointer w-4 h-4"
+                  aria-label="Select all"
+                />
+              </th>
+            )}
             <th className="px-6 py-3 text-left">
               <span className="text-xs font-medium text-gray-500 uppercase tracking-wider flex items-center">
                 ID
@@ -476,7 +562,23 @@ function EventTable({
         </thead>
         <tbody className="divide-y divide-gray-800/50">
           {events.map((event) => (
-            <tr key={event.id} className="hover:bg-gray-50 dark:hover:bg-gray-800/30 transition-colors">
+            <tr
+              key={event.id}
+              className={`hover:bg-gray-50 dark:hover:bg-gray-800/30 transition-colors ${
+                selectedIds?.has(event.id) ? 'bg-cyan-500/5' : ''
+              }`}
+            >
+              {hasCheckboxes && (
+                <td className="px-4 py-4 w-10">
+                  <input
+                    type="checkbox"
+                    checked={selectedIds!.has(event.id)}
+                    onChange={() => onToggleSelect!(event.id)}
+                    className="accent-cyan-400 cursor-pointer w-4 h-4"
+                    aria-label={`Select event ${event.id}`}
+                  />
+                </td>
+              )}
               <td className="px-6 py-4 whitespace-nowrap" title={event.id}>
                 <button
                   onClick={() => handleCopyId(event.id)}
@@ -539,6 +641,8 @@ export default function StopEventQueue() {
   const [selectedEvent, setSelectedEvent] = useState<StopEvent | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isReopening, setIsReopening] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [isBulkBusy, setIsBulkBusy] = useState(false);
 
   const isPanelOpen = selectedEvent !== null;
 
@@ -617,6 +721,37 @@ export default function StopEventQueue() {
     }
   };
 
+  const handleToggleSelect = (id: string) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id); else next.add(id);
+      return next;
+    });
+  };
+
+  const handleSelectAll = (ids: string[]) => {
+    setSelectedIds(new Set(ids));
+  };
+
+  const handleBulkAction = async (action: 'approve' | 'reject', responderId: string) => {
+    setIsBulkBusy(true);
+    setErrorMessage(null);
+    const payload: ApprovalPayload = {
+      action,
+      responderId,
+      comments: action === 'approve' ? 'Bulk approved from Review Queue.' : 'Bulk rejected from Review Queue.',
+    };
+    try {
+      await Promise.all([...selectedIds].map((id) => submitStopEventDecision(id, payload)));
+      setSelectedIds(new Set());
+      await fetchStopEventList(false);
+    } catch (error) {
+      setErrorMessage(error instanceof Error ? error.message : 'Bulk action failed');
+    } finally {
+      setIsBulkBusy(false);
+    }
+  };
+
   useEffect(() => {
     fetchStopEventList();
 
@@ -684,6 +819,15 @@ export default function StopEventQueue() {
                 </span>
               )}
             </div>
+            {selectedIds.size > 0 && (
+              <BulkActionBar
+                count={selectedIds.size}
+                onApproveAll={(id) => handleBulkAction('approve', id)}
+                onRejectAll={(id) => handleBulkAction('reject', id)}
+                onClear={() => setSelectedIds(new Set())}
+                isBusy={isBulkBusy}
+              />
+            )}
             <div className="bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded-xl shadow-lg shadow-black/20 overflow-hidden">
               <EventTable
                 events={pendingEvents}
@@ -691,6 +835,9 @@ export default function StopEventQueue() {
                 onReview={handleReviewEvent}
                 emptyMessage="No tickets waiting for review!"
                 emptySubMessage="The AI is processing everything automatically."
+                selectedIds={selectedIds}
+                onToggleSelect={handleToggleSelect}
+                onSelectAll={handleSelectAll}
               />
             </div>
           </section>

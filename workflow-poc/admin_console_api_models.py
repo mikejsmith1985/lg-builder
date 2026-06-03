@@ -294,7 +294,7 @@ class LangfuseConfigRequest(BaseModel):
 
     model_config = ConfigDict(str_strip_whitespace=True)
 
-    is_enabled: bool = Field(False, description="Enable Langfuse tracing for all LLM calls.")
+    is_enabled: bool = Field(True, description="Enable Langfuse tracing for all LLM calls.")
     public_key: str = Field("", description="Langfuse project public key (starts with pk-).")
     secret_key: str = Field("", description="Langfuse project secret key (starts with sk-).")
     host: str = Field(

@@ -505,7 +505,7 @@ class LangfuseConfig:
     in the Langfuse dashboard without reading container logs.
     """
 
-    is_enabled: bool = False
+    is_enabled: bool = True
     public_key: str = ""
     secret_key: str = ""
     host: str = "https://cloud.langfuse.com"
@@ -516,7 +516,7 @@ class LangfuseConfig:
     @classmethod
     def from_dict(cls, payload: dict[str, Any]) -> LangfuseConfig:
         return cls(
-            is_enabled=bool(payload.get("is_enabled", False)),
+            is_enabled=bool(payload.get("is_enabled", True)),
             public_key=str(payload.get("public_key", "")),
             secret_key=str(payload.get("secret_key", "")),
             host=str(payload.get("host", "https://cloud.langfuse.com")),

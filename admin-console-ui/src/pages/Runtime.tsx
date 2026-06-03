@@ -246,7 +246,13 @@ export default function Runtime() {
       });
       setRuntimeStatus(loadedRuntimeStatus);
       setTimelineStopEvents(stopEvents.slice(0, 5));
-      setLangfuseConfig(loadedLangfuse);
+      // If no keys are stored yet in the DB the server returns is_enabled=false as its default;
+      // that would silently disable Langfuse the first time an operator enters keys and saves.
+      // Keep enabled=true when there is nothing stored so new entries default to on.
+      setLangfuseConfig({
+        ...loadedLangfuse,
+        isEnabled: loadedLangfuse.publicKey ? loadedLangfuse.isEnabled : true,
+      });
     } catch (runtimeLoadError) {
       const message = runtimeLoadError instanceof Error ? runtimeLoadError.message : 'Failed to load runtime settings.';
       setErrorMessage(message);
@@ -350,7 +356,16 @@ export default function Runtime() {
     setLangfuseSaveStatus('idle');
     setLangfuseTestMessage('');
     try {
-      const saved = await saveLangfuseConfig(langfuseConfig);
+      // Auto-enable when keys are present — prevents the common mistake of saving keys
+      // with the toggle accidentally left off.
+      const configToSave = {
+        ...langfuseConfig,
+        isEnabled: (langfuseConfig.publicKey && langfuseConfig.secretKey)
+          ? true
+          : langfuseConfig.isEnabled,
+      };
+      setLangfuseConfig(configToSave);
+      const saved = await saveLangfuseConfig(configToSave);
       setLangfuseConfig(saved);
       // Auto-test connectivity after saving so the operator gets immediate feedback.
       if (langfuseConfig.publicKey && langfuseConfig.secretKey) {
