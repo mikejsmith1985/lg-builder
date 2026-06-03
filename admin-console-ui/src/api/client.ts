@@ -1045,20 +1045,24 @@ export async function configureLlmSetup(
   model: string,
   apiKey: string,
 ): Promise<void> {
-  await httpClient.post('/setup/configure-llm', { provider, model, api_key: apiKey });
+  // Backend field is model_name, not model.
+  await httpClient.post('/setup/configure-llm', { provider, model_name: model, api_key: apiKey });
 }
 
-/** Verify the provider/model/key actually work before finishing onboarding. */
+/** Verify the provider/model/key actually work before finishing onboarding.
+ *  configureLlmSetup saves the key first; this reads it back from the DB via GET. */
 export async function testLlmConnection(
-  provider: string,
-  model: string,
-  apiKey: string,
+  _provider: string,
+  _model: string,
+  _apiKey: string,
 ): Promise<{ success: boolean; message: string }> {
-  const response = await httpClient.post<{ success?: boolean; message?: string }>(
-    '/setup/test-connection',
-    { provider, model, api_key: apiKey },
+  const response = await httpClient.get<{ is_reachable?: boolean; status_message?: string }>(
+    '/setup/test-llm',
   );
-  return { success: response.data.success !== false, message: response.data.message ?? '' };
+  return {
+    success: response.data.is_reachable !== false,
+    message: response.data.status_message ?? '',
+  };
 }
 
 // ── Notification Routes API ───────────────────────────────────────────────
