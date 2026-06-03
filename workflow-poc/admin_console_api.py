@@ -1993,10 +1993,16 @@ async def update_jira_config(
     """Save Jira project integration settings to the active configuration."""
     logger.info("PUT /api/config/jira — base_url=%s", jira_request.base_url)
     active_config = _get_or_create_default_full_config(store)
+    incoming_token = jira_request.api_token
+    resolved_api_token = (
+        active_config.jira.api_token
+        if incoming_token == MASKED_SECRET_SENTINEL and active_config.jira is not None
+        else incoming_token
+    )
     new_jira = JiraConnectionConfig(
         base_url=jira_request.base_url,
         username=jira_request.username,
-        api_token=jira_request.api_token,
+        api_token=resolved_api_token,
         project_key=jira_request.project_key,
         default_issue_type=jira_request.default_issue_type,
         default_priority=jira_request.default_priority,
@@ -2044,10 +2050,9 @@ async def get_jira_fields(
         resolved_username = active_config.jira.username
         resolved_token = active_config.jira.api_token
 
+    base_url = resolved_base_url
     credentials_bytes = f"{resolved_username}:{resolved_token}".encode("utf-8")
     auth_header = "Basic " + base64.b64encode(credentials_bytes).decode("ascii")
-    base_url = resolved_base_url
-    base_url = jira_cfg.base_url.rstrip("/")
     headers = {
         "Accept": "application/json",
         "Authorization": auth_header,
@@ -2058,64 +2063,42 @@ async def get_jira_fields(
         with urllib.request.urlopen(req, timeout=15) as resp:
             return json.loads(resp.read().decode("utf-8"))
 
-    # Try API v3 createmeta first, fall back to v2 if needed.
+    # Use createmeta with expand — works on both v2 and v3 Jira Cloud APIs and returns all
+    # fields for the issue type in one request. The paginated /issuetypes/{id}/fields endpoint
+    # uses a different response shape ('issueTypes' key, not 'values') and returns 404 on
+    # some Jira Cloud tenants, so we skip it entirely.
+    encoded_project = urllib.parse.quote(project)
+    encoded_type = urllib.parse.quote(issuetype)
+    meta_url = (
+        f"{base_url}/rest/api/3/issue/createmeta"
+        f"?projectKeys={encoded_project}&issuetypeNames={encoded_type}&expand=projects.issuetypes.fields"
+    )
     fields_data: list[dict] = []
     try:
-        # Step 1: get list of issue types to find the matching ID.
-        issuetypes_url = f"{base_url}/rest/api/3/issue/createmeta/{project}/issuetypes"
-        issuetypes_response = _make_request(issuetypes_url)
-        issue_type_values = issuetypes_response.get("values", [])
-        matched_issue_type_id = next(
-            (it["id"] for it in issue_type_values if it.get("name", "").lower() == issuetype.lower()),
-            None,
-        )
-        if matched_issue_type_id is None and issue_type_values:
-            # Fall back to first available if no name match.
-            matched_issue_type_id = issue_type_values[0].get("id")
-        if matched_issue_type_id:
-            fields_url = f"{base_url}/rest/api/3/issue/createmeta/{project}/issuetypes/{matched_issue_type_id}/fields"
-            fields_response = _make_request(fields_url)
-            raw_fields = fields_response.get("values", [])
-            fields_data = [
-                {
-                    "field_key": f.get("fieldId", ""),
-                    "field_label": f.get("name", ""),
-                    "is_required": bool(f.get("required", False)),
-                    "field_type": str((f.get("schema") or {}).get("type", "string")),
-                }
-                for f in raw_fields
-                if f.get("fieldId")
-            ]
-    except (urllib.error.HTTPError, urllib.error.URLError, Exception) as v3_error:
-        logger.warning("Jira v3 createmeta failed (%s), trying v2 fallback.", v3_error)
-        try:
-            encoded_project = urllib.parse.quote(project)
-            encoded_type = urllib.parse.quote(issuetype)
-            v2_url = (
-                f"{base_url}/rest/api/2/issue/createmeta"
-                f"?projectKeys={encoded_project}&issuetypeNames={encoded_type}&expand=projects.issuetypes.fields"
-            )
-            v2_response = _make_request(v2_url)
-            projects = v2_response.get("projects", [])
-            if projects:
-                issue_types = projects[0].get("issuetypes", [])
-                if issue_types:
-                    raw_fields_v2 = issue_types[0].get("fields", {})
-                    fields_data = [
+        meta_response = _make_request(meta_url)
+        projects_list = meta_response.get("projects", [])
+        if projects_list:
+            issue_types = projects_list[0].get("issuetypes", [])
+            if issue_types:
+                raw_fields = issue_types[0].get("fields", {})
+                fields_data = sorted(
+                    [
                         {
                             "field_key": fk,
                             "field_label": fv.get("name", fk),
                             "is_required": bool(fv.get("required", False)),
                             "field_type": str((fv.get("schema") or {}).get("type", "string")),
                         }
-                        for fk, fv in raw_fields_v2.items()
-                    ]
-        except Exception as v2_error:
-            logger.error("Jira v2 createmeta also failed: %s", v2_error)
-            raise HTTPException(
-                status_code=502,
-                detail=f"Could not retrieve Jira field metadata: {v2_error}",
-            ) from v2_error
+                        for fk, fv in raw_fields.items()
+                    ],
+                    key=lambda f: f["field_label"].lower(),
+                )
+    except (urllib.error.HTTPError, urllib.error.URLError, Exception) as err:
+        logger.error("Jira createmeta field discovery failed: %s", err)
+        raise HTTPException(
+            status_code=502,
+            detail=f"Could not retrieve Jira field metadata: {err}",
+        ) from err
 
     return [JiraFieldOptionResponse(**f) for f in fields_data]
 
