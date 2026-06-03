@@ -24,6 +24,8 @@ from schemas import BuildState, ProductionState, WorkflowStatus
 from build_production_discord_bridge import (
     BuildProductionDiscordBridge,
     _extract_checkpoint_id,
+    _find_reply_for_checkpoint,
+    _looks_like_decision,
     _parse_pr_review_decision,
     _parse_production_decision,
     _parse_pr_url,
@@ -364,3 +366,89 @@ class TestFactory:
             with patch.dict("os.environ", env):
                 bridge = build_discord_bridge_from_environment(store)
             assert bridge._escalation_token == "explicit"
+
+
+# ── U5: standalone (non-reply) human messages ─────────────────────────────────
+
+
+def _bot_notification(checkpoint_id: str) -> dict:
+    """A top-level bot notification announcing a checkpoint (Discord format, no reply ref)."""
+    return {
+        "id": f"notif_{checkpoint_id}",
+        "content": f"⏸ HITL Checkpoint — action required\nCheckpoint: `{checkpoint_id}`",
+        "author": {"id": "botX", "username": "DBAI-TestBot", "bot": True},
+        "timestamp": _now_iso(),
+    }
+
+
+def _human_standalone(content: str, user_id: str = "human1") -> dict:
+    """A plain human message — no Discord reply, no checkpoint id quoted."""
+    return {
+        "id": f"msg_{user_id}_{content[:6]}",
+        "content": content,
+        "author": {"id": user_id, "username": "alice", "bot": False},
+        "timestamp": _now_iso(),
+    }
+
+
+class TestStandaloneHumanReply:
+    """U5 — a human's natural standalone reply (no Discord 'Reply', no id) should resolve the
+    most recent pending checkpoint, while staying safe against unrelated chatter and multiple
+    open checkpoints."""
+
+    def test_standalone_message_after_notification_is_matched(self):
+        ckpt = "production_waiting_verify_20260601_000001"
+        # Newest-first: human reply, then the checkpoint notification.
+        messages = [_human_standalone("verified"), _bot_notification(ckpt)]
+        match = _find_reply_for_checkpoint(messages, ckpt, own_bot_user_id=None, allow_bot_replies=False)
+        assert match is not None and match["content"] == "verified"
+
+    def test_standalone_message_without_notification_is_ignored(self):
+        # No checkpoint notification in the channel → nothing to anchor the reply to.
+        messages = [_human_standalone("verified")]
+        match = _find_reply_for_checkpoint(messages, "ckpt_absent", own_bot_user_id=None, allow_bot_replies=False)
+        assert match is None
+
+    def test_unrelated_chatter_is_not_treated_as_a_decision(self):
+        ckpt = "production_waiting_verify_20260601_000002"
+        messages = [_human_standalone("brb getting coffee ☕"), _bot_notification(ckpt)]
+        match = _find_reply_for_checkpoint(messages, ckpt, own_bot_user_id=None, allow_bot_replies=False)
+        assert match is None
+
+    def test_message_before_notification_is_ignored(self):
+        ckpt = "production_waiting_verify_20260601_000003"
+        # Notification is newest (index 0); the human "verified" is older (index 1) → posted
+        # before the prompt, so it cannot be a response to it.
+        messages = [_bot_notification(ckpt), _human_standalone("verified")]
+        match = _find_reply_for_checkpoint(messages, ckpt, own_bot_user_id=None, allow_bot_replies=False)
+        assert match is None
+
+    def test_ambiguous_reply_resolves_only_the_most_recent_checkpoint(self):
+        older = "build_waiting_pr_review_20260601_000004"
+        newer = "production_waiting_verify_20260601_000005"
+        # Newest-first: human "approve", newer checkpoint notif, older checkpoint notif.
+        messages = [
+            _human_standalone("approve"),
+            _bot_notification(newer),
+            _bot_notification(older),
+        ]
+        # The newer checkpoint owns the standalone reply...
+        newer_match = _find_reply_for_checkpoint(messages, newer, own_bot_user_id=None, allow_bot_replies=False)
+        assert newer_match is not None and newer_match["content"] == "approve"
+        # ...and the older one must NOT also be resolved by the same message.
+        older_match = _find_reply_for_checkpoint(messages, older, own_bot_user_id=None, allow_bot_replies=False)
+        assert older_match is None
+
+    def test_pr_url_standalone_counts_as_a_decision(self):
+        ckpt = "build_waiting_dev_20260601_000006"
+        messages = [_human_standalone("https://github.com/org/repo/pull/7"), _bot_notification(ckpt)]
+        match = _find_reply_for_checkpoint(messages, ckpt, own_bot_user_id=None, allow_bot_replies=False)
+        assert match is not None and "github.com" in match["content"]
+
+    def test_looks_like_decision_guard(self):
+        assert _looks_like_decision("approve") is True
+        assert _looks_like_decision("verified") is True
+        assert _looks_like_decision("issue found") is True
+        assert _looks_like_decision("https://github.com/x/y/pull/1") is True
+        assert _looks_like_decision("just chatting here") is False
+        assert _looks_like_decision("") is False

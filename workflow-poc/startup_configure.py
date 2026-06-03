@@ -295,13 +295,42 @@ def _configure_production_workflow() -> None:
 
 
 def _configure_notification_channels() -> None:
-    """Ensure both poc-chat (primary) and poc-escalation-chat (escalation) channels exist."""
+    """Ensure both poc-chat (primary) and poc-escalation-chat (escalation) channels exist.
+
+    The primary channel is the one that matters for HITL: the runner's HITL notification
+    adapter only fans out to enabled channels whose notify_on_stop is set, so without a
+    primary poc-chat channel seeded here every checkpoint notification (including production
+    verification) silently fell back to the console instead of reaching Discord (bug B1).
+    """
+    # ── Primary channel (poc-chat) — carries HITL checkpoint notifications ──────
+    primary_webhook = _env("DISCORD_WEBHOOK_URL")
+    if primary_webhook:
+        try:
+            result = _post_channel({
+                "channel_name": "poc-chat",
+                "platform": "discord",
+                "webhook_url": primary_webhook,
+                "is_enabled": True,
+                "notify_on_stop": True,
+                "notify_on_complete": True,
+                "notify_on_error": True,
+            })
+            if result:
+                logger.info("Primary notification channel (poc-chat) configured.")
+        except Exception as exc:
+            logger.warning("Could not add primary notification channel: %s", exc)
+    else:
+        logger.warning(
+            "DISCORD_WEBHOOK_URL not set — primary poc-chat channel not seeded; "
+            "HITL checkpoint notifications will not reach Discord."
+        )
+
+    # ── Escalation channel (poc-escalation-chat) — SLA escalations ─────────────
     escalation_webhook = _env("DISCORD_ESCALATION_WEBHOOK_URL")
     if not escalation_webhook:
         logger.info("DISCORD_ESCALATION_WEBHOOK_URL not set — skipping escalation channel config.")
         return
 
-    # POST the escalation channel if it doesn't exist yet.
     result = None
     try:
         result = _post_channel({

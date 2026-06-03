@@ -529,3 +529,111 @@ async def test_state_is_persisted_to_store_at_hitl_pause(orchestrator_components
             f"Expected upsert_production_run called at least once at the HITL pause "
             f"but call_count={upsert_call_count}"
         )
+
+
+# ── B2: monitoring scan retry for late-ingesting telemetry ─────────────────────
+
+
+def _build_orchestrator_with_retry(
+    components: dict,
+    state_checkpointer: FileStateCheckpointer,
+    *,
+    max_attempts: int,
+    retry_delay_seconds: float,
+    sleep_function,
+) -> ProductionWorkflowOrchestrator:
+    """Construct an orchestrator with monitoring-scan retry enabled (B2)."""
+    from admin_console_models import ProductionWorkflowConfig
+
+    return ProductionWorkflowOrchestrator(
+        production_verify_service=components["verify_service"],
+        monitoring_scan_service=components["monitoring_service"],
+        state_checkpointer=state_checkpointer,
+        hitl_coordinator=components["hitl_coordinator"],
+        admin_console_store=components["admin_console_store"],
+        observability_tracer=components["observability_tracer"],
+        production_config=ProductionWorkflowConfig(
+            monitoring_scan_max_attempts=max_attempts,
+            monitoring_scan_retry_delay_seconds=retry_delay_seconds,
+        ),
+        sleep_function=sleep_function,
+    )
+
+
+@pytest.mark.asyncio
+async def test_monitoring_scan_retries_while_clean_then_detects_late_defect(orchestrator_components):
+    """GIVEN App Insights returns clean on the first scan but defects on the second (ingest lag)
+    WHEN monitoring runs with retry enabled
+    THEN the orchestrator waits the retry delay, re-scans, and records the late-ingesting defect.
+    """
+    with tempfile.TemporaryDirectory() as temporary_directory:
+        state_checkpointer = FileStateCheckpointer(checkpoint_directory=temporary_directory)
+        orchestrator_components["monitoring_service"].process_request = AsyncMock(
+            side_effect=[_MONITORING_CLEAN_RESPONSE, _MONITORING_DEFECTS_RESPONSE]
+        )
+        slept: list[float] = []
+
+        async def _fake_sleep(seconds: float) -> None:
+            slept.append(seconds)
+
+        orchestrator = _build_orchestrator_with_retry(
+            orchestrator_components,
+            state_checkpointer,
+            max_attempts=2,
+            retry_delay_seconds=30.0,
+            sleep_function=_fake_sleep,
+        )
+
+        first_result = await orchestrator.run_workflow(
+            build_run_id=_BUILD_RUN_ID, jira_issue_id=_JIRA_ISSUE_ID
+        )
+        final_result = await orchestrator.resume_workflow(
+            run_id=first_result.run_id,
+            responder_input="verified",
+            resume_context="production_verified",
+        )
+
+        assert orchestrator_components["monitoring_service"].process_request.call_count == 2, (
+            "a clean first scan must trigger exactly one re-scan when max_attempts=2"
+        )
+        assert slept == [30.0], "the configured retry delay must be awaited once between scans"
+        descriptions = [d.get("description") for d in final_result.production_state.defects_detected]
+        assert any("NullPointerException" in (d or "") for d in descriptions), (
+            f"the late-ingesting defect must be detected on the retry; got {descriptions}"
+        )
+
+
+@pytest.mark.asyncio
+async def test_monitoring_scan_does_not_retry_when_first_scan_finds_defects(orchestrator_components):
+    """A confirmed defect on the first scan must short-circuit retrying (no wasted delay)."""
+    with tempfile.TemporaryDirectory() as temporary_directory:
+        state_checkpointer = FileStateCheckpointer(checkpoint_directory=temporary_directory)
+        orchestrator_components["monitoring_service"].process_request = AsyncMock(
+            return_value=_MONITORING_DEFECTS_RESPONSE
+        )
+        slept: list[float] = []
+
+        async def _fake_sleep(seconds: float) -> None:
+            slept.append(seconds)
+
+        orchestrator = _build_orchestrator_with_retry(
+            orchestrator_components,
+            state_checkpointer,
+            max_attempts=3,
+            retry_delay_seconds=30.0,
+            sleep_function=_fake_sleep,
+        )
+
+        first_result = await orchestrator.run_workflow(
+            build_run_id=_BUILD_RUN_ID, jira_issue_id=_JIRA_ISSUE_ID
+        )
+        await orchestrator.resume_workflow(
+            run_id=first_result.run_id,
+            responder_input="verified",
+            resume_context="production_verified",
+        )
+
+        assert orchestrator_components["monitoring_service"].process_request.call_count == 1, (
+            "defects on the first scan must not trigger additional scans"
+        )
+        assert slept == [], "no retry delay should be awaited when the first scan is decisive"

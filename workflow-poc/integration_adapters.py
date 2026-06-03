@@ -183,6 +183,15 @@ class JiraIntegrationProtocol(Protocol):
         """
         ...
 
+    def transition_issue(self, issue_key: str, transition_name: str) -> None:
+        """Transition a Jira issue to a new workflow status by transition name.
+
+        Used by the runners to auto-advance the Jira issue as the build/production
+        lifecycle progresses (PR detected → In Progress, deploying → In Review,
+        production complete → Done).  The name is resolved case-insensitively.
+        """
+        ...
+
 
 class ServiceNowIntegrationProtocol(Protocol):
     """Protocol defining the ServiceNow integration contract independent of implementation."""
@@ -264,6 +273,13 @@ class RestJiraAdapter:
         api_client = self.api_client or JiraApiClient()
         issues = api_client.search_issues(jql=jql, max_results=max_results)
         return _extract_unique_assignees(issues)
+
+    def transition_issue(self, issue_key: str, transition_name: str) -> None:
+        """Transition a Jira issue to a new workflow status via the REST client."""
+        from jira_integration import JiraApiClient
+
+        api_client = self.api_client or JiraApiClient()
+        api_client.transition_issue(issue_key, transition_name)
 
 
 class McpJiraAdapter:
@@ -361,6 +377,14 @@ class McpJiraAdapter:
         else:
             issues = []
         return _extract_unique_assignees(issues)
+
+    def transition_issue(self, issue_key: str, transition_name: str) -> None:
+        """Transition a Jira issue via the jira_transition_issue MCP tool."""
+        self.tool_invoker.call_tool(
+            server_name="jira",
+            tool_name="jira_transition_issue",
+            tool_arguments={"issue_key": issue_key, "transition_name": transition_name},
+        )
 
 
 class RestServiceNowAdapter:

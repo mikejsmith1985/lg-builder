@@ -213,6 +213,28 @@ def _build_jira_adapter() -> Optional[Any]:
         return None
 
 
+def _transition_jira_safely(jira_issue_id: Optional[str], transition_name: str) -> None:
+    """Best-effort auto-transition of the Jira issue as the build lifecycle advances.
+
+    A2 — keeps the Jira board in sync without manual clicks (PR detected → In Progress,
+    deploying → In Review).  Never raises: a missing transition, a synthetic defect ID,
+    or an unavailable Jira simply logs and is skipped so the build is never blocked.
+    """
+    if not jira_issue_id or not str(jira_issue_id).strip():
+        return
+    adapter = _build_jira_adapter()
+    if adapter is None or not hasattr(adapter, "transition_issue"):
+        return
+    try:
+        adapter.transition_issue(jira_issue_id, transition_name)
+        logger.info("[%s] Jira %s → '%s'", _now_str(), jira_issue_id, transition_name)
+    except Exception as transition_error:
+        logger.warning(
+            "[%s] Jira transition of %s to '%s' skipped: %s",
+            _now_str(), jira_issue_id, transition_name, transition_error,
+        )
+
+
 # ── Phase handoff helpers ─────────────────────────────────────────────────────
 
 
@@ -240,6 +262,9 @@ def _maybe_trigger_production_run(store: AdminConsoleStore, build_state: BuildSt
             updated_timestamp=now_iso,
         )
         store.upsert_production_run(production_state)
+        # A2: the build is approved and deploying (PR effectively merged) — advance
+        # Jira to "In Review" while production verification runs.
+        _transition_jira_safely(build_state.jira_issue_id, "In Review")
         logger.info(
             "Build→Production: created production run %s for build_run_id=%s",
             run_id,
@@ -384,6 +409,8 @@ def _poll_github_for_pr_and_inject(
                 "[%s] GitHub PR detected for %s → %s — queued for resume",
                 _now_str(), build_state.jira_issue_id, pr_url,
             )
+            # A2: a PR now exists for this ticket — advance Jira to "In Progress".
+            _transition_jira_safely(build_state.jira_issue_id, "In Progress")
             _send_pr_detected_notification(build_state, pr_url)
             injected += 1
 

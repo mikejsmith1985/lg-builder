@@ -1,0 +1,66 @@
+"""
+Tests for the cold-start configurator (startup_configure.py).
+
+Focused on the notification-channel seeding that bug B1 turned up: the runner's HITL
+notification adapter only fans out to enabled channels whose notify_on_stop is set, so the
+PRIMARY poc-chat channel must be seeded on every cold start or production-verification
+checkpoint notifications silently fall back to the console instead of reaching Discord.
+"""
+
+from __future__ import annotations
+
+import startup_configure
+
+
+def _capture_channels(monkeypatch) -> list[dict]:
+    """Patch the HTTP channel POST so we can assert what would be seeded."""
+    posted: list[dict] = []
+
+    def _fake_post_channel(data: dict) -> dict:
+        posted.append(data)
+        return data
+
+    monkeypatch.setattr(startup_configure, "_post_channel", _fake_post_channel)
+    return posted
+
+
+def test_primary_poc_chat_channel_is_seeded_with_notify_on_stop(monkeypatch):
+    """GIVEN a primary Discord webhook in the environment
+    WHEN cold-start channel configuration runs
+    THEN poc-chat is seeded as an enabled notify_on_stop channel so HITL checkpoint
+    notifications (including production verification) reach Discord — the B1 fix.
+    """
+    posted = _capture_channels(monkeypatch)
+    monkeypatch.setenv("DISCORD_WEBHOOK_URL", "https://discord.test/primary")
+    monkeypatch.delenv("DISCORD_ESCALATION_WEBHOOK_URL", raising=False)
+
+    startup_configure._configure_notification_channels()
+
+    primary = next((c for c in posted if c["channel_name"] == "poc-chat"), None)
+    assert primary is not None, f"poc-chat must be seeded; got {[c['channel_name'] for c in posted]}"
+    assert primary["is_enabled"] is True
+    assert primary["notify_on_stop"] is True, "HITL checkpoints require notify_on_stop on the primary channel"
+    assert primary["platform"] == "discord"
+
+
+def test_both_primary_and_escalation_channels_are_seeded(monkeypatch):
+    """Both poc-chat and poc-escalation-chat are seeded when both webhooks are present."""
+    posted = _capture_channels(monkeypatch)
+    monkeypatch.setenv("DISCORD_WEBHOOK_URL", "https://discord.test/primary")
+    monkeypatch.setenv("DISCORD_ESCALATION_WEBHOOK_URL", "https://discord.test/escalation")
+
+    startup_configure._configure_notification_channels()
+
+    seeded_names = {c["channel_name"] for c in posted}
+    assert seeded_names == {"poc-chat", "poc-escalation-chat"}, f"got {seeded_names}"
+
+
+def test_no_primary_channel_seeded_without_webhook(monkeypatch):
+    """Without a primary webhook, poc-chat is not seeded (nothing to point it at)."""
+    posted = _capture_channels(monkeypatch)
+    monkeypatch.delenv("DISCORD_WEBHOOK_URL", raising=False)
+    monkeypatch.delenv("DISCORD_ESCALATION_WEBHOOK_URL", raising=False)
+
+    startup_configure._configure_notification_channels()
+
+    assert all(c["channel_name"] != "poc-chat" for c in posted)

@@ -110,6 +110,21 @@ def _build_hitl_notification_adapter(store: AdminConsoleStore, checkpoint_direct
     return ConsoleNotifier()
 
 
+def _build_jira_client() -> Optional[Any]:
+    """Create the Jira adapter the orchestrator uses to close the issue on completion.
+
+    A2 — without this the orchestrator's jira_client stays None and the
+    "production complete → Done" transition never fires.  Returns None when Jira is
+    unavailable so completion still proceeds (the transition is best-effort).
+    """
+    try:
+        from integration_adapters import JiraIntegrationAdapter
+        return JiraIntegrationAdapter.create()
+    except Exception as adapter_error:
+        logger.warning("Could not create Jira adapter (auto-close on complete disabled): %s", adapter_error)
+        return None
+
+
 # ── Defect → Intake feedback trigger ─────────────────────────────────────────
 
 
@@ -198,6 +213,9 @@ def build_production_orchestrator_from_store(
         admin_console_store=store,
         observability_tracer=observability_tracer,
         production_config=production_config,
+        # A2: lets the orchestrator transition the Jira issue to Done when the
+        # production run completes with clean monitoring.
+        jira_client=_build_jira_client(),
         # Handoff 3: Production defect → Intake.  When defect_intake_auto_spawn=True
         # and defects are detected, the orchestrator calls this once per defect to
         # create a new build run for investigation.

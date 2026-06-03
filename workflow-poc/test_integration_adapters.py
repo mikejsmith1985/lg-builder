@@ -157,6 +157,24 @@ def test_mcp_jira_adapter_routes_issue_creation_through_local_tool_invoker():
     assert "customfield_10137" in custom_fields
 
 
+def test_mcp_jira_adapter_routes_transition_through_local_tool_invoker():
+    """GIVEN MCP mode WHEN the Jira adapter transitions an issue THEN the jira_transition_issue
+    MCP tool is called with the issue key and transition name (A2)."""
+    stub_tool_invoker = StubMcpToolInvoker(
+        {"jira.jira_transition_issue": {"status": "transitioned"}}
+    )
+    adapter = McpJiraAdapter(tool_invoker=stub_tool_invoker, default_project_key="SBRO")
+
+    adapter.transition_issue("SBRO-321", "In Review")
+
+    assert stub_tool_invoker.calls[0]["server_name"] == "jira"
+    assert stub_tool_invoker.calls[0]["tool_name"] == "jira_transition_issue"
+    assert stub_tool_invoker.calls[0]["tool_arguments"] == {
+        "issue_key": "SBRO-321",
+        "transition_name": "In Review",
+    }
+
+
 def test_rest_servicenow_adapter_delegates_to_api_client():
     """GIVEN REST mode WHEN ServiceNow adapter fetches ticket THEN ServiceNowApiClient is used."""
     from intake_logic import TicketContentNormalizer

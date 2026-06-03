@@ -78,5 +78,22 @@ def jira_create_issue(
     }
 
 
+@mcp.tool()
+def jira_transition_issue(issue_key: str, transition_name: str) -> dict[str, Any]:
+    """Transition a Jira issue to a new workflow status by transition name.
+
+    The transition name is resolved case-insensitively (with a partial-match
+    fallback) against the issue's available transitions, so callers can pass
+    friendly names like "In Progress", "In Review", or "Done".
+    """
+    jira_api_client = create_jira_api_client()
+    jira_api_client.transition_issue(issue_key, transition_name)
+    return {
+        "issue_key": issue_key,
+        "transition_name": transition_name,
+        "status": "transitioned",
+    }
+
+
 if __name__ == "__main__":
     mcp.run(transport="stdio")

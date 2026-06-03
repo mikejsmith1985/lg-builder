@@ -177,6 +177,10 @@ async def _application_lifespan(fastapi_app: FastAPI):
         _seed_langfuse_config_from_environment(_console_store)
     except Exception as seed_error:
         logger.warning("Could not seed Langfuse config from environment: %s", seed_error)
+    try:
+        _seed_github_config_from_environment(_console_store)
+    except Exception as seed_error:
+        logger.warning("Could not seed GitHub build-workflow config from environment: %s", seed_error)
     yield
     logger.info("Admin console API shutting down")
 
@@ -586,6 +590,39 @@ def _seed_langfuse_config_from_environment(store: AdminConsoleStore) -> None:
     seeded = LangfuseConfig(is_enabled=True, public_key=public_key, secret_key=secret_key, host=host)
     store.upsert_full_config(dataclasses.replace(base_config, langfuse=seeded))
     logger.info("Seeded Langfuse config from environment (host=%s).", host)
+
+
+def _seed_github_config_from_environment(store: AdminConsoleStore) -> None:
+    """Seed the GitHub build-workflow credentials from environment secrets on cold start.
+
+    Like the ServiceNow/Jira seeds, this keeps the ephemeral-database deployment working on a
+    cold start: the GitHub token/repo an operator would enter on the Config page do not survive a
+    scale-to-zero restart, and without them the build runner cannot poll for the developer's PR.
+    Reads GITHUB_API_TOKEN (or GITHUB_TOKEN / GH_TOKEN), GITHUB_REPO_URL, and optionally
+    GITHUB_BRANCH_PATTERN. No-op when a token is already configured or absent from the environment.
+    """
+    existing = store.get_build_workflow_config()
+    if existing.github_api_token.strip():
+        return  # already configured (operator-entered this session, or a persisted database)
+
+    api_token = (
+        os.getenv("GITHUB_API_TOKEN") or os.getenv("GITHUB_TOKEN") or os.getenv("GH_TOKEN") or ""
+    ).strip()
+    repo_url = (os.getenv("GITHUB_REPO_URL") or os.getenv("GITHUB_REPOSITORY_URL") or "").strip()
+    if not api_token:
+        return  # the token is the credential that cannot be entered any other way on cold start
+
+    branch_pattern = (os.getenv("GITHUB_BRANCH_PATTERN") or "").strip()
+    seed_kwargs: dict[str, Any] = {"github_api_token": api_token}
+    if repo_url:
+        seed_kwargs["github_repo_url"] = repo_url
+    if branch_pattern:
+        seed_kwargs["github_branch_pattern"] = branch_pattern
+    store.save_build_workflow_config(dataclasses.replace(existing, **seed_kwargs))
+    logger.info(
+        "Seeded GitHub build-workflow config from environment (repo=%s).",
+        repo_url or existing.github_repo_url or "(none)",
+    )
 
 
 def _validate_no_duplicates(step_ids: list[str], field_name: str) -> None:

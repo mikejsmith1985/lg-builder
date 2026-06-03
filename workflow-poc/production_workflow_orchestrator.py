@@ -21,6 +21,7 @@ Workflow graph:
 from __future__ import annotations
 
 from dataclasses import dataclass
+import asyncio
 from datetime import datetime, timezone
 import logging
 from typing import Any, Callable, Optional, TypedDict
@@ -117,6 +118,7 @@ class ProductionWorkflowOrchestrator:
         production_config: Optional[Any] = None,
         intake_workflow_trigger: Optional[Callable] = None,
         jira_client: Optional[Any] = None,
+        sleep_function: Optional[Callable] = None,
     ) -> None:
         """Initialise the orchestrator and compile the LangGraph workflow.
 
@@ -149,6 +151,8 @@ class ProductionWorkflowOrchestrator:
         # Optional Jira client: when provided, the orchestrator closes the Jira
         # issue when the production run completes without defects.
         self._jira_client = jira_client
+        # Injectable so tests can drive the monitoring-scan retry loop without real waits.
+        self._sleep_function = sleep_function or asyncio.sleep
         self._compiled_graph = self._build_graph()
 
     # ── Graph compilation ─────────────────────────────────────────────────────
@@ -455,6 +459,63 @@ class ProductionWorkflowOrchestrator:
             "resume_response": None,
         }
 
+    def _monitoring_retry_settings(self) -> tuple[int, float]:
+        """Return (max_attempts, retry_delay_seconds) for the monitoring scan.
+
+        Defaults to a single attempt (no retry) when no production config is present so
+        unit tests that inject mock services keep their existing call counts; the real
+        runner passes a ProductionWorkflowConfig whose defaults enable retry (B2).
+        """
+        if self._production_config is None:
+            return 1, 0.0
+        max_attempts = int(getattr(self._production_config, "monitoring_scan_max_attempts", 1) or 1)
+        retry_delay = float(getattr(self._production_config, "monitoring_scan_retry_delay_seconds", 0.0) or 0.0)
+        return max(1, max_attempts), max(0.0, retry_delay)
+
+    async def _scan_with_retry_for_late_telemetry(
+        self, state: ProductionGraphState, production_state: Any
+    ) -> dict:
+        """Run the monitoring scan, re-scanning while clean to catch late-ingesting telemetry.
+
+        App Insights ingests exceptions with a 1–3 min lag, so the first scan after deploy
+        can falsely report "clean". We re-scan up to max_attempts times (waiting retry_delay
+        between tries) but stop early the moment a scan finds defects or fails to query
+        telemetry — retrying an auth/timeout error or a confirmed defect adds nothing (B2).
+        """
+        max_attempts, retry_delay = self._monitoring_retry_settings()
+        scan_response: dict = {"success": False, "defects_found": False, "defect_signals": []}
+
+        for attempt in range(1, max_attempts + 1):
+            try:
+                scan_response = await self._monitoring_scan_service.process_request({
+                    "production_run_id": state["run_id"],
+                    "jira_issue_id": production_state.jira_issue_id,
+                    "environment": production_state.deployed_environment,
+                })
+            except Exception as scan_error:
+                logger.warning(
+                    "Monitoring scan service raised an exception for run_id=%s — continuing without defect data: %s",
+                    state.get("run_id"),
+                    scan_error,
+                )
+                scan_response = {"success": False, "defects_found": False, "defect_signals": []}
+
+            found_defects = bool(scan_response.get("defects_found")) and bool(scan_response.get("defect_signals"))
+            could_not_query = bool(scan_response.get("scan_error")) or not scan_response.get("success", True)
+            # Definitive result — defects confirmed, or telemetry could not be queried at all.
+            if found_defects or could_not_query:
+                return scan_response
+            # Clean result: late telemetry may not have ingested yet. Wait and re-scan.
+            if attempt < max_attempts:
+                logger.info(
+                    "Monitoring scan clean on attempt %d/%d for run_id=%s — waiting %.0fs for telemetry to ingest before re-scan.",
+                    attempt, max_attempts, state.get("run_id"), retry_delay,
+                )
+                if retry_delay > 0:
+                    await self._sleep_function(retry_delay)
+
+        return scan_response
+
     async def _run_graph_monitoring_scan_node(self, state: ProductionGraphState) -> dict:
         """Run the automated monitoring scan and record any detected defect signals.
 
@@ -471,19 +532,7 @@ class ProductionWorkflowOrchestrator:
         production_state.workflow_status = WorkflowStatus.MONITORING
         production_state.updated_timestamp = self._create_timestamp()
 
-        try:
-            scan_response = await self._monitoring_scan_service.process_request({
-                "production_run_id": state["run_id"],
-                "jira_issue_id": production_state.jira_issue_id,
-                "environment": production_state.deployed_environment,
-            })
-        except Exception as scan_error:
-            logger.warning(
-                "Monitoring scan service raised an exception for run_id=%s — continuing without defect data: %s",
-                state.get("run_id"),
-                scan_error,
-            )
-            scan_response = {"success": False, "defects_found": False, "defect_signals": []}
+        scan_response = await self._scan_with_retry_for_late_telemetry(state, production_state)
 
         has_defects = scan_response.get("defects_found", False)
         defect_signals = scan_response.get("defect_signals", [])

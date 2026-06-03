@@ -954,6 +954,14 @@ class ProductionWorkflowConfig:
     # Non-secret App Insights config — stored in DB, not in Forge Vault.
     azure_app_insights_app_id: str = ""
     azure_app_insights_query_window_minutes: int = 30
+    # ── Monitoring scan retry (B2) ─────────────────────────────────────────────
+    # App Insights ingests exceptions/failed requests with a 1–3 min lag, so a
+    # single scan right after deploy can return a false "clean". When the scan is
+    # clean the orchestrator re-scans up to monitoring_scan_max_attempts times,
+    # waiting monitoring_scan_retry_delay_seconds between tries, to let late
+    # telemetry surface. Set max_attempts=1 to disable retrying.
+    monitoring_scan_max_attempts: int = 3
+    monitoring_scan_retry_delay_seconds: float = 60.0
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize the production workflow config to a JSON-friendly dictionary."""
@@ -977,6 +985,10 @@ class ProductionWorkflowConfig:
             azure_app_insights_app_id=str(payload.get("azure_app_insights_app_id", "")),
             azure_app_insights_query_window_minutes=int(
                 payload.get("azure_app_insights_query_window_minutes", 30)
+            ),
+            monitoring_scan_max_attempts=int(payload.get("monitoring_scan_max_attempts", 3)),
+            monitoring_scan_retry_delay_seconds=float(
+                payload.get("monitoring_scan_retry_delay_seconds", 60.0)
             ),
         )
 

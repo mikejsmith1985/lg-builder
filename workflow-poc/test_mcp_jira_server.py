@@ -4,7 +4,7 @@ Tests for the repo-owned Jira MCP server.
 
 from __future__ import annotations
 
-from mcp_jira_server import build_issue_fields, jira_create_issue
+from mcp_jira_server import build_issue_fields, jira_create_issue, jira_transition_issue
 
 
 def test_build_issue_fields_includes_optional_fields():
@@ -47,3 +47,21 @@ def test_jira_create_issue_returns_normalized_workflow_payload(monkeypatch):
 
     assert tool_response["issue_key"] == "SBRO-123"
     assert tool_response["issue_url"] == "https://example.atlassian.net/browse/SBRO-123"
+
+
+def test_jira_transition_issue_delegates_to_client(monkeypatch):
+    """GIVEN a transition name WHEN the MCP tool runs THEN the client is asked to transition (A2)."""
+    calls: list[tuple[str, str]] = []
+
+    class StubJiraApiClient:
+        def transition_issue(self, issue_key, transition_name):
+            calls.append((issue_key, transition_name))
+
+    monkeypatch.setattr("mcp_jira_server.create_jira_api_client", lambda: StubJiraApiClient())
+
+    tool_response = jira_transition_issue(issue_key="SBRO-123", transition_name="In Progress")
+
+    assert calls == [("SBRO-123", "In Progress")]
+    assert tool_response["status"] == "transitioned"
+    assert tool_response["issue_key"] == "SBRO-123"
+    assert tool_response["transition_name"] == "In Progress"

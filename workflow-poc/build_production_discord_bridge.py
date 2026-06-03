@@ -69,8 +69,10 @@ DISCORD_API_BASE = "https://discord.com/api/v10"
 _FETCH_LIMIT = 50
 _REQUEST_TIMEOUT = 10.0
 
-# Regex to extract a checkpoint ID from audit log text.
-_CHECKPOINT_ID_RE = re.compile(r"Checkpoint:\s*([A-Za-z0-9_]+)")
+# Regex to extract a checkpoint ID from audit log text OR a Discord notification. The optional
+# backtick lets it match both the plain audit-log form ("Checkpoint: id") and the Discord
+# message form ("Checkpoint: `id`").
+_CHECKPOINT_ID_RE = re.compile(r"Checkpoint:\s*`?([A-Za-z0-9_]+)")
 # URL pattern for PR submissions.
 _URL_RE = re.compile(r"https?://\S+")
 
@@ -182,6 +184,71 @@ def _find_reply_for_checkpoint(
         if cid_lower not in content.lower() and cid_lower not in ref_content.lower():
             continue
 
+        return msg
+
+    # U5: no checkpoint-id-bearing reply found. Fall back to a human's *natural* standalone
+    # message (no Discord "Reply", no id quoted) — the common case where someone just types
+    # "verified" or "approve" in the channel after the prompt.
+    return _find_standalone_human_reply(messages, checkpoint_id)
+
+
+# Decision-ish words that mark a free-text message as an actual checkpoint response (so the
+# U5 fallback never mistakes unrelated channel chatter for a decision). PR submissions arrive
+# as a URL, so a bare link also counts.
+_DECISION_KEYWORDS = (
+    "approve", "approved", "lgtm", "looks good", "ship it", "ship", "merge",
+    "reject", "reject_code", "reject_requirements",
+    "verified", "verify", "issue_found", "issue found", "issue",
+    "fail", "failed", "defect", "problem", "broken", "yes", "no",
+)
+
+
+def _looks_like_decision(content: str) -> bool:
+    """Return True when free text reads like a checkpoint response, not idle chatter."""
+    lower = content.strip().lower()
+    if not lower:
+        return False
+    if _URL_RE.search(content):
+        return True  # a PR URL is a dev-checkpoint response
+    return any(keyword in lower for keyword in _DECISION_KEYWORDS)
+
+
+def _find_standalone_human_reply(messages: list[dict], checkpoint_id: str) -> Optional[dict]:
+    """Match a human's plain standalone reply to the checkpoint when no id is quoted (U5).
+
+    Discord returns messages newest-first. A standalone reply only counts when it was posted
+    *after* this checkpoint's notification (a lower index) AND no *other* checkpoint was
+    prompted in between — that guarantees a single ambiguous "approve" resolves only the most
+    recent pending checkpoint instead of every open one. Only non-bot, non-threaded messages
+    that read like a decision qualify.
+    """
+    cid_lower = checkpoint_id.lower()
+    notification_index = next(
+        (index for index, msg in enumerate(messages)
+         if cid_lower in str(msg.get("content") or "").lower()),
+        None,
+    )
+    if notification_index is None:
+        return None  # this checkpoint was never announced in this channel
+
+    for human_index, msg in enumerate(messages[:notification_index]):
+        author = msg.get("author") or {}
+        if bool(author.get("bot")):
+            continue  # bots respond via threaded replies, handled by the strict pass
+        if msg.get("message_reference"):
+            continue  # threaded replies are handled above
+        if not _looks_like_decision(str(msg.get("content") or "")):
+            continue
+        # Bail if a DIFFERENT checkpoint was prompted between this reply and our notification —
+        # that newer checkpoint owns the reply, not this one.
+        messages_in_between = messages[human_index + 1:notification_index]
+        has_intervening_checkpoint = any(
+            other_id.lower() != cid_lower
+            for between_msg in messages_in_between
+            for other_id in _CHECKPOINT_ID_RE.findall(str(between_msg.get("content") or ""))
+        )
+        if has_intervening_checkpoint:
+            continue
         return msg
 
     return None
