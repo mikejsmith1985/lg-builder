@@ -222,6 +222,32 @@ def test_full_config_round_trip_persists_composed_action_steps():
         assert restored_config.workflow_blueprint.action_steps[0].config == {"repo": "acme/widgets"}
 
 
+def test_full_config_round_trip_persists_github_connection():
+    """GIVEN a GitHub write-connector config WHEN saved and loaded THEN it survives — guards the
+    store-gotcha for the new github_json column."""
+    from admin_console_models import GitHubConnectionConfig
+
+    with tempfile.TemporaryDirectory() as temporary_directory:
+        store = AdminConsoleStore(database_path=f"{temporary_directory}/admin.sqlite3")
+        config = AdminConsoleConfig(
+            config_id="default",
+            config_name="cfg",
+            github=GitHubConnectionConfig(
+                repo="acme/widgets",
+                app_id="123456",
+                private_key="-----BEGIN PRIVATE KEY-----\nkey\n-----END PRIVATE KEY-----",
+                installation_id="789",
+                default_labels=["intake"],
+            ),
+        )
+
+        store.upsert_full_config(config)
+        restored_config = store.get_active_config()
+
+        assert restored_config is not None
+        assert restored_config.github == config.github
+
+
 def test_full_config_round_trip_persists_custom_templates_and_close_settings():
     """GIVEN custom templates and close-on-production settings WHEN saved and loaded THEN both
     survive — guards the bug where these sections were silently dropped by the store."""

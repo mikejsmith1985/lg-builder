@@ -997,6 +997,58 @@ def test_put_workflow_blueprint_warns_on_writeback_without_preceding_create(test
     assert any("github" in warning for warning in warnings)
 
 
+def _build_github_config_payload(**overrides) -> dict:
+    """Build a valid GitHub write-connector payload for the config endpoint tests."""
+    payload = {
+        "repo": "acme/widgets",
+        "app_id": "123456",
+        "private_key": "-----BEGIN PRIVATE KEY-----\nkey\n-----END PRIVATE KEY-----",
+        "installation_id": "789",
+        "default_labels": ["intake"],
+    }
+    payload.update(overrides)
+    return payload
+
+
+def test_put_github_config_saves_and_masks_private_key(test_client_and_store):
+    """GIVEN GitHub App settings WHEN saved THEN they persist and the response masks the private key."""
+    api_client, _ = test_client_and_store
+    response = api_client.put("/api/config/github", json=_build_github_config_payload())
+    assert response.status_code == 200
+    body = response.json()
+    assert body["repo"] == "acme/widgets"
+    assert body["private_key"] == "***"  # never echoed back in the clear
+    assert body["is_configured"] is True
+
+
+def test_get_github_config_returns_masked_key_after_save(test_client_and_store):
+    """GIVEN saved GitHub settings WHEN fetched THEN the key is masked and is_configured is true."""
+    api_client, _ = test_client_and_store
+    api_client.put("/api/config/github", json=_build_github_config_payload())
+    response = api_client.get("/api/config/github")
+    assert response.status_code == 200
+    assert response.json()["private_key"] == "***"
+    assert response.json()["is_configured"] is True
+
+
+def test_put_github_config_with_masked_key_preserves_stored_key(test_client_and_store):
+    """GIVEN a saved key WHEN re-saving with the masked sentinel THEN the stored PEM is preserved."""
+    api_client, store = test_client_and_store
+    api_client.put("/api/config/github", json=_build_github_config_payload())
+    # Re-save with the masked sentinel (as the UI does when the operator didn't retype the key).
+    api_client.put("/api/config/github", json=_build_github_config_payload(private_key="***", repo="acme/other"))
+    stored = store.get_active_config().github
+    assert stored.repo == "acme/other"
+    assert stored.private_key.startswith("-----BEGIN PRIVATE KEY-----")  # original key intact
+
+
+def test_test_github_connection_returns_400_when_not_configured(test_client_and_store):
+    """GIVEN no GitHub config WHEN testing the connection THEN 400 is returned."""
+    api_client, _ = test_client_and_store
+    response = api_client.post("/api/config/test-github")
+    assert response.status_code == 400
+
+
 def test_put_runtime_config_saves_runtime_policy(test_client_and_store):
     """GIVEN a valid runtime payload WHEN saving THEN runtime values are returned as persisted."""
     api_client, _ = test_client_and_store

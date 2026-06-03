@@ -1384,6 +1384,19 @@ async def run_continuous_live_runner(
     shared_observability_tracer = WorkflowObservabilityTracer.from_environment()
     shared_langfuse_client = shared_observability_tracer.get_langfuse_client()
 
+    # Register the GitHub write connector when the operator has configured a GitHub App, so
+    # composable "Create/Writeback/Close → GitHub" action steps can run. Absent config => no
+    # adapter, and the builder palette won't offer GitHub.
+    from github_write_client import build_github_action_adapter
+    from connector_action_adapters import ACTION_CONNECTOR_GITHUB
+
+    github_action_adapter = build_github_action_adapter(
+        active_admin_console_config.github if active_admin_console_config is not None else None
+    )
+    registered_connector_adapters = (
+        {ACTION_CONNECTOR_GITHUB: github_action_adapter} if github_action_adapter is not None else {}
+    )
+
     workflow_orchestrator = LangGraphWorkflowOrchestrator(
         intake_service=_create_live_service(AgentType.INTAKE, "Intake Agent"),
         validator_service=_create_live_service(AgentType.VALIDATOR, "Validator Agent", langfuse_client=shared_langfuse_client),
@@ -1403,6 +1416,7 @@ async def run_continuous_live_runner(
             else None
         ),
         admin_console_store=execution_log_store,
+        connector_action_adapters=registered_connector_adapters,
     )
     # Log Langfuse status here — logging handlers are now registered via agent service init.
     if shared_langfuse_client is not None:

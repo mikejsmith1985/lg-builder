@@ -40,6 +40,8 @@ from admin_console_api_models import (
     FieldMappingConfigRequest,
     FieldMappingConfigResponse,
     FullConfigResponse,
+    GitHubConfigRequest,
+    GitHubConfigResponse,
     JiraConfigRequest,
     JiraConfigResponse,
     JiraFieldConfigResponse,
@@ -90,6 +92,7 @@ from admin_console_models import (
     AdminConsoleConfig,
     ALLOWED_WORKFLOW_STEP_IDS,
     FieldMappingConfig,
+    GitHubConnectionConfig,
     JiraFieldConfig,
     JiraFieldMappingEntry,
     LangfuseConfig,
@@ -124,6 +127,7 @@ from connector_action_adapters import (
     SUPPORTED_ACTION_CONNECTORS,
     SUPPORTED_ACTION_KINDS,
 )
+from github_write_client import GitHubWriteClient, GitHubInstallationTokenProvider
 from admin_console_store import AdminConsoleStore, resolve_default_database_path
 from sim_hitl_e2e import SIM_HITL_E2E_CORRELATION_ID
 
@@ -1947,6 +1951,9 @@ async def save_custom_template(
             pass  # SNow credentials live at the top level; mask them below
         snapshot["servicenow"]["password"] = MASKED_SECRET_SENTINEL
         snapshot["servicenow"]["webhook_secret"] = MASKED_SECRET_SENTINEL if snapshot["servicenow"].get("webhook_secret") else ""
+    if snapshot.get("github"):
+        # The GitHub App private key is a secret — never embed the PEM in a shareable template.
+        snapshot["github"]["private_key"] = MASKED_SECRET_SENTINEL if snapshot["github"].get("private_key") else ""
     # Strip the custom_templates list from the snapshot to avoid recursive nesting.
     snapshot.pop("custom_templates", None)
 
@@ -2030,6 +2037,12 @@ async def apply_workflow_template(template_id: str, store: StoreDep) -> FullConf
                     restored.jira,
                     api_token=active_config.jira.api_token if active_config.jira else "",
                 ) if restored.jira else active_config.jira
+            ),
+            github=(
+                dataclasses.replace(
+                    restored.github,
+                    private_key=active_config.github.private_key if active_config.github else "",
+                ) if restored.github else active_config.github
             ),
             custom_templates=active_config.custom_templates,
             notification_channels=active_config.notification_channels,
@@ -2836,6 +2849,84 @@ async def test_jira_connection(store: StoreDep) -> ConnectionTestResponse:
         is_reachable=is_reachable,
         status_message=status_message,
         http_status_code=http_status_code,
+    )
+
+
+def _github_config_to_response(config: GitHubConnectionConfig | None) -> GitHubConfigResponse:
+    """Convert stored GitHub config to its API response shape, masking the private key."""
+    if config is None:
+        return GitHubConfigResponse(
+            repo="", app_id="", private_key="", installation_id="", default_labels=[], is_configured=False
+        )
+    return GitHubConfigResponse(
+        repo=config.repo,
+        app_id=config.app_id,
+        # Never return the PEM; signal only whether one is stored.
+        private_key=MASKED_SECRET_SENTINEL if config.private_key else "",
+        installation_id=config.installation_id,
+        default_labels=list(config.default_labels),
+        is_configured=config.is_configured(),
+    )
+
+
+@app.get("/api/config/github", response_model=GitHubConfigResponse)
+async def get_github_config(store: StoreDep) -> GitHubConfigResponse:
+    """Return the saved GitHub write-connector settings (private key masked)."""
+    logger.info("GET /api/config/github")
+    active_config = store.get_active_config()
+    return _github_config_to_response(active_config.github if active_config else None)
+
+
+@app.put("/api/config/github", response_model=GitHubConfigResponse)
+async def update_github_config(github_request: GitHubConfigRequest, store: StoreDep) -> GitHubConfigResponse:
+    """Save GitHub write-connector settings, preserving the stored private key when masked."""
+    logger.info("PUT /api/config/github")
+    active_config = _get_or_create_default_full_config(store)
+    # A masked private key means "keep what's stored" — never overwrite the PEM with the sentinel.
+    stored_private_key = active_config.github.private_key if active_config.github else ""
+    resolved_private_key = (
+        stored_private_key
+        if github_request.private_key == MASKED_SECRET_SENTINEL
+        else github_request.private_key
+    )
+    new_github_config = GitHubConnectionConfig(
+        repo=github_request.repo,
+        app_id=github_request.app_id,
+        private_key=resolved_private_key,
+        installation_id=github_request.installation_id,
+        default_labels=list(github_request.default_labels),
+    )
+    updated_config = dataclasses.replace(active_config, github=new_github_config)
+    store.upsert_full_config(updated_config)
+    return _github_config_to_response(new_github_config)
+
+
+@app.post("/api/config/test-github", response_model=ConnectionTestResponse)
+async def test_github_connection(store: StoreDep) -> ConnectionTestResponse:
+    """Verify the stored GitHub App can authenticate and reach the configured repo.
+
+    Mints a real installation token and reads the repo — so it proves the credentials end-to-end,
+    not just network reachability. Returns 400 when GitHub settings have not been saved yet.
+    """
+    logger.info("POST /api/config/test-github")
+    active_config = store.get_active_config()
+    github_config = active_config.github if active_config else None
+    if github_config is None or not github_config.is_configured():
+        raise HTTPException(
+            status_code=400,
+            detail="No complete GitHub configuration found. Save repo, App ID, private key, and installation ID first.",
+        )
+    token_provider = GitHubInstallationTokenProvider(
+        app_id=github_config.app_id,
+        private_key_pem=github_config.private_key,
+        installation_id=github_config.installation_id,
+    )
+    write_client = GitHubWriteClient(repo=github_config.repo, token_provider=token_provider)
+    is_reachable, status_message = write_client.test_connection()
+    return ConnectionTestResponse(
+        is_reachable=is_reachable,
+        status_message=status_message,
+        http_status_code=None,
     )
 
 

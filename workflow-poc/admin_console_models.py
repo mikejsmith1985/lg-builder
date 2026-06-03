@@ -673,6 +673,49 @@ class JiraConnectionConfig:
 
 
 @dataclass(frozen=True)
+class GitHubConnectionConfig:
+    """GitHub App connection settings for the write connector (create/comment/label/close issues).
+
+    Authentication is a GitHub App, not a personal token: app_id + private_key + installation_id let
+    the runtime mint short-lived installation tokens. ``repo`` is 'owner/name'. ``default_labels`` are
+    applied to issues a Create→GitHub step opens unless the step's own config overrides them.
+    """
+
+    repo: str = ""
+    app_id: str = ""
+    private_key: str = ""
+    installation_id: str = ""
+    default_labels: list = field(default_factory=list)
+
+    def is_configured(self) -> bool:
+        """Return True only when every credential needed to mint an installation token is present."""
+        return bool(self.repo and self.app_id and self.private_key and self.installation_id)
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize GitHub connection settings to JSON-friendly data."""
+        return {
+            "repo": self.repo,
+            "app_id": self.app_id,
+            "private_key": self.private_key,
+            "installation_id": self.installation_id,
+            "default_labels": list(self.default_labels),
+        }
+
+    @classmethod
+    def from_dict(cls, payload: dict[str, Any]) -> GitHubConnectionConfig:
+        """Rehydrate GitHub connection settings from a JSON-compatible payload."""
+        if not payload:
+            return cls()
+        return cls(
+            repo=str(payload.get("repo", "")),
+            app_id=str(payload.get("app_id", "")),
+            private_key=str(payload.get("private_key", "")),
+            installation_id=str(payload.get("installation_id", "")),
+            default_labels=list(payload.get("default_labels", [])),
+        )
+
+
+@dataclass(frozen=True)
 class NotificationChannelConfig:
     """Settings for a single notification channel such as Discord, Teams, or Slack."""
 
@@ -1348,6 +1391,7 @@ class AdminConsoleConfig:
     is_active: bool = True
     servicenow: Optional[ServiceNowConnectionConfig] = None
     jira: Optional[JiraConnectionConfig] = None
+    github: Optional[GitHubConnectionConfig] = None
     langfuse: Optional[LangfuseConfig] = None
     runner: RunnerConfig = field(default_factory=RunnerConfig)
     validation: ValidationKeywordConfig = field(default_factory=ValidationKeywordConfig)
@@ -1371,9 +1415,11 @@ class AdminConsoleConfig:
         """Rehydrate a full admin config from a JSON-compatible payload."""
         servicenow_data = payload.get("servicenow")
         jira_data = payload.get("jira")
+        github_data = payload.get("github")
         langfuse_data = payload.get("langfuse")
         servicenow = ServiceNowConnectionConfig.from_dict(servicenow_data) if servicenow_data else None
         jira = JiraConnectionConfig.from_dict(jira_data) if jira_data else None
+        github = GitHubConnectionConfig.from_dict(github_data) if github_data else None
         langfuse = LangfuseConfig.from_dict(langfuse_data) if langfuse_data else None
         runner = RunnerConfig.from_dict(payload.get("runner") or {})
         validation = ValidationKeywordConfig.from_dict(payload.get("validation") or {})
@@ -1389,6 +1435,7 @@ class AdminConsoleConfig:
             is_active=bool(payload.get("is_active", True)),
             servicenow=servicenow,
             jira=jira,
+            github=github,
             langfuse=langfuse,
             runner=runner,
             validation=validation,

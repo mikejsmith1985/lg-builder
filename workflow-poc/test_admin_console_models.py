@@ -207,6 +207,47 @@ def test_blueprint_to_dict_round_trips_with_action_steps():
     assert restored == original
 
 
+# ── GitHub connection config ──────────────────────────────────────────────────
+
+from admin_console_models import GitHubConnectionConfig  # noqa: E402
+
+
+def test_github_connection_config_round_trips_through_dict():
+    """GIVEN GitHub App settings WHEN serialized and restored THEN every field survives."""
+    github_config = GitHubConnectionConfig(
+        repo="acme/widgets",
+        app_id="123456",
+        private_key="-----BEGIN PRIVATE KEY-----\n...\n-----END PRIVATE KEY-----",
+        installation_id="789",
+        default_labels=["intake", "automated"],
+    )
+
+    restored = GitHubConnectionConfig.from_dict(github_config.to_dict())
+
+    assert restored == github_config
+
+
+def test_github_connection_config_is_configured_only_when_all_credentials_present():
+    """GIVEN partial GitHub settings THEN is_configured is False until repo+app+key+installation set."""
+    assert GitHubConnectionConfig().is_configured() is False
+    assert GitHubConnectionConfig(repo="a/b", app_id="1", private_key="k").is_configured() is False
+    assert GitHubConnectionConfig(repo="a/b", app_id="1", private_key="k", installation_id="2").is_configured() is True
+
+
+def test_admin_console_config_from_dict_rehydrates_github_section():
+    """GIVEN a config payload with a github section WHEN restored THEN the GitHub config is present."""
+    restored = AdminConsoleConfig.from_dict(
+        {
+            "config_id": "default",
+            "config_name": "Default",
+            "github": {"repo": "acme/widgets", "app_id": "1", "private_key": "k", "installation_id": "2"},
+        }
+    )
+
+    assert restored.github is not None
+    assert restored.github.repo == "acme/widgets"
+
+
 def test_workflow_stop_event_and_response_produce_json_ready_payloads():
     """GIVEN stop event data WHEN models are serialized THEN they expose JSON-friendly shapes."""
     stop_event = WorkflowStopEvent(

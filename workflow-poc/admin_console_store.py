@@ -20,6 +20,7 @@ from admin_console_models import (
     BuildWorkflowConfig,
     DEFAULT_STORAGE_FILE_NAME,
     FieldMappingConfig,
+    GitHubConnectionConfig,
     JiraConnectionConfig,
     NotificationChannelConfig,
     ProductionWorkflowConfig,
@@ -144,6 +145,7 @@ class AdminConsoleStore:
                     is_active INTEGER NOT NULL,
                     servicenow_json TEXT,
                     jira_json TEXT,
+                    github_json TEXT,
                     runner_json TEXT NOT NULL,
                     validation_json TEXT NOT NULL,
                     runtime_json TEXT,
@@ -273,6 +275,10 @@ class AdminConsoleStore:
                 database_connection.execute("ALTER TABLE full_config ADD COLUMN custom_templates_json TEXT")
             if "servicenow_close_json" not in configured_columns:
                 database_connection.execute("ALTER TABLE full_config ADD COLUMN servicenow_close_json TEXT")
+            # GitHub write-connector settings (Phase 2 of composable actions); older DBs lack this
+            # column and would silently drop the section on save without this migration.
+            if "github_json" not in configured_columns:
+                database_connection.execute("ALTER TABLE full_config ADD COLUMN github_json TEXT")
             # Migrate build/production run tables to add resume_pending columns (Phase 5).
             # Uses PRAGMA rather than try/except so the migration is idempotent on all SQLite versions.
             for migration_column in ("resume_pending_context", "resume_pending_response"):
@@ -867,6 +873,7 @@ class AdminConsoleStore:
         now_iso = datetime.now(timezone.utc).isoformat()
         servicenow_json = json.dumps(asdict(config.servicenow)) if config.servicenow else None
         jira_json = json.dumps(asdict(config.jira)) if config.jira else None
+        github_json = json.dumps(asdict(config.github)) if config.github else None
         runner_json = json.dumps(asdict(config.runner))
         validation_json = json.dumps(asdict(config.validation))
         runtime_json = json.dumps(asdict(config.runtime))
@@ -879,17 +886,18 @@ class AdminConsoleStore:
                 """
                 INSERT INTO full_config (
                     config_id, config_name, is_active,
-                    servicenow_json, jira_json, runner_json,
+                    servicenow_json, jira_json, github_json, runner_json,
                     validation_json, runtime_json, workflow_blueprint_json, channels_json,
                     custom_templates_json, servicenow_close_json,
                     created_at, updated_at
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(config_id) DO UPDATE SET
                     config_name = excluded.config_name,
                     is_active = excluded.is_active,
                     servicenow_json = excluded.servicenow_json,
                     jira_json = excluded.jira_json,
+                    github_json = excluded.github_json,
                     runner_json = excluded.runner_json,
                     validation_json = excluded.validation_json,
                     runtime_json = excluded.runtime_json,
@@ -905,6 +913,7 @@ class AdminConsoleStore:
                     int(config.is_active),
                     servicenow_json,
                     jira_json,
+                    github_json,
                     runner_json,
                     validation_json,
                     runtime_json,
@@ -924,7 +933,7 @@ class AdminConsoleStore:
             selected_row = database_connection.execute(
                 """
                 SELECT config_id, config_name, is_active,
-                       servicenow_json, jira_json, runner_json,
+                       servicenow_json, jira_json, github_json, runner_json,
                        validation_json, runtime_json, workflow_blueprint_json, channels_json,
                        custom_templates_json, servicenow_close_json
                 FROM full_config
@@ -943,7 +952,7 @@ class AdminConsoleStore:
             selected_rows = database_connection.execute(
                 """
                 SELECT config_id, config_name, is_active,
-                       servicenow_json, jira_json, runner_json,
+                       servicenow_json, jira_json, github_json, runner_json,
                        validation_json, runtime_json, workflow_blueprint_json, channels_json,
                        custom_templates_json, servicenow_close_json
                 FROM full_config
@@ -960,6 +969,7 @@ class AdminConsoleStore:
             is_active_int,
             servicenow_json,
             jira_json,
+            github_json,
             runner_json,
             validation_json,
             runtime_json,
@@ -972,6 +982,7 @@ class AdminConsoleStore:
             ServiceNowConnectionConfig.from_dict(json.loads(servicenow_json)) if servicenow_json else None
         )
         jira = JiraConnectionConfig.from_dict(json.loads(jira_json)) if jira_json else None
+        github = GitHubConnectionConfig.from_dict(json.loads(github_json)) if github_json else None
         runner = RunnerConfig.from_dict(json.loads(runner_json))
         validation = ValidationKeywordConfig.from_dict(json.loads(validation_json))
         runtime = RuntimeExperienceConfig.from_dict(json.loads(runtime_json)) if runtime_json else RuntimeExperienceConfig()
@@ -996,6 +1007,7 @@ class AdminConsoleStore:
             is_active=bool(is_active_int),
             servicenow=servicenow,
             jira=jira,
+            github=github,
             runner=runner,
             validation=validation,
             runtime=runtime,

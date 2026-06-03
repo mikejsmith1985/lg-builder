@@ -334,6 +334,37 @@ class JiraConfigResponse(BaseModel):
     field_configs: list[JiraFieldConfigResponse] = Field(default_factory=list)
 
 
+# ── GitHub write-connector request / response models ─────────────────────────
+
+
+class GitHubConfigRequest(BaseModel):
+    """Inbound payload for saving GitHub App write-connector settings."""
+
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    repo: str = Field("", description="Target repository as 'owner/name'.")
+    app_id: str = Field("", description="GitHub App ID.")
+    # Send the masked sentinel to keep the stored private key unchanged.
+    private_key: str = Field("", description="GitHub App private key (PEM). Masked in responses.")
+    installation_id: str = Field("", description="GitHub App installation ID for the target account/org.")
+    default_labels: list[str] = Field(
+        default_factory=list,
+        description="Labels applied to issues a Create→GitHub step opens (step config can override).",
+    )
+
+
+class GitHubConfigResponse(BaseModel):
+    """GitHub configuration returned by the API — the private key is always masked."""
+
+    repo: str
+    app_id: str
+    # Private key masked in every response so the PEM never appears in logs or browser history.
+    private_key: str
+    installation_id: str
+    default_labels: list[str] = Field(default_factory=list)
+    is_configured: bool = False
+
+
 # ── Langfuse observability request / response models ─────────────────────────
 
 
