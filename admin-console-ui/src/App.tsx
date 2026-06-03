@@ -18,6 +18,7 @@ import DiagramViewer from './pages/DiagramViewer';
 import UserGuide from './pages/UserGuide';
 import { ChatProvider } from './contexts/ChatContext';
 import ChatContainer from './components/chat/ChatContainer';
+import FlowbotSpotlight from './components/chat/FlowbotSpotlight';
 
 export default function App() {
   // Render the full admin console. ChatProvider wraps everything so the
@@ -42,6 +43,7 @@ export default function App() {
             <Route path="/guide" element={<UserGuide />} />
           </Routes>
         </Layout>
+        <FlowbotSpotlight />
         <ChatContainer />
       </BrowserRouter>
     </ChatProvider>

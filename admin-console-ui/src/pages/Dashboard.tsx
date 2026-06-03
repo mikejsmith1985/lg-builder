@@ -5,45 +5,6 @@ import { useNavigate } from 'react-router-dom';
 import { getAdminConfig, getStopEvents, getWorkflows, getPipelineWorkItems } from '../api/client';
 import type { NotificationChannel, PipelineWorkItem, StopEvent, Workflow } from '../types';
 import { InfoTip } from '../components/Tooltip';
-import { useOptionalChat } from '../contexts/ChatContext';
-
-function WelcomeBanner() {
-  const chat = useOptionalChat();
-  const openFlowbot = () => {
-    if (chat && chat.dockMode === 'closed') chat.setDockMode('float');
-  };
-  return (
-    <div className="relative overflow-hidden rounded-2xl border border-cyan-500/30 bg-gradient-to-br from-gray-900 via-gray-900 to-cyan-950 p-8 shadow-xl shadow-black/30">
-      {/* decorative glow */}
-      <div className="pointer-events-none absolute -top-16 -right-16 w-64 h-64 rounded-full bg-cyan-500/10 blur-3xl" />
-      <div className="relative">
-        <div className="flex items-center gap-3 mb-3">
-          <span className="text-4xl">🤖</span>
-          <h1 className="text-2xl font-bold text-gray-50">
-            Welcome to the DBAI Admin Console
-          </h1>
-        </div>
-        <p className="text-gray-300 text-base max-w-2xl leading-relaxed mb-6">
-          This console orchestrates your AI-augmented software delivery pipeline — from intake through
-          build, review, and production. <span className="text-cyan-300 font-medium">Flowbot</span> is
-          your built-in guide: it can answer questions about any feature, walk you through setup, and
-          configure your workflow for you in plain English.
-        </p>
-        <div className="flex flex-wrap items-center gap-3">
-          <button
-            type="button"
-            onClick={openFlowbot}
-            className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-gray-950 font-semibold text-sm transition-all hover:scale-[1.02] shadow-lg shadow-cyan-500/25"
-          >
-            <span>🤖</span>
-            Chat with Flowbot
-          </button>
-          <span className="text-gray-500 text-sm">← Start here to connect your AI key and get set up</span>
-        </div>
-      </div>
-    </div>
-  );
-}
 
 // ── Recent Completions ──
 // Shows the most recently completed pipeline runs (which otherwise vanish from the
@@ -336,8 +297,13 @@ export default function Dashboard() {
 
   return (
     <div className="space-y-8">
-      {/* Welcome Banner */}
-      <WelcomeBanner />
+      {/* Header */}
+      <div>
+        <h1 className="text-2xl font-semibold text-gray-50">Dashboard</h1>
+        <p className="mt-1 text-sm text-gray-400">
+          Monitor workflow approvals, active channels, and system activity
+        </p>
+      </div>
 
       {/* Metric Cards */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-6">

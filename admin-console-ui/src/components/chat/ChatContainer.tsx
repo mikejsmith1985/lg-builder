@@ -9,16 +9,8 @@ import ChatWidget from './ChatWidget';
 import ChatPanel from './ChatPanel';
 import WorkflowEditor from '../../pages/WorkflowEditor';
 
-const CONTAINER_CLASS_BY_MODE: Record<string, string> = {
-  float:
-    'fixed bottom-6 right-6 z-50 w-[400px] h-[600px] max-h-[85vh] rounded-xl shadow-2xl border border-gray-800 overflow-hidden',
-  panel:
-    'fixed top-0 right-0 z-50 h-full w-full sm:w-[420px] shadow-2xl border-l border-gray-800',
-  fullscreen: 'fixed inset-0 z-50',
-};
-
 export default function ChatContainer() {
-  const { dockMode, messages, isStreaming } = useChat();
+  const { dockMode, messages, isStreaming, isOnboarding } = useChat();
 
   if (dockMode === 'closed') {
     return <ChatWidget />;
@@ -43,8 +35,24 @@ export default function ChatContainer() {
     );
   }
 
+  // float / panel — add a spring entrance + breathing glow during onboarding so the
+  // panel visually "pops" above the spotlight backdrop.
+  const baseClass =
+    dockMode === 'float'
+      ? 'fixed bottom-6 right-6 z-50 w-[400px] h-[600px] max-h-[85vh] rounded-xl shadow-2xl border border-gray-800 overflow-hidden'
+      : 'fixed top-0 right-0 z-50 h-full w-full sm:w-[420px] shadow-2xl border-l border-gray-800';
+
   return (
-    <div className={CONTAINER_CLASS_BY_MODE[dockMode]}>
+    <div
+      className={baseClass}
+      style={
+        isOnboarding
+          ? {
+              animation: 'flowbotEnter 0.45s cubic-bezier(0.34, 1.56, 0.64, 1) both, flowbotGlow 2.5s ease-in-out 0.45s infinite',
+            }
+          : undefined
+      }
+    >
       <ChatPanel />
     </div>
   );
