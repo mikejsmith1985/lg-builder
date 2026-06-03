@@ -7,7 +7,8 @@
 // sendMessage POSTs to the SSE endpoint /api/chat/message and consumes the Server-Sent-Events
 // stream, appending assistant text token by token as it arrives.
 
-import React, { createContext, useCallback, useContext, useRef, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
+import { getSetupStatus } from '../api/client';
 
 export type DockMode = 'closed' | 'float' | 'panel' | 'fullscreen';
 
@@ -24,7 +25,14 @@ interface ChatContextValue {
   messages: ChatMessage[];
   isStreaming: boolean;
   sendMessage: (text: string) => Promise<void>;
+  /** True until an LLM provider key is configured — drives the inline onboarding setup form. */
+  isOnboarding: boolean;
+  /** Call after the operator finishes the inline setup so Flowbot switches to normal chat. */
+  completeOnboarding: () => void;
 }
+
+// Opened-once-per-session guard so Flowbot doesn't re-pop on every navigation.
+const ONBOARDING_OPENED_KEY = 'flowbot-onboarding-opened';
 
 const ChatContext = createContext<ChatContextValue | undefined>(undefined);
 
@@ -39,8 +47,33 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
   const [dockMode, setDockMode] = useState<DockMode>('closed');
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [isStreaming, setIsStreaming] = useState(false);
+  const [isOnboarding, setIsOnboarding] = useState(false);
   // The server assigns a session id on the first turn; subsequent turns reuse it for continuity.
   const sessionIdRef = useRef<string | null>(null);
+
+  // On first load, if no AI provider key is configured yet, mark onboarding and pop Flowbot
+  // open (once per session) so the operator is walked through connecting a provider — chat-first,
+  // replacing the old full-screen setup wizard. Failures are ignored (assume configured).
+  useEffect(() => {
+    let isCancelled = false;
+    getSetupStatus()
+      .then(({ setupRequired }) => {
+        if (isCancelled || !setupRequired) return;
+        setIsOnboarding(true);
+        if (!sessionStorage.getItem(ONBOARDING_OPENED_KEY)) {
+          sessionStorage.setItem(ONBOARDING_OPENED_KEY, '1');
+          setDockMode('float');
+        }
+      })
+      .catch(() => {
+        /* status endpoint unavailable — don't block the app, assume configured */
+      });
+    return () => {
+      isCancelled = true;
+    };
+  }, []);
+
+  const completeOnboarding = useCallback(() => setIsOnboarding(false), []);
 
   /** Append text to the in-flight assistant message (the last message in the list). */
   const appendToAssistant = useCallback((text: string) => {
@@ -135,7 +168,15 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
     [appendToAssistant, handleFrame, isStreaming],
   );
 
-  const value: ChatContextValue = { dockMode, setDockMode, messages, isStreaming, sendMessage };
+  const value: ChatContextValue = {
+    dockMode,
+    setDockMode,
+    messages,
+    isStreaming,
+    sendMessage,
+    isOnboarding,
+    completeOnboarding,
+  };
   return <ChatContext.Provider value={value}>{children}</ChatContext.Provider>;
 }
 

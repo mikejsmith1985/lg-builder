@@ -1031,6 +1031,36 @@ export async function getAvailableModels(
   }
 }
 
+// ── First-run setup API (used by Flowbot's inline onboarding) ───────────────
+
+/** Whether an LLM provider key has been configured yet. */
+export async function getSetupStatus(): Promise<{ setupRequired: boolean }> {
+  const response = await httpClient.get<{ setup_required?: boolean }>('/setup/status');
+  return { setupRequired: response.data.setup_required === true };
+}
+
+/** Save the operator's provider/model/key (first-run configuration). */
+export async function configureLlmSetup(
+  provider: string,
+  model: string,
+  apiKey: string,
+): Promise<void> {
+  await httpClient.post('/setup/configure-llm', { provider, model, api_key: apiKey });
+}
+
+/** Verify the provider/model/key actually work before finishing onboarding. */
+export async function testLlmConnection(
+  provider: string,
+  model: string,
+  apiKey: string,
+): Promise<{ success: boolean; message: string }> {
+  const response = await httpClient.post<{ success?: boolean; message?: string }>(
+    '/setup/test-connection',
+    { provider, model, api_key: apiKey },
+  );
+  return { success: response.data.success !== false, message: response.data.message ?? '' };
+}
+
 // ── Notification Routes API ───────────────────────────────────────────────
 
 // (Legacy route functions removed — replaced by config channel API above)

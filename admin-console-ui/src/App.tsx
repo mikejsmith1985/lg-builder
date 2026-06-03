@@ -1,8 +1,7 @@
 // Root application component — configures client-side routing for all pages.
-// On mount, GET /api/setup/status is checked; if setup_required is true the
-// full app is replaced with <SetupWizard> until the user completes first-run
-// configuration. Existing users with a key already configured see no change.
-import { useState, useEffect } from 'react';
+// First-run onboarding (connecting an AI provider) is handled chat-first by Flowbot
+// (see ChatProvider / ChatPanel), which auto-opens with an inline setup form when no key
+// is configured — replacing the old full-screen setup wizard.
 import { BrowserRouter, Routes, Route } from 'react-router-dom';
 import Layout from './components/Layout';
 import Dashboard from './pages/Dashboard';
@@ -19,44 +18,9 @@ import DiagramViewer from './pages/DiagramViewer';
 import UserGuide from './pages/UserGuide';
 import { ChatProvider } from './contexts/ChatContext';
 import ChatContainer from './components/chat/ChatContainer';
-// @ts-ignore — JSX component without type declarations
-import SetupWizard from './components/SetupWizard';
-
-// ── Setup-status check ────────────────────────────────────────────────────
-
-type SetupState = 'checking' | 'required' | 'done';
 
 export default function App() {
-  const [setupState, setSetupState] = useState<SetupState>('checking');
-
-  useEffect(() => {
-    let cancelled = false;
-
-    fetch('/api/setup/status')
-      .then((res) => res.json())
-      .then((data: { setup_required?: boolean }) => {
-        if (cancelled) return;
-        setSetupState(data.setup_required === true ? 'required' : 'done');
-      })
-      .catch(() => {
-        // If the endpoint is missing / network error, assume setup is not required
-        // so existing deployments without the endpoint are unaffected.
-        if (!cancelled) setSetupState('done');
-      });
-
-    return () => { cancelled = true; };
-  }, []);
-
-  // While waiting for the status response, render nothing (avoids a flash of
-  // the full app on a first-run instance).
-  if (setupState === 'checking') return null;
-
-  // First-run: show only the wizard until onComplete fires.
-  if (setupState === 'required') {
-    return <SetupWizard onComplete={() => setSetupState('done')} />;
-  }
-
-  // Normal path — render the full admin console. ChatProvider wraps everything so the
+  // Render the full admin console. ChatProvider wraps everything so the
   // conversational configurator (rendered as ChatContainer, overlaid above the routed
   // pages) keeps its state across navigation and dock-mode changes.
   return (
