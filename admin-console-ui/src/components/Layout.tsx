@@ -131,7 +131,7 @@ export default function Layout({ children }: LayoutProps) {
 
         {/* Version footer */}
         <div className="px-4 py-3 border-t border-gray-200 dark:border-gray-800">
-          <p className="text-xs text-gray-400 dark:text-gray-600">DBAI Console v0.1</p>
+          <p className="text-xs text-gray-400 dark:text-gray-600">LG-Builder · v0.1</p>
         </div>
       </aside>
 
@@ -150,7 +150,7 @@ export default function Layout({ children }: LayoutProps) {
             </svg>
           </button>
 
-          <h1 className="text-sm font-semibold text-gray-700 dark:text-gray-300">Workflow Admin Console</h1>
+          <h1 className="text-sm font-semibold text-gray-700 dark:text-gray-300">LG-Builder</h1>
 
           {/* Spacer pushes status indicator to the right */}
           <div className="flex-1" />

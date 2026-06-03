@@ -11,7 +11,7 @@ describe('Layout component', () => {
         <Layout><div /></Layout>
       </MemoryRouter>,
     );
-    expect(screen.getByText('Workflow Admin Console')).toBeInTheDocument();
+    expect(screen.getByText('LG-Builder')).toBeInTheDocument();
   });
 
   it('renders all sidebar navigation links', () => {

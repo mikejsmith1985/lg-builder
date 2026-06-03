@@ -1,6 +1,13 @@
-# AI Transformation Vision
+# LG-Builder
 
-This repository contains our vision, architecture diagrams, governance model, and implementation plan to transform our software development process using AI.
+**LG-Builder is an agentic software-delivery pipeline built on LangGraph.** It watches a System of
+Record for new work, gates it through human-in-the-loop checkpoints (Definition of Ready), hands the
+ready work to an AI coding agent that builds it, enforces human review before merge/promote, then
+observes production and loops any detected defect back through the same pipeline — closing the loop.
+
+The admin console (`/admin-console-ui`) is its dashboard and connector-configuration surface; the real
+work is the LangGraph agents in `/workflow-poc`. The original three-stage SDLC flow (Intake →
+AI-Augmented Build → Production) is the first template that runs on it, not the framework itself.
 
 ## Vision
 
