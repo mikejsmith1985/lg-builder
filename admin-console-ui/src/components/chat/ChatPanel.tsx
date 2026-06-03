@@ -8,10 +8,12 @@ import React, { useEffect, useRef, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { useChat, type DockMode } from '../../contexts/ChatContext';
+import FlowbotSetup from './FlowbotSetup';
 
 const QUICK_ACTIONS = [
-  'Show me the templates',
-  "What's my current configuration?",
+  'What can you help me with?',
+  'How does the review queue work?',
+  'Show me the workflow templates',
   'Help me set up a software delivery workflow',
 ];
 
@@ -44,7 +46,7 @@ function ModeButton({
 }
 
 export default function ChatPanel() {
-  const { dockMode, setDockMode, messages, isStreaming, sendMessage } = useChat();
+  const { dockMode, setDockMode, messages, isStreaming, sendMessage, isOnboarding, completeOnboarding } = useChat();
   const [draft, setDraft] = useState('');
   const transcriptEndRef = useRef<HTMLDivElement>(null);
 
@@ -74,8 +76,8 @@ export default function ChatPanel() {
       {/* Header */}
       <div className="flex items-center justify-between px-4 py-3 border-b border-gray-800 bg-gray-900">
         <div className="flex items-center gap-2">
-          <span className="w-6 h-6 rounded-md bg-gradient-to-br from-cyan-500 to-indigo-600 flex items-center justify-center text-xs">✨</span>
-          <span className="text-sm font-semibold">Workflow Assistant</span>
+          <span className="w-6 h-6 rounded-md bg-gradient-to-br from-cyan-500 to-indigo-600 flex items-center justify-center text-xs">🤖</span>
+          <span className="text-sm font-semibold">Flowbot</span>
         </div>
         <div className="flex items-center gap-0.5">
           <ModeButton label="Floating window" isActive={dockMode === 'float'} onClick={switchTo('float')}>▢</ModeButton>
@@ -87,10 +89,21 @@ export default function ChatPanel() {
 
       {/* Transcript */}
       <div className="flex-1 overflow-y-auto px-4 py-4 space-y-4">
-        {messages.length === 0 && (
+        {isOnboarding && (
+          <div className="text-sm text-gray-300 space-y-3">
+            <p>
+              👋 Hi, I'm <span className="font-semibold text-gray-100">Flowbot</span> — your assistant for
+              everything in this console. I can explain any feature and set up your workflow for you.
+            </p>
+            <p className="text-gray-400">To get started, connect an AI provider:</p>
+            <FlowbotSetup onComplete={completeOnboarding} />
+          </div>
+        )}
+        {!isOnboarding && messages.length === 0 && (
           <div className="text-sm text-gray-400">
             <p className="mb-3">
-              Hi! I can set up and adjust your workflow in plain English — just tell me what you want.
+              Hi, I'm <span className="font-semibold text-gray-200">Flowbot</span> 🤖 — I help with everything
+              here. Ask how any feature works, or have me set up your workflow.
             </p>
             <div className="flex flex-wrap gap-2">
               {QUICK_ACTIONS.map((action) => (
@@ -156,28 +169,30 @@ export default function ChatPanel() {
         <div ref={transcriptEndRef} />
       </div>
 
-      {/* Composer */}
-      <div className="border-t border-gray-800 p-3">
-        <div className="flex items-end gap-2">
-          <textarea
-            value={draft}
-            onChange={(event) => setDraft(event.target.value)}
-            onKeyDown={handleKeyDown}
-            rows={1}
-            placeholder="Describe the workflow you want…"
-            aria-label="Message the workflow assistant"
-            className="flex-1 resize-none rounded-lg bg-gray-800 border border-gray-700 px-3 py-2 text-sm text-gray-100 placeholder-gray-500 focus:outline-none focus:border-cyan-500 max-h-32"
-          />
-          <button
-            type="button"
-            onClick={handleSend}
-            disabled={isStreaming || !draft.trim()}
-            className="px-3 py-2 rounded-lg text-sm font-semibold bg-cyan-500 hover:bg-cyan-400 text-gray-950 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
-          >
-            Send
-          </button>
+      {/* Composer — hidden during onboarding until a provider is connected. */}
+      {!isOnboarding && (
+        <div className="border-t border-gray-800 p-3">
+          <div className="flex items-end gap-2">
+            <textarea
+              value={draft}
+              onChange={(event) => setDraft(event.target.value)}
+              onKeyDown={handleKeyDown}
+              rows={1}
+              placeholder="Ask Flowbot anything…"
+              aria-label="Message Flowbot"
+              className="flex-1 resize-none rounded-lg bg-gray-800 border border-gray-700 px-3 py-2 text-sm text-gray-100 placeholder-gray-500 focus:outline-none focus:border-cyan-500 max-h-32"
+            />
+            <button
+              type="button"
+              onClick={handleSend}
+              disabled={isStreaming || !draft.trim()}
+              className="px-3 py-2 rounded-lg text-sm font-semibold bg-cyan-500 hover:bg-cyan-400 text-gray-950 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
+            >
+              Send
+            </button>
+          </div>
         </div>
-      </div>
+      )}
     </div>
   );
 }

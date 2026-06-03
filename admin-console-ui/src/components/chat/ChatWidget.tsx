@@ -13,13 +13,13 @@ export default function ChatWidget() {
     <button
       type="button"
       onClick={() => setDockMode('float')}
-      aria-label="Open the workflow assistant"
-      title="Workflow Assistant"
+      aria-label="Open Flowbot"
+      title="Flowbot — your DBAI assistant"
       className="fixed bottom-6 right-6 z-50 w-14 h-14 rounded-full flex items-center justify-center
-        bg-gradient-to-br from-cyan-500 to-indigo-600 text-white text-xl shadow-2xl shadow-cyan-500/30
+        bg-gradient-to-br from-cyan-500 to-indigo-600 text-white text-2xl shadow-2xl shadow-cyan-500/30
         hover:scale-105 transition-transform"
     >
-      ✨
+      🤖
     </button>
   );
 }
