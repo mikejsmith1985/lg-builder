@@ -227,7 +227,7 @@ function OptionalStepCard({ stepId, draft, setDraft, optionalSteps, expandedCard
 
 // ── Save-as-template inline form ──────────────────────────────────────────────
 
-function SaveAsTemplateForm() {
+function SaveAsTemplateForm({ onSaved }: { onSaved: () => void }) {
   const [isOpen, setIsOpen] = useState(false);
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
@@ -246,6 +246,9 @@ function SaveAsTemplateForm() {
       setIsOpen(false);
       setSaved(true);
       setTimeout(() => setSaved(false), 3000);
+      // Tell the page to refresh the Template Gallery so the new template shows immediately
+      // (the gallery loads its list on mount and won't otherwise know a template was added).
+      onSaved();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to save template.');
     } finally {
@@ -300,12 +303,13 @@ function SaveAsTemplateForm() {
 // ── Save status bar ────────────────────────────────────────────────────────────
 
 function SaveBar({
-  isSaving, saveStatus, saveErrorMessage, onSave,
+  isSaving, saveStatus, saveErrorMessage, onSave, onTemplateSaved,
 }: {
   isSaving: boolean;
   saveStatus: 'idle' | 'saved' | 'error';
   saveErrorMessage: string | null;
   onSave: () => void;
+  onTemplateSaved: () => void;
 }) {
   return (
     <div className="space-y-3 pt-2">
@@ -324,7 +328,7 @@ function SaveBar({
           <span className="text-sm text-rose-400">{saveErrorMessage}</span>
         )}
       </div>
-      <SaveAsTemplateForm />
+      <SaveAsTemplateForm onSaved={onTemplateSaved} />
     </div>
   );
 }
@@ -339,6 +343,8 @@ export default function WorkflowEditor() {
   const [saveErrorMessage, setSaveErrorMessage] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
+  // Bumped after saving a custom template so the Template Gallery reloads its list.
+  const [galleryRefreshKey, setGalleryRefreshKey] = useState(0);
 
   useEffect(() => {
     (async () => {
@@ -401,6 +407,7 @@ export default function WorkflowEditor() {
       {/* Template Gallery — one-click starting points. Applying a template refreshes the
           draft below; "Start from scratch" resets it to the empty default. */}
       <TemplateGallery
+        refreshSignal={galleryRefreshKey}
         onTemplateApplied={(config) => {
           setDraft(configToDraft(config));
           setSaveStatus('idle');
@@ -492,6 +499,7 @@ export default function WorkflowEditor() {
           <SaveBar
             isSaving={isSaving} saveStatus={saveStatus}
             saveErrorMessage={saveErrorMessage} onSave={handleSave}
+            onTemplateSaved={() => setGalleryRefreshKey((k) => k + 1)}
           />
 
           {/* Path routing preview */}

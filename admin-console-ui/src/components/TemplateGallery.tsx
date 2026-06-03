@@ -15,6 +15,8 @@ interface TemplateGalleryProps {
   onStartFromScratch: () => void;
   /** Called after a custom template is deleted so the parent can react if needed. */
   onCustomTemplateDeleted?: () => void;
+  /** Bumped by the parent (e.g. after saving a custom template) to force a list reload. */
+  refreshSignal?: number;
 }
 
 const ALL_CATEGORIES = '__all__';
@@ -74,7 +76,7 @@ function TemplateCard({
   );
 }
 
-export default function TemplateGallery({ onTemplateApplied, onStartFromScratch, onCustomTemplateDeleted }: TemplateGalleryProps) {
+export default function TemplateGallery({ onTemplateApplied, onStartFromScratch, onCustomTemplateDeleted, refreshSignal }: TemplateGalleryProps) {
   const [templates, setTemplates] = useState<WorkflowTemplate[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [applyingTemplateId, setApplyingTemplateId] = useState<string | null>(null);
@@ -83,6 +85,7 @@ export default function TemplateGallery({ onTemplateApplied, onStartFromScratch,
   const [isCollapsed, setIsCollapsed] = useState(false);
   const [activeCategory, setActiveCategory] = useState<string>(ALL_CATEGORIES);
 
+  // Reloads on mount and whenever refreshSignal changes (e.g. after a custom template is saved).
   useEffect(() => {
     let cancelled = false;
     setIsLoading(true);
@@ -91,7 +94,7 @@ export default function TemplateGallery({ onTemplateApplied, onStartFromScratch,
       .catch(() => { if (!cancelled) setTemplates([]); })
       .finally(() => { if (!cancelled) setIsLoading(false); });
     return () => { cancelled = true; };
-  }, []);
+  }, [refreshSignal]);
 
   const handleUseTemplate = async (template: WorkflowTemplate) => {
     setApplyingTemplateId(template.templateId);

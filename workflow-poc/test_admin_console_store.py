@@ -190,6 +190,40 @@ def test_full_config_round_trip_persists_workflow_blueprint():
         assert restored_config.workflow_blueprint == workflow_blueprint
 
 
+def test_full_config_round_trip_persists_custom_templates_and_close_settings():
+    """GIVEN custom templates and close-on-production settings WHEN saved and loaded THEN both
+    survive — guards the bug where these sections were silently dropped by the store."""
+    from admin_console_models import ServiceNowCloseConfig
+
+    with tempfile.TemporaryDirectory() as temporary_directory:
+        store = AdminConsoleStore(database_path=f"{temporary_directory}/admin.sqlite3")
+        config = AdminConsoleConfig(
+            config_id="default",
+            config_name="cfg",
+            custom_templates=[
+                {"id": "cust_abc", "name": "My Template", "description": "d", "icon": "🧪",
+                 "category": "Custom", "config_snapshot": {"runner": {}}},
+            ],
+            servicenow_close=ServiceNowCloseConfig(
+                jira_done_statuses=["Released", "Done"],
+                snow_close_state="6",
+                snow_close_code="Resolved by request",
+                close_comment="done in prod",
+            ),
+        )
+
+        store.upsert_full_config(config)
+        restored = store.get_active_config()
+
+        assert restored is not None
+        assert len(restored.custom_templates) == 1
+        assert restored.custom_templates[0]["name"] == "My Template"
+        assert restored.servicenow_close.jira_done_statuses == ["Released", "Done"]
+        assert restored.servicenow_close.snow_close_state == "6"
+        assert restored.servicenow_close.snow_close_code == "Resolved by request"
+        assert restored.servicenow_close.close_comment == "done in prod"
+
+
 # ── Field mapping config store methods ────────────────────────────────────────
 
 from admin_console_models import (  # noqa: E402
