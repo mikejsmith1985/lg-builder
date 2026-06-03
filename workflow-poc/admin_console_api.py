@@ -785,8 +785,11 @@ def _resolve_ai_api_key(provider_key: str, credential_reference: str) -> str:
 
     Priority order:
     1. RAW_KEY:<base64> — a raw key stored obfuscated in the database; decoded directly.
-    2. FORGE_VAULT:<var> or allowlisted env var name — reads from the runtime environment.
-    3. Falls back to the provider-default env var (e.g. GEMINI_API_KEY).
+    2. Literal raw key passed directly (e.g. from the Flowbot onboarding form) — any
+       string that contains lowercase letters or hyphens cannot be an env var name, so
+       it must be the key itself.  This lets callers pass the key without first saving it.
+    3. FORGE_VAULT:<var> or allowlisted env var name — reads from the runtime environment.
+    4. Falls back to the provider-default env var (e.g. GEMINI_API_KEY).
     """
     if credential_reference.startswith(_STORED_RAW_KEY_PREFIX):
         return _deobfuscate_stored_api_key(credential_reference)
@@ -794,6 +797,13 @@ def _resolve_ai_api_key(provider_key: str, credential_reference: str) -> str:
     allowlisted_env_var = _PROVIDER_CREDENTIAL_ENV_VAR[provider_key]
 
     if credential_reference:
+        # Env var names consist solely of uppercase letters, digits, and underscores,
+        # with an optional "PREFIX:" segment (e.g. "FORGE_VAULT:MY_KEY").  Anything else
+        # — lowercase letters, hyphens, etc. — must be a literal API key.
+        _ENV_VAR_RE = re.compile(r'^[A-Z][A-Z0-9_]*(?::[A-Z][A-Z0-9_]*)?$')
+        if not _ENV_VAR_RE.match(credential_reference):
+            return credential_reference
+
         referenced_var = credential_reference.split(":")[-1].strip()
         # Only honour the reference if it maps to the correct provider key.
         if referenced_var == allowlisted_env_var:

@@ -13,14 +13,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 COPY workflow-poc/requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-# Copy the FastAPI application code
-COPY workflow-poc/admin_console_api.py .
-COPY workflow-poc/admin_console_api_models.py .
-COPY workflow-poc/admin_console_models.py .
-COPY workflow-poc/admin_console_store.py .
-COPY workflow-poc/admin_console_notifications.py .
-COPY workflow-poc/schemas.py .
-COPY workflow-poc/sim_hitl_e2e.py .
+# Copy all backend Python source files so new modules added alongside the API are always included.
+COPY workflow-poc/*.py .
 
 # Copy the pre-built SDLC Diagram Viewer static site so it can be served at /diagrams-viewer/
 COPY docs/ ./docs/
