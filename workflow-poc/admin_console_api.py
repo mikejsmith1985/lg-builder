@@ -1798,17 +1798,58 @@ async def apply_workflow_template(template_id: str, store: StoreDep) -> FullConf
 # ── Conversational configurator chat endpoint ──────────────────────────────────
 
 
+def _apply_chat_ai_credentials_from_store(store: AdminConsoleStore) -> None:
+    """Bridge the operator's stored AI key + model into OS env vars for the chat endpoint.
+
+    The streaming LLM client reads ANTHROPIC_API_KEY / OPENAI_API_KEY / GEMINI_API_KEY
+    and MODEL_NAME from the environment.  When an operator connects their key via the
+    Flowbot onboarding form it is saved to SQLite as RAW_KEY:<base64> — not into the
+    process environment — so build_streaming_client_from_environment() can't find it.
+
+    This follows the same pattern as _apply_jira_credentials_from_store in the runners:
+    read from DB, resolve the raw value, write into env (no-op if already set).
+    """
+    try:
+        active_config = store.get_active_config()
+        if active_config is None:
+            return
+        ai = active_config.runtime.ai_runtime
+        if not ai.credential_reference or _is_setup_required(ai.credential_reference):
+            return
+
+        provider_key = (ai.ai_provider or "").strip().lower()
+        if provider_key not in _PROVIDER_CREDENTIAL_ENV_VAR:
+            return
+
+        resolved_key = _resolve_ai_api_key(provider_key, ai.credential_reference)
+        if not resolved_key:
+            return
+
+        provider_env_var = _PROVIDER_CREDENTIAL_ENV_VAR[provider_key]
+        if not os.getenv(provider_env_var):
+            os.environ[provider_env_var] = resolved_key
+
+        if ai.model_name and not os.getenv("MODEL_NAME"):
+            os.environ["MODEL_NAME"] = ai.model_name
+    except Exception as bridge_error:
+        logger.warning("Could not bridge AI credentials from store to env: %s", bridge_error)
+
+
 @app.post("/api/chat/message")
 async def chat_message(request: ChatMessageRequest, store: StoreDep) -> StreamingResponse:
     """Stream a conversational configurator reply as Server-Sent Events.
 
     Each turn loads the session's prior history, streams the assistant's answer (and any
     configuration changes it makes via tools) token by token, then persists the updated
-    history. When no Anthropic key is configured, a single error frame explains how to fix it
+    history. When no AI key is configured, a single error frame explains how to fix it
     so the chat UI degrades gracefully instead of failing.
     """
     from configurator_agent import ConfiguratorAgent
     from streaming_llm_client import build_streaming_client_from_environment
+
+    # Bridge the DB-stored key into env vars so the streaming client can find it.
+    # No-op when the key is already in the environment (ACA vault injection path).
+    _apply_chat_ai_credentials_from_store(store)
 
     logger.info("POST /api/chat/message — session=%s", request.session_id or "new")
     session_id = request.session_id or f"chat_{uuid4().hex[:12]}"
@@ -1822,8 +1863,8 @@ async def chat_message(request: ChatMessageRequest, store: StoreDep) -> Streamin
         if streaming_client is None:
             yield (
                 'data: {"type": "error", "message": "The assistant needs an AI provider connected '
-                'and a model selected. Open the Runtime page, add your provider key '
-                '(Anthropic, OpenAI, or Gemini), and choose a model from the live list first."}\n\n'
+                'and a model selected. Open the Flowbot setup or the Runtime page, add your '
+                'provider key (Anthropic, OpenAI, or Gemini), and choose a model first."}\n\n'
             )
             yield 'data: {"type": "done"}\n\n'
             return
