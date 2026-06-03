@@ -71,6 +71,7 @@ from admin_console_api_models import (
     StatusResponse,
     StopEventResponse,
     LiveScenarioCreateResponse,
+    ActionStepModel,
     ValidationConfigRequest,
     ValidationConfigResponse,
     WorkflowBlueprintConfigRequest,
@@ -85,6 +86,7 @@ from admin_console_api_models import (
     WorkflowResponse,
 )
 from admin_console_models import (
+    ActionStep,
     AdminConsoleConfig,
     ALLOWED_WORKFLOW_STEP_IDS,
     FieldMappingConfig,
@@ -117,6 +119,11 @@ from admin_console_models import (
     WorkflowWatcherDefinition,
 )
 from workflow_step_catalog import LOCKED_STEP_IDS_IN_ORDER, is_locked_step
+from connector_action_adapters import (
+    ACTION_KIND_CREATE,
+    SUPPORTED_ACTION_CONNECTORS,
+    SUPPORTED_ACTION_KINDS,
+)
 from admin_console_store import AdminConsoleStore, resolve_default_database_path
 from sim_hitl_e2e import SIM_HITL_E2E_CORRELATION_ID
 
@@ -391,6 +398,32 @@ def _validation_to_response(config: ValidationKeywordConfig) -> ValidationConfig
     )
 
 
+def _action_steps_to_response(action_steps: list[ActionStep]) -> list[ActionStepModel]:
+    """Convert domain action steps to their API response shape."""
+    return [
+        ActionStepModel(
+            instance_id=action_step.instance_id,
+            action_kind=action_step.action_kind,
+            connector=action_step.connector,
+            config=dict(action_step.config),
+        )
+        for action_step in action_steps
+    ]
+
+
+def _action_steps_request_to_domain(action_steps: list[ActionStepModel]) -> list[ActionStep]:
+    """Convert inbound API action steps to the domain ActionStep dataclass."""
+    return [
+        ActionStep(
+            instance_id=action_step.instance_id,
+            action_kind=action_step.action_kind,
+            connector=action_step.connector,
+            config=dict(action_step.config),
+        )
+        for action_step in action_steps
+    ]
+
+
 def _workflow_blueprint_to_response(config: WorkflowBlueprintConfig) -> WorkflowBlueprintConfigResponse:
     """Convert workflow blueprint domain config to its API response shape."""
     return WorkflowBlueprintConfigResponse(
@@ -398,6 +431,8 @@ def _workflow_blueprint_to_response(config: WorkflowBlueprintConfig) -> Workflow
         is_not_ready_path_enabled=config.is_not_ready_path_enabled,
         ready_path_steps=list(config.ready_path_steps),
         not_ready_path_steps=list(config.not_ready_path_steps),
+        action_steps=_action_steps_to_response(config.action_steps),
+        warnings=_collect_action_step_warnings(config.action_steps),
     )
 
 
@@ -660,8 +695,52 @@ def _has_ordered_step_sequence(step_ids: list[str], first_step_id: str, second_s
     return step_ids.index(first_step_id) < step_ids.index(second_step_id)
 
 
+def _validate_action_steps(action_steps: list[ActionStepModel]) -> None:
+    """Validate the composable ready-path action steps (hard errors only).
+
+    Deliberately permissive on ordering and repetition — that freedom is the whole point of the
+    composable builder. Only structural problems are rejected: an unknown action kind/connector, a
+    blank instance id, or two steps sharing an instance id (which would make reordering ambiguous).
+    """
+    seen_instance_ids: set[str] = set()
+    for action_step in action_steps:
+        if action_step.action_kind not in SUPPORTED_ACTION_KINDS:
+            raise ValueError(f"action_steps contains unknown action kind: {action_step.action_kind}.")
+        if action_step.connector not in SUPPORTED_ACTION_CONNECTORS:
+            raise ValueError(f"action_steps contains unknown connector: {action_step.connector}.")
+        if not action_step.instance_id.strip():
+            raise ValueError("action_steps entries must each have a non-empty instance_id.")
+        if action_step.instance_id in seen_instance_ids:
+            raise ValueError(f"action_steps contains a duplicate instance_id: {action_step.instance_id}.")
+        seen_instance_ids.add(action_step.instance_id)
+
+
+def _collect_action_step_warnings(action_steps: list[ActionStepModel]) -> list[str]:
+    """Return soft dependency hints: a Writeback/Close whose connector was never Created first.
+
+    This is advisory, not blocking — an operator may legitimately write back to the originating
+    ServiceNow ticket that no Create in this flow produced. The warning just nudges them to check.
+    """
+    warnings: list[str] = []
+    connectors_with_a_create: set[str] = set()
+    for action_step in action_steps:
+        if action_step.action_kind == ACTION_KIND_CREATE:
+            connectors_with_a_create.add(action_step.connector)
+            continue
+        if action_step.connector not in connectors_with_a_create:
+            warnings.append(
+                f"'{action_step.action_kind} → {action_step.connector}' has no preceding "
+                f"'create → {action_step.connector}' in this flow — confirm the target already exists."
+            )
+    return warnings
+
+
 def _validate_workflow_blueprint_payload(workflow_blueprint: WorkflowBlueprintConfigRequest) -> None:
     """Validate Workflow Builder input against strict MVP step and branching rules."""
+    # The composable ready path, when supplied, is validated with its own relaxed rules (repeat and
+    # reorder freely); the legacy ready_path_steps below still gate older single-instance clients.
+    if workflow_blueprint.action_steps is not None:
+        _validate_action_steps(workflow_blueprint.action_steps)
     pipeline_steps = list(workflow_blueprint.pipeline_steps)
     ready_path_steps = list(workflow_blueprint.ready_path_steps)
     not_ready_path_steps = list(workflow_blueprint.not_ready_path_steps)
@@ -2408,11 +2487,19 @@ async def update_workflow_blueprint_config(
         raise HTTPException(status_code=422, detail=str(workflow_validation_error))
 
     active_config = _get_or_create_default_full_config(store)
+    # When the new builder sends an explicit action list use it; otherwise pass an empty list and
+    # let the blueprint derive actions from ready_path_steps (back-compat for older clients).
+    explicit_action_steps = (
+        _action_steps_request_to_domain(workflow_blueprint_request.action_steps)
+        if workflow_blueprint_request.action_steps is not None
+        else []
+    )
     new_workflow_blueprint = WorkflowBlueprintConfig(
         pipeline_steps=list(workflow_blueprint_request.pipeline_steps),
         is_not_ready_path_enabled=workflow_blueprint_request.is_not_ready_path_enabled,
         ready_path_steps=list(workflow_blueprint_request.ready_path_steps),
         not_ready_path_steps=list(workflow_blueprint_request.not_ready_path_steps),
+        action_steps=explicit_action_steps,
     )
     updated_config = dataclasses.replace(active_config, workflow_blueprint=new_workflow_blueprint)
     store.upsert_full_config(updated_config)
@@ -2529,11 +2616,17 @@ async def update_workflow_full_definition(
     new_validation = _validation_request_to_domain(definition_request.validation)
 
     # ── Blueprint ───────────────────────────────────────────────────────────────
+    blueprint_action_steps = (
+        _action_steps_request_to_domain(definition_request.blueprint.action_steps)
+        if definition_request.blueprint.action_steps is not None
+        else []
+    )
     new_blueprint = WorkflowBlueprintConfig(
         pipeline_steps=list(definition_request.blueprint.pipeline_steps),
         is_not_ready_path_enabled=definition_request.blueprint.is_not_ready_path_enabled,
         ready_path_steps=list(definition_request.blueprint.ready_path_steps),
         not_ready_path_steps=list(definition_request.blueprint.not_ready_path_steps),
+        action_steps=blueprint_action_steps,
     )
 
     # ── Close-on-production — settings for the deferred servicenow_close step ──────

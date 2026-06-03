@@ -35,7 +35,21 @@ from workflow_step_catalog import (  # noqa: E402
     WORKFLOW_STEP_HITL_PAUSE,
     WORKFLOW_STEP_JIRA_CREATE,
     WORKFLOW_STEP_SERVICENOW_WRITEBACK,
+    WORKFLOW_STEP_SERVICENOW_CLOSE,
     ALLOWED_WORKFLOW_STEP_IDS,
+)
+
+# The composable-action vocabulary (generic action kinds + connector kinds) lives next to the
+# adapter contract so the model, the validation layer, and the orchestrator all agree on the
+# exact strings a saved blueprint may contain.
+from connector_action_adapters import (  # noqa: E402
+    ACTION_KIND_CREATE,
+    ACTION_KIND_WRITEBACK,
+    ACTION_KIND_CLOSE,
+    ACTION_CONNECTOR_JIRA,
+    ACTION_CONNECTOR_SERVICENOW,
+    SUPPORTED_ACTION_KINDS,
+    SUPPORTED_ACTION_CONNECTORS,
 )
 
 
@@ -914,18 +928,108 @@ class RuntimeExperienceConfig:
         )
 
 
+# How the legacy single-instance ready-path step IDs map onto generic action instances. This is
+# the back-compat bridge: every workflow saved before the composable builder stored its ready path
+# as these fixed step IDs, so we translate them into ActionSteps on load (jira_create -> a
+# Create bound to Jira, etc.). Keeping it here keeps the migration in one obvious place.
+_LEGACY_STEP_ID_TO_ACTION: dict[str, tuple[str, str]] = {
+    WORKFLOW_STEP_JIRA_CREATE: (ACTION_KIND_CREATE, ACTION_CONNECTOR_JIRA),
+    WORKFLOW_STEP_SERVICENOW_WRITEBACK: (ACTION_KIND_WRITEBACK, ACTION_CONNECTOR_SERVICENOW),
+    WORKFLOW_STEP_SERVICENOW_CLOSE: (ACTION_KIND_CLOSE, ACTION_CONNECTOR_SERVICENOW),
+}
+
+
+@dataclass(frozen=True)
+class ActionStep:
+    """One composable action instance in a workflow's ready path.
+
+    Unlike the fixed spine steps (intake/validation/gap/HITL), action steps are generic,
+    repeatable, and reorderable: each binds an action kind (create/writeback/close) to a connector
+    (jira/github/servicenow) plus its own configuration. They run sequentially on the shared
+    TicketState after validation passes; a Create records what it produced in TicketState.created_refs
+    so a later Writeback/Close for the same connector can find it without any expression language.
+    """
+
+    instance_id: str
+    action_kind: str
+    connector: str
+    config: dict[str, Any] = field(default_factory=dict)
+
+    def is_supported(self) -> bool:
+        """Return True when both the action kind and the connector are recognized values."""
+        return self.action_kind in SUPPORTED_ACTION_KINDS and self.connector in SUPPORTED_ACTION_CONNECTORS
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize one action instance to JSON-friendly data."""
+        return {
+            "instance_id": self.instance_id,
+            "action_kind": self.action_kind,
+            "connector": self.connector,
+            "config": dict(self.config),
+        }
+
+    @classmethod
+    def from_dict(cls, payload: dict[str, Any]) -> ActionStep:
+        """Rehydrate one action instance from a JSON-compatible payload."""
+        return cls(
+            instance_id=str(payload.get("instance_id") or ""),
+            action_kind=str(payload.get("action_kind") or ""),
+            connector=str(payload.get("connector") or ""),
+            config=dict(payload.get("config") or {}),
+        )
+
+
+def _action_steps_from_ready_path(ready_path_steps: list[str]) -> list[ActionStep]:
+    """Translate legacy ready-path step IDs into the equivalent ordered action instances.
+
+    Used for both the default blueprint and back-compat loading of workflows saved before the
+    composable builder existed. Step IDs with no action equivalent (none today on the ready path)
+    are skipped rather than failing the load.
+    """
+    migrated_action_steps: list[ActionStep] = []
+    for step_position, legacy_step_id in enumerate(ready_path_steps):
+        action_pair = _LEGACY_STEP_ID_TO_ACTION.get(legacy_step_id)
+        if action_pair is None:
+            continue
+        action_kind, connector = action_pair
+        migrated_action_steps.append(
+            ActionStep(
+                instance_id=f"{legacy_step_id}-{step_position}",
+                action_kind=action_kind,
+                connector=connector,
+                config={},
+            )
+        )
+    return migrated_action_steps
+
+
 @dataclass(frozen=True)
 class WorkflowBlueprintConfig:
-    """Workflow Builder structure for selecting and ordering the fixed MVP workflow step catalog."""
+    """Workflow Builder structure: the fixed spine plus an ordered list of composable action steps.
+
+    The spine (pipeline_steps / not_ready_path_steps) stays as fixed single-instance step IDs. The
+    ready path is now expressed as ``action_steps`` — generic, repeatable, reorderable actions bound
+    to connectors. ``ready_path_steps`` is retained for backward compatibility (older readers and the
+    saved-template snapshots) and is kept consistent with ``action_steps`` on construction.
+    """
 
     pipeline_steps: list[str] = field(default_factory=list)
     is_not_ready_path_enabled: bool = True
     ready_path_steps: list[str] = field(default_factory=list)
     not_ready_path_steps: list[str] = field(default_factory=list)
+    action_steps: list[ActionStep] = field(default_factory=list)
+
+    def __post_init__(self) -> None:
+        # A blueprint built without explicit action steps (older API code paths, direct construction
+        # in tests) derives them from its legacy ready-path step IDs, so the composable executor
+        # always has an action list to run and migrated workflows behave exactly as before.
+        if not self.action_steps and self.ready_path_steps:
+            object.__setattr__(self, "action_steps", _action_steps_from_ready_path(self.ready_path_steps))
 
     @classmethod
     def default(cls) -> WorkflowBlueprintConfig:
         """Return the default workflow blueprint matching existing intake/validation/gap/Jira flow behavior."""
+        default_ready_path_steps = [WORKFLOW_STEP_JIRA_CREATE, WORKFLOW_STEP_SERVICENOW_WRITEBACK]
         return cls(
             pipeline_steps=[
                 WORKFLOW_STEP_INTAKE,
@@ -936,26 +1040,38 @@ class WorkflowBlueprintConfig:
                 WORKFLOW_STEP_SERVICENOW_WRITEBACK,
             ],
             is_not_ready_path_enabled=True,
-            ready_path_steps=[WORKFLOW_STEP_JIRA_CREATE, WORKFLOW_STEP_SERVICENOW_WRITEBACK],
+            ready_path_steps=list(default_ready_path_steps),
             not_ready_path_steps=[WORKFLOW_STEP_GAP_ANALYSIS, WORKFLOW_STEP_HITL_PAUSE],
+            action_steps=_action_steps_from_ready_path(default_ready_path_steps),
         )
 
     def to_dict(self) -> dict[str, Any]:
-        """Serialize the workflow blueprint to JSON-friendly data."""
+        """Serialize the workflow blueprint to JSON-friendly data (action steps included)."""
         return asdict(self)
 
     @classmethod
     def from_dict(cls, payload: dict[str, Any]) -> WorkflowBlueprintConfig:
-        """Rehydrate workflow blueprint settings from a JSON-compatible payload."""
+        """Rehydrate workflow blueprint settings from a JSON-compatible payload.
+
+        Back-compat: a blueprint saved before composable actions has no ``action_steps`` key, so we
+        derive the action list from its legacy ``ready_path_steps``. A blueprint saved by the new
+        builder carries ``action_steps`` directly and round-trips unchanged.
+        """
         if not payload:
             return cls.default()
+        ready_path_steps = list(payload.get("ready_path_steps", cls.default().ready_path_steps))
+        if "action_steps" in payload and payload.get("action_steps") is not None:
+            action_steps = [ActionStep.from_dict(entry) for entry in payload["action_steps"]]
+        else:
+            action_steps = _action_steps_from_ready_path(ready_path_steps)
         return cls(
             pipeline_steps=list(payload.get("pipeline_steps", cls.default().pipeline_steps)),
             is_not_ready_path_enabled=bool(
                 payload.get("is_not_ready_path_enabled", cls.default().is_not_ready_path_enabled)
             ),
-            ready_path_steps=list(payload.get("ready_path_steps", cls.default().ready_path_steps)),
+            ready_path_steps=ready_path_steps,
             not_ready_path_steps=list(payload.get("not_ready_path_steps", cls.default().not_ready_path_steps)),
+            action_steps=action_steps,
         )
 
 

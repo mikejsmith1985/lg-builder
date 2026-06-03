@@ -934,6 +934,69 @@ def test_put_workflow_blueprint_requires_completion_path_with_jira_then_servicen
     assert "ready_path_steps must include jira_create before servicenow_writeback" in response.json()["detail"]
 
 
+def test_put_workflow_blueprint_saves_composed_repeated_action_steps(test_client_and_store):
+    """GIVEN composed action steps with two creates WHEN saving THEN they are persisted and returned in order."""
+    api_client, _ = test_client_and_store
+    response = api_client.put(
+        "/api/config/workflow-blueprint",
+        json=_build_workflow_blueprint_payload(
+            action_steps=[
+                {"instance_id": "c1", "action_kind": "create", "connector": "github", "config": {}},
+                {"instance_id": "c2", "action_kind": "create", "connector": "jira", "config": {}},
+                {"instance_id": "w1", "action_kind": "writeback", "connector": "servicenow", "config": {}},
+            ]
+        ),
+    )
+    assert response.status_code == 200
+    returned_pairs = [(s["action_kind"], s["connector"]) for s in response.json()["action_steps"]]
+    assert returned_pairs == [("create", "github"), ("create", "jira"), ("writeback", "servicenow")]
+
+
+def test_put_workflow_blueprint_rejects_duplicate_action_step_instance_ids(test_client_and_store):
+    """GIVEN two action steps sharing an instance_id WHEN saving THEN 422 is returned."""
+    api_client, _ = test_client_and_store
+    response = api_client.put(
+        "/api/config/workflow-blueprint",
+        json=_build_workflow_blueprint_payload(
+            action_steps=[
+                {"instance_id": "dup", "action_kind": "create", "connector": "jira", "config": {}},
+                {"instance_id": "dup", "action_kind": "writeback", "connector": "servicenow", "config": {}},
+            ]
+        ),
+    )
+    assert response.status_code == 422
+    assert "duplicate instance_id" in response.json()["detail"]
+
+
+def test_put_workflow_blueprint_rejects_unknown_action_connector(test_client_and_store):
+    """GIVEN an action step with an unknown connector WHEN saving THEN 422 is returned at the edge."""
+    api_client, _ = test_client_and_store
+    response = api_client.put(
+        "/api/config/workflow-blueprint",
+        json=_build_workflow_blueprint_payload(
+            action_steps=[{"instance_id": "x1", "action_kind": "create", "connector": "gitlab", "config": {}}]
+        ),
+    )
+    assert response.status_code == 422
+
+
+def test_put_workflow_blueprint_warns_on_writeback_without_preceding_create(test_client_and_store):
+    """GIVEN a Writeback whose connector was never Created first WHEN saving THEN a soft warning is returned."""
+    api_client, _ = test_client_and_store
+    response = api_client.put(
+        "/api/config/workflow-blueprint",
+        json=_build_workflow_blueprint_payload(
+            action_steps=[
+                {"instance_id": "w1", "action_kind": "writeback", "connector": "github", "config": {}},
+            ]
+        ),
+    )
+    # Advisory only — the save still succeeds (200), but the hint is surfaced.
+    assert response.status_code == 200
+    warnings = response.json()["warnings"]
+    assert any("github" in warning for warning in warnings)
+
+
 def test_put_runtime_config_saves_runtime_policy(test_client_and_store):
     """GIVEN a valid runtime payload WHEN saving THEN runtime values are returned as persisted."""
     api_client, _ = test_client_and_store

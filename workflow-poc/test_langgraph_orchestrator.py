@@ -803,3 +803,204 @@ async def test_writeback_auto_rejection_skips_non_servicenow_ticket():
 
         assert did_write_back is False
         assert servicenow_outbound.auto_reject_invocations == []
+
+
+# ── Composable action-step execution ──────────────────────────────────────────
+
+from admin_console_models import ActionStep, WorkflowBlueprintConfig  # noqa: E402
+from connector_action_adapters import ActionResult, UnsupportedConnectorActionError  # noqa: E402
+
+
+class _RecordingGitHubAdapter:
+    """Minimal GitHub connector adapter that records calls and returns a fixed created reference."""
+
+    connector = "github"
+
+    def __init__(self) -> None:
+        self.create_configs: list[dict] = []
+        self.writeback_configs: list[dict] = []
+
+    async def create(self, ticket_state, config):
+        self.create_configs.append(config)
+        return ActionResult(
+            is_success=True,
+            summary="Created GitHub issue #42",
+            ref_key="42",
+            ref_url="https://github.com/acme/repo/issues/42",
+        )
+
+    async def writeback(self, ticket_state, config):
+        self.writeback_configs.append(config)
+        return ActionResult(is_success=True, summary="Commented on GitHub issue")
+
+    async def close(self, ticket_state, config):
+        return ActionResult(is_success=True, summary="Closed GitHub issue")
+
+
+def _build_dispatch_orchestrator(temporary_directory, *, jira_responses=None, adapters=None):
+    """Construct an orchestrator wired only enough to exercise single action-step dispatch."""
+    return LangGraphWorkflowOrchestrator(
+        intake_service=StaticAsyncService([]),
+        validator_service=StaticAsyncService([]),
+        gap_service=StaticAsyncService([]),
+        jira_service=StaticAsyncService(jira_responses or []),
+        state_checkpointer=FileStateCheckpointer(checkpoint_directory=temporary_directory),
+        connector_action_adapters=adapters,
+    )
+
+
+def _build_ready_ticket_state():
+    """A minimal ticket state that has passed validation and is ready for action steps."""
+    from schemas import NormalizedTicketData, TicketState
+
+    return TicketState(
+        ticket_id="INC900",
+        raw_title="Composable action ticket",
+        raw_description="Ready for action steps.",
+        created_timestamp="2026-05-29T00:00:00+00:00",
+        updated_timestamp="2026-05-29T00:00:00+00:00",
+        normalized_data=NormalizedTicketData(
+            title="Composable action ticket",
+            description="Ready for action steps.",
+            additional_metadata={"source": "ServiceNow", "source_ticket_id": "sys-id-900"},
+        ),
+    )
+
+
+@pytest.mark.asyncio
+async def test_jira_create_action_records_created_ref_for_later_steps():
+    """GIVEN a Create→Jira action WHEN executed THEN the new issue is recorded in created_refs."""
+    with tempfile.TemporaryDirectory() as temporary_directory:
+        orchestrator = _build_dispatch_orchestrator(
+            temporary_directory,
+            jira_responses=[
+                {
+                    "success": True,
+                    "jira_content": _build_minimal_jira_content("Composable action ticket"),
+                    "jira_issue_id": "INT-900",
+                    "jira_issue_url": "https://example.atlassian.net/browse/INT-900",
+                }
+            ],
+        )
+        ticket_state = _build_ready_ticket_state()
+
+        await orchestrator._execute_action_step(
+            ActionStep(instance_id="c1", action_kind="create", connector="jira"), ticket_state
+        )
+
+        assert ticket_state.created_refs["jira"] == {
+            "key": "INT-900",
+            "url": "https://example.atlassian.net/browse/INT-900",
+        }
+
+
+@pytest.mark.asyncio
+async def test_action_steps_are_repeatable_two_jira_creates_both_run():
+    """GIVEN two Create→Jira actions WHEN executed THEN the Jira phase runs once per instance."""
+    with tempfile.TemporaryDirectory() as temporary_directory:
+        jira_service = StaticAsyncService(
+            [
+                {"success": True, "jira_content": _build_minimal_jira_content("first"), "jira_issue_id": "INT-1"},
+                {"success": True, "jira_content": _build_minimal_jira_content("second"), "jira_issue_id": "INT-2"},
+            ]
+        )
+        orchestrator = LangGraphWorkflowOrchestrator(
+            intake_service=StaticAsyncService([]),
+            validator_service=StaticAsyncService([]),
+            gap_service=StaticAsyncService([]),
+            jira_service=jira_service,
+            state_checkpointer=FileStateCheckpointer(checkpoint_directory=temporary_directory),
+        )
+        ticket_state = _build_ready_ticket_state()
+
+        await orchestrator._execute_action_step(
+            ActionStep(instance_id="c1", action_kind="create", connector="jira"), ticket_state
+        )
+        await orchestrator._execute_action_step(
+            ActionStep(instance_id="c2", action_kind="create", connector="jira"), ticket_state
+        )
+
+        # Repeatable: a per-step-type node could not do this; the generic dispatch can.
+        assert jira_service.invocation_count == 2
+        # Last write wins per connector.
+        assert ticket_state.created_refs["jira"]["key"] == "INT-2"
+
+
+@pytest.mark.asyncio
+async def test_registered_connector_adapter_runs_and_records_its_created_ref():
+    """GIVEN a registered GitHub adapter WHEN a Create→GitHub action runs THEN its ref is recorded."""
+    with tempfile.TemporaryDirectory() as temporary_directory:
+        github_adapter = _RecordingGitHubAdapter()
+        orchestrator = _build_dispatch_orchestrator(
+            temporary_directory, adapters={"github": github_adapter}
+        )
+        ticket_state = _build_ready_ticket_state()
+
+        await orchestrator._execute_action_step(
+            ActionStep(instance_id="g1", action_kind="create", connector="github", config={"repo": "acme/repo"}),
+            ticket_state,
+        )
+
+        assert github_adapter.create_configs == [{"repo": "acme/repo"}]
+        assert ticket_state.created_refs["github"] == {
+            "key": "42",
+            "url": "https://github.com/acme/repo/issues/42",
+        }
+
+
+@pytest.mark.asyncio
+async def test_unwired_connector_action_raises_unsupported_error():
+    """GIVEN no adapter for a pair WHEN that action runs THEN a clear UnsupportedConnectorActionError is raised."""
+    with tempfile.TemporaryDirectory() as temporary_directory:
+        orchestrator = _build_dispatch_orchestrator(temporary_directory)
+        ticket_state = _build_ready_ticket_state()
+
+        with pytest.raises(UnsupportedConnectorActionError):
+            await orchestrator._execute_action_step(
+                ActionStep(instance_id="x1", action_kind="writeback", connector="github"), ticket_state
+            )
+
+
+@pytest.mark.asyncio
+async def test_action_steps_node_runs_full_ready_path_and_sets_completed():
+    """GIVEN a composed ready path WHEN the action node runs THEN every step runs and status is COMPLETED."""
+    with tempfile.TemporaryDirectory() as temporary_directory:
+        github_adapter = _RecordingGitHubAdapter()
+        blueprint = WorkflowBlueprintConfig.from_dict(
+            {
+                "pipeline_steps": ["intake", "validation", "jira_create", "servicenow_writeback"],
+                "is_not_ready_path_enabled": False,
+                "ready_path_steps": ["jira_create", "servicenow_writeback"],
+                "not_ready_path_steps": [],
+                "action_steps": [
+                    {"instance_id": "g1", "action_kind": "create", "connector": "github", "config": {}},
+                    {"instance_id": "c1", "action_kind": "create", "connector": "jira", "config": {}},
+                    {"instance_id": "w1", "action_kind": "writeback", "connector": "servicenow", "config": {}},
+                ],
+            }
+        )
+        servicenow_outbound = StaticServiceNowOutboundStub()
+        orchestrator = LangGraphWorkflowOrchestrator(
+            intake_service=StaticAsyncService([]),
+            validator_service=StaticAsyncService([]),
+            gap_service=StaticAsyncService([]),
+            jira_service=StaticAsyncService(
+                [{"success": True, "jira_content": _build_minimal_jira_content("x"), "jira_issue_id": "INT-7",
+                  "jira_issue_url": "https://example.atlassian.net/browse/INT-7"}]
+            ),
+            state_checkpointer=FileStateCheckpointer(checkpoint_directory=temporary_directory),
+            servicenow_outbound=servicenow_outbound,
+            workflow_blueprint=blueprint,
+            connector_action_adapters={"github": github_adapter},
+        )
+        graph_state = {"run_id": "run-900", "ticket_state": _build_ready_ticket_state()}
+
+        result_state = await orchestrator._run_graph_action_steps_node(graph_state)
+
+        ticket_state = result_state["ticket_state"]
+        assert result_state["route_name"] == "ready_path"
+        assert ticket_state.workflow_status == WorkflowStatus.COMPLETED
+        assert ticket_state.created_refs["github"]["key"] == "42"
+        assert ticket_state.created_refs["jira"]["key"] == "INT-7"
+        # ServiceNow writeback fired against the originating ticket using the Jira ref.
+        assert servicenow_outbound.mark_ready_invocations[0]["jira_issue_id"] == "INT-7"

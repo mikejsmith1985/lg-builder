@@ -190,6 +190,38 @@ def test_full_config_round_trip_persists_workflow_blueprint():
         assert restored_config.workflow_blueprint == workflow_blueprint
 
 
+def test_full_config_round_trip_persists_composed_action_steps():
+    """GIVEN a blueprint with composed action steps (two creates) WHEN saved and loaded THEN they
+    survive — action steps ride workflow_blueprint_json, so this guards the store-gotcha for them."""
+    from admin_console_models import ActionStep
+
+    with tempfile.TemporaryDirectory() as temporary_directory:
+        store = AdminConsoleStore(database_path=f"{temporary_directory}/admin.sqlite3")
+        workflow_blueprint = WorkflowBlueprintConfig(
+            pipeline_steps=["intake", "validation", "jira_create", "servicenow_writeback"],
+            is_not_ready_path_enabled=False,
+            ready_path_steps=["jira_create", "servicenow_writeback"],
+            not_ready_path_steps=[],
+            action_steps=[
+                ActionStep("g1", "create", "github", {"repo": "acme/widgets"}),
+                ActionStep("c1", "create", "jira", {}),
+                ActionStep("w1", "writeback", "servicenow", {}),
+            ],
+        )
+        config = AdminConsoleConfig(
+            config_id="default",
+            config_name="cfg",
+            workflow_blueprint=workflow_blueprint,
+        )
+
+        store.upsert_full_config(config)
+        restored_config = store.get_active_config()
+
+        assert restored_config is not None
+        assert restored_config.workflow_blueprint.action_steps == workflow_blueprint.action_steps
+        assert restored_config.workflow_blueprint.action_steps[0].config == {"repo": "acme/widgets"}
+
+
 def test_full_config_round_trip_persists_custom_templates_and_close_settings():
     """GIVEN custom templates and close-on-production settings WHEN saved and loaded THEN both
     survive — guards the bug where these sections were silently dropped by the store."""

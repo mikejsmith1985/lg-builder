@@ -325,6 +325,17 @@ class TicketState(BaseModel):
         description="Write-back failure captured without rolling back Jira creation"
     )
 
+    # ── Composable Action Refs ──
+    created_refs: Dict[str, Dict[str, Any]] = Field(
+        default_factory=dict,
+        description=(
+            "Artifacts created by Create action steps, keyed by connector (jira/github/servicenow). "
+            "Each entry holds the created key/url (e.g. {'key': 'PROJ-1', 'url': '...'}) so a later "
+            "Writeback or Close action for the same connector can find what an earlier Create made — "
+            "shared-state data flow with no expression language. Last write wins per connector."
+        )
+    )
+
     # ── Workflow Tracking ──
     workflow_status: WorkflowStatus = Field(
         default=WorkflowStatus.INTAKE,

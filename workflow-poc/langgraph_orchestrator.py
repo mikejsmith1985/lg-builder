@@ -41,8 +41,18 @@ from admin_console_models import (
     WORKFLOW_STEP_JIRA_CREATE,
     WORKFLOW_STEP_SERVICENOW_WRITEBACK,
     WORKFLOW_STEP_VALIDATION,
+    ActionStep,
     WorkflowBlueprintConfig,
     WorkflowExecutionLogEntry,
+)
+from connector_action_adapters import (
+    ACTION_CONNECTOR_JIRA,
+    ACTION_CONNECTOR_SERVICENOW,
+    ACTION_KIND_CREATE,
+    ACTION_KIND_WRITEBACK,
+    ActionResult,
+    ConnectorActionAdapter,
+    UnsupportedConnectorActionError,
 )
 from workflow_step_catalog import STEP_CATALOG, step_node_mapping
 from schemas import (
@@ -168,6 +178,11 @@ _PO_APPROVAL_PREFIXES = ("approve", "approved", "lgtm", "looks good", "go ahead"
 # Product Owner conversation while still guaranteeing the loop terminates.
 MAX_CLARIFICATION_ROUNDS = 3
 
+# Name of the single generic graph node that runs the blueprint's ordered action steps on the
+# ready path. One node (rather than one node per action) is what makes actions repeatable — the
+# same connector/action can appear many times in one flow.
+ACTION_STEPS_NODE_NAME = "action_steps_node"
+
 
 def _is_explicit_po_approval(po_response_text: str) -> bool:
     """Return True when a PO reply is an unambiguous explicit approval.
@@ -198,6 +213,7 @@ class LangGraphWorkflowOrchestrator:
         observability_tracer: Optional[WorkflowObservabilityTracer] = None,
         workflow_blueprint: Optional[WorkflowBlueprintConfig] = None,
         admin_console_store: Optional[Any] = None,
+        connector_action_adapters: Optional[dict[str, ConnectorActionAdapter]] = None,
     ):
         self.intake_service = intake_service
         self.validator_service = validator_service
@@ -211,6 +227,13 @@ class LangGraphWorkflowOrchestrator:
         # Optional admin console store: stamps stop events resolved on auto-reject AND
         # records execution-log entries for the live observability timeline.
         self.admin_console_store = admin_console_store
+        # Registry of pluggable connector adapters keyed by connector name. New connectors (GitHub
+        # in Phase 2) register here; the Jira-create and ServiceNow-writeback pairs the default
+        # workflow uses are dispatched directly to the existing phase methods for byte-for-byte
+        # identical behavior, so the registry starts empty and is extended per phase.
+        self.connector_action_adapters: dict[str, ConnectorActionAdapter] = dict(
+            connector_action_adapters or {}
+        )
         self.compiled_workflow_graph = self._create_compiled_workflow_graph()
 
     def _record_log(
@@ -471,12 +494,22 @@ class LangGraphWorkflowOrchestrator:
             if not descriptor.runs_in_pipeline_graph:
                 continue
             workflow_graph.add_node(descriptor.node_name, getattr(self, descriptor.node_method))
+        # The ready path is now a single generic node that runs the ordered, composable action
+        # steps on the shared ticket state — this is what lets "Create -> Jira" and "Create ->
+        # GitHub" and two Writebacks coexist in one flow (a per-step-type node could not repeat).
+        workflow_graph.add_node(ACTION_STEPS_NODE_NAME, self._run_graph_action_steps_node)
         # Control nodes are not configurable steps, so they stay hardwired.
         workflow_graph.add_node("error_node", self._run_graph_error_node)
         workflow_graph.add_node("blocked_node", self._run_graph_blocked_node)
         workflow_graph.set_entry_point("intake_node")
         workflow_graph.add_edge("intake_node", "validation_node")
-        ready_path_entry_node_name = ready_path_node_names[0] if ready_path_node_names else "error_node"
+        # Prefer the composable action list for the ready path; fall back to the legacy per-step
+        # node chain only if a blueprint somehow has no action steps (it always does after the
+        # from_dict migration), so older saved configurations can never become unreachable.
+        if self.workflow_blueprint.action_steps:
+            ready_path_entry_node_name = ACTION_STEPS_NODE_NAME
+        else:
+            ready_path_entry_node_name = ready_path_node_names[0] if ready_path_node_names else "error_node"
         not_ready_path_entry_node_name = (
             not_ready_path_node_names[0]
             if self.workflow_blueprint.is_not_ready_path_enabled and not_ready_path_node_names
@@ -494,6 +527,8 @@ class LangGraphWorkflowOrchestrator:
         )
         self._add_linear_path_edges(workflow_graph, ready_path_node_names)
         self._add_linear_path_edges(workflow_graph, not_ready_path_node_names)
+        # The generic action-steps node runs the whole ready path itself, then terminates.
+        workflow_graph.add_edge(ACTION_STEPS_NODE_NAME, END)
         workflow_graph.add_edge("error_node", END)
         workflow_graph.add_edge("blocked_node", END)
         return workflow_graph.compile()
@@ -532,6 +567,92 @@ class LangGraphWorkflowOrchestrator:
         graph_state["is_interrupted"] = False
         graph_state["interruption_checkpoint_id"] = None
         return graph_state
+
+    async def _run_graph_action_steps_node(self, graph_state: OrchestrationGraphState) -> OrchestrationGraphState:
+        """Run the blueprint's ordered, composable action steps for a Ready ticket.
+
+        Replaces the old fixed Jira-create -> ServiceNow-writeback node chain with one node that
+        iterates ``action_steps`` on the shared ticket state, so authors can compose multiple
+        Creates/Writebacks/Closes bound to different connectors, in any order. Terminal status is set
+        once at the end to mirror the previous final-node behavior exactly.
+        """
+        ticket_state = graph_state["ticket_state"]
+        for action_step in self.workflow_blueprint.action_steps:
+            await self._execute_action_step(action_step, ticket_state)
+        ticket_state.workflow_status = WorkflowStatus.COMPLETED
+        graph_state["route_name"] = "ready_path"
+        graph_state["is_interrupted"] = False
+        graph_state["interruption_checkpoint_id"] = None
+        return graph_state
+
+    async def _execute_action_step(self, action_step: ActionStep, ticket_state: TicketState) -> None:
+        """Dispatch one action step to the code that performs it against its connector.
+
+        The two pairs the default workflow has always used — Create on Jira and Writeback on
+        ServiceNow — run through the existing phase methods unchanged, so migrated workflows behave
+        identically. Every other pair resolves through the pluggable connector adapter registry,
+        which is how new connectors (GitHub) and actions are added without touching this dispatch.
+        """
+        connector = action_step.connector
+        action_kind = action_step.action_kind
+
+        # ── Reused pairs: dispatch straight to the proven phase methods (zero behavior change) ──
+        if connector == ACTION_CONNECTOR_JIRA and action_kind == ACTION_KIND_CREATE:
+            await self._run_jira_phase(ticket_state)
+            self._record_created_ref(
+                ticket_state, ACTION_CONNECTOR_JIRA, ticket_state.jira_issue_id, ticket_state.jira_issue_url
+            )
+            return
+        if connector == ACTION_CONNECTOR_SERVICENOW and action_kind == ACTION_KIND_WRITEBACK:
+            await self._run_servicenow_writeback_phase(ticket_state)
+            return
+
+        # ── Everything else: resolve a registered connector adapter for the generic action ──
+        adapter = self.connector_action_adapters.get(connector)
+        action_method = getattr(adapter, action_kind, None) if adapter is not None else None
+        if adapter is None or action_method is None:
+            raise UnsupportedConnectorActionError(
+                f"No adapter wired for action '{action_kind}' on connector '{connector}'. "
+                "Supported pairs are offered by the Workflow Builder palette."
+            )
+        action_result = await action_method(ticket_state, dict(action_step.config))
+        self._apply_action_result(ticket_state, connector, action_kind, action_result)
+
+    def _apply_action_result(
+        self,
+        ticket_state: TicketState,
+        connector: str,
+        action_kind: str,
+        action_result: ActionResult,
+    ) -> None:
+        """Fold an adapter's ActionResult back into the shared ticket state (refs + audit trail)."""
+        if action_result.is_success and action_result.ref_key:
+            self._record_created_ref(ticket_state, connector, action_result.ref_key, action_result.ref_url)
+        event_name = (
+            f"{connector.upper()}_{action_kind.upper()}_"
+            f"{'COMPLETE' if action_result.is_success else 'FAILED'}"
+        )
+        self._append_audit_entry(
+            ticket_state,
+            event_name,
+            action_result.summary or action_result.error_message or "",
+        )
+
+    def _record_created_ref(
+        self,
+        ticket_state: TicketState,
+        connector: str,
+        ref_key: Optional[str],
+        ref_url: Optional[str],
+    ) -> None:
+        """Record what a Create produced so a later Writeback/Close for the same connector finds it.
+
+        Last write wins per connector — the simplest rule that satisfies the common case (one Create
+        then a Writeback to it). No-op when there is no key to record.
+        """
+        if not ref_key:
+            return
+        ticket_state.created_refs[connector] = {"key": ref_key, "url": ref_url}
 
     async def _run_graph_gap_analysis_node(self, graph_state: OrchestrationGraphState) -> OrchestrationGraphState:
         await self._run_gap_analysis_phase(graph_state["ticket_state"])

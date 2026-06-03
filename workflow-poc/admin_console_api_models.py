@@ -616,6 +616,21 @@ class ValidationConfigResponse(BaseModel):
 # ── Workflow blueprint request / response models ───────────────────────────────
 
 
+# The generic action kinds and connectors a composable action step may bind to. Kept as Literals
+# so the API rejects unknown values at the edge; the canonical sets live in connector_action_adapters.
+ActionKindId = Literal["create", "writeback", "close"]
+ActionConnectorId = Literal["jira", "github", "servicenow"]
+
+
+class ActionStepModel(BaseModel):
+    """One composable action instance (Create/Writeback/Close bound to a connector) for the builder."""
+
+    instance_id: str = Field(..., min_length=1, description="Stable per-instance id; unique within a blueprint.")
+    action_kind: ActionKindId = Field(..., description="The generic action this step performs.")
+    connector: ActionConnectorId = Field(..., description="The external system this action binds to.")
+    config: dict[str, Any] = Field(default_factory=dict, description="Per-action configuration payload.")
+
+
 class WorkflowBlueprintConfigRequest(BaseModel):
     """Inbound payload for saving the Workflow Builder blueprint structure."""
 
@@ -641,6 +656,12 @@ class WorkflowBlueprintConfigRequest(BaseModel):
         default_factory=lambda: ["gap_analysis", "hitl_pause"],
         description="Ordered steps executed for tickets marked Not Ready after validation.",
     )
+    # The composable ready path. When omitted (older clients), the backend derives it from
+    # ready_path_steps so existing callers keep working; the new builder sends it explicitly.
+    action_steps: list[ActionStepModel] | None = Field(
+        default=None,
+        description="Ordered, repeatable, reorderable connector actions run for Ready tickets.",
+    )
 
 
 class WorkflowBlueprintConfigResponse(BaseModel):
@@ -650,6 +671,10 @@ class WorkflowBlueprintConfigResponse(BaseModel):
     is_not_ready_path_enabled: bool
     ready_path_steps: list[WorkflowStepId]
     not_ready_path_steps: list[WorkflowStepId]
+    action_steps: list[ActionStepModel] = Field(default_factory=list)
+    # Soft, non-blocking dependency hints (e.g. a Writeback with no preceding Create for its
+    # connector). Advisory only — the save still succeeds.
+    warnings: list[str] = Field(default_factory=list)
 
 
 # ── Close-on-production (servicenow_close step) request / response ─────────────

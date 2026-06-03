@@ -112,6 +112,101 @@ def test_admin_console_config_from_dict_defaults_workflow_blueprint_when_missing
     assert restored_admin_console_config.workflow_blueprint == WorkflowBlueprintConfig.default()
 
 
+# ── Composable action steps ───────────────────────────────────────────────────
+
+from admin_console_models import ActionStep  # noqa: E402
+
+
+def test_action_step_round_trips_through_dict():
+    """GIVEN an action step WHEN serialized and restored THEN every field survives unchanged."""
+    action_step = ActionStep(
+        instance_id="create-github-1",
+        action_kind="create",
+        connector="github",
+        config={"repo": "acme/widgets", "labels": ["intake"]},
+    )
+
+    restored = ActionStep.from_dict(action_step.to_dict())
+
+    assert restored == action_step
+    assert restored.config["repo"] == "acme/widgets"
+
+
+def test_blueprint_default_exposes_migrated_action_steps():
+    """GIVEN the default blueprint THEN its ready path is expressed as Jira-create then SNow-writeback."""
+    workflow_blueprint = WorkflowBlueprintConfig.default()
+
+    pairs = [(step.action_kind, step.connector) for step in workflow_blueprint.action_steps]
+    assert pairs == [("create", "jira"), ("writeback", "servicenow")]
+
+
+def test_blueprint_from_dict_migrates_legacy_ready_path_when_no_action_steps_present():
+    """GIVEN a pre-composable saved blueprint WHEN loaded THEN action steps are derived from ready_path_steps."""
+    legacy_payload = {
+        "pipeline_steps": ["intake", "validation", "jira_create", "servicenow_writeback"],
+        "is_not_ready_path_enabled": False,
+        "ready_path_steps": ["jira_create", "servicenow_writeback"],
+        "not_ready_path_steps": [],
+    }
+
+    workflow_blueprint = WorkflowBlueprintConfig.from_dict(legacy_payload)
+
+    pairs = [(step.action_kind, step.connector) for step in workflow_blueprint.action_steps]
+    assert pairs == [("create", "jira"), ("writeback", "servicenow")]
+
+
+def test_blueprint_from_dict_preserves_explicit_repeated_and_reordered_action_steps():
+    """GIVEN a composable blueprint with two creates WHEN loaded THEN order and repetition are kept."""
+    composable_payload = {
+        "pipeline_steps": ["intake", "validation", "jira_create", "servicenow_writeback"],
+        "is_not_ready_path_enabled": False,
+        "ready_path_steps": ["jira_create", "servicenow_writeback"],
+        "not_ready_path_steps": [],
+        "action_steps": [
+            {"instance_id": "c1", "action_kind": "create", "connector": "github", "config": {}},
+            {"instance_id": "c2", "action_kind": "create", "connector": "jira", "config": {}},
+            {"instance_id": "w1", "action_kind": "writeback", "connector": "servicenow", "config": {}},
+        ],
+    }
+
+    workflow_blueprint = WorkflowBlueprintConfig.from_dict(composable_payload)
+
+    pairs = [(step.action_kind, step.connector) for step in workflow_blueprint.action_steps]
+    assert pairs == [("create", "github"), ("create", "jira"), ("writeback", "servicenow")]
+
+
+def test_blueprint_post_init_derives_action_steps_on_direct_construction():
+    """GIVEN a blueprint built via constructor without action_steps THEN they derive from ready_path_steps."""
+    workflow_blueprint = WorkflowBlueprintConfig(
+        pipeline_steps=["intake", "validation", "jira_create"],
+        is_not_ready_path_enabled=False,
+        ready_path_steps=["jira_create"],
+        not_ready_path_steps=[],
+    )
+
+    assert [(s.action_kind, s.connector) for s in workflow_blueprint.action_steps] == [("create", "jira")]
+
+
+def test_blueprint_to_dict_round_trips_with_action_steps():
+    """GIVEN a composable blueprint WHEN serialized via to_dict and reloaded THEN it is identical."""
+    original = WorkflowBlueprintConfig.from_dict(
+        {
+            "pipeline_steps": ["intake", "validation", "jira_create", "servicenow_writeback"],
+            "is_not_ready_path_enabled": True,
+            "ready_path_steps": ["jira_create", "servicenow_writeback"],
+            "not_ready_path_steps": ["gap_analysis", "hitl_pause"],
+            "action_steps": [
+                {"instance_id": "c1", "action_kind": "create", "connector": "jira", "config": {"k": "v"}},
+                {"instance_id": "c2", "action_kind": "create", "connector": "github", "config": {}},
+            ],
+        }
+    )
+
+    restored = WorkflowBlueprintConfig.from_dict(original.to_dict())
+
+    assert restored == original
+
+
 def test_workflow_stop_event_and_response_produce_json_ready_payloads():
     """GIVEN stop event data WHEN models are serialized THEN they expose JSON-friendly shapes."""
     stop_event = WorkflowStopEvent(
