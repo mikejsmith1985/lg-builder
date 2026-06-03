@@ -11,6 +11,7 @@ import type {
   ApprovalPayload,
   CreateWorkflowPayload,
   ServiceNowConfig,
+  ServiceNowIssueTypeConfig,
   JiraConfig,
   RunnerConfig,
   ValidationConfig,
@@ -292,22 +293,44 @@ export async function reopenStopEventDecision(
 // The FastAPI backend uses snake_case field names; the TypeScript frontend uses camelCase.
 // Each mapper converts between the two representations.
 
+/** Maps one ServiceNow issue type from the API's snake_case shape to our TypeScript interface */
+function mapServiceNowIssueTypeFromApi(raw: Record<string, unknown>): ServiceNowIssueTypeConfig {
+  return {
+    issueTypeName: String(raw['issue_type_name'] ?? 'Incident'),
+    tableName: String(raw['table_name'] ?? 'incident'),
+    pollQueryFilter: String(raw['poll_query_filter'] ?? 'active=true'),
+    writebackReadyComment: String(raw['writeback_ready_comment'] ?? ''),
+    writebackReadyState: String(raw['writeback_ready_state'] ?? '2'),
+    selectedFields: (Array.isArray(raw['selected_fields']) ? raw['selected_fields'] as Record<string, unknown>[] : [])
+      .map(f => ({ fieldName: String(f['field_name'] ?? ''), fieldLabel: String(f['field_label'] ?? '') })),
+    displayFieldNames: Array.isArray(raw['display_field_names']) ? (raw['display_field_names'] as string[]) : [],
+  };
+}
+
+/** Maps one ServiceNow issue type from our TypeScript interface to the API's snake_case shape */
+function mapServiceNowIssueTypeToApi(it: ServiceNowIssueTypeConfig): Record<string, unknown> {
+  return {
+    issue_type_name: it.issueTypeName,
+    table_name: it.tableName,
+    poll_query_filter: it.pollQueryFilter,
+    writeback_ready_comment: it.writebackReadyComment,
+    writeback_ready_state: it.writebackReadyState,
+    selected_fields: (it.selectedFields ?? []).map(f => ({ field_name: f.fieldName, field_label: f.fieldLabel })),
+    display_field_names: it.displayFieldNames ?? [],
+  };
+}
+
 /** Maps a ServiceNow config from the API's snake_case shape to our TypeScript interface */
 function mapServiceNowFromApi(raw: Record<string, unknown>): ServiceNowConfig {
   return {
     instanceUrl: String(raw['instance_url'] ?? ''),
     username: String(raw['username'] ?? ''),
     password: String(raw['password'] ?? ''),
-    tableName: String(raw['table_name'] ?? 'incident'),
-    pollQueryFilter: String(raw['poll_query_filter'] ?? 'active=true'),
     pollTicketLimit: Number(raw['poll_ticket_limit'] ?? 10),
     requestTimeoutSeconds: Number(raw['request_timeout_seconds'] ?? 20),
-    writebackReadyComment: String(raw['writeback_ready_comment'] ?? ''),
-    writebackReadyState: String(raw['writeback_ready_state'] ?? '2'),
     webhookSecret: String(raw['webhook_secret'] ?? ''),
-    selectedFields: (Array.isArray(raw['selected_fields']) ? raw['selected_fields'] as Record<string, unknown>[] : [])
-      .map(f => ({ fieldName: String(f['field_name'] ?? ''), fieldLabel: String(f['field_label'] ?? '') })),
-    displayFieldNames: Array.isArray(raw['display_field_names']) ? (raw['display_field_names'] as string[]) : [],
+    issueTypes: (Array.isArray(raw['issue_types']) ? raw['issue_types'] as Record<string, unknown>[] : [])
+      .map(mapServiceNowIssueTypeFromApi),
   };
 }
 
@@ -317,15 +340,10 @@ function mapServiceNowToApi(config: ServiceNowConfig): Record<string, unknown> {
     instance_url: config.instanceUrl,
     username: config.username,
     password: config.password,
-    table_name: config.tableName,
-    poll_query_filter: config.pollQueryFilter,
     poll_ticket_limit: config.pollTicketLimit,
     request_timeout_seconds: config.requestTimeoutSeconds,
-    writeback_ready_comment: config.writebackReadyComment,
-    writeback_ready_state: config.writebackReadyState,
     webhook_secret: config.webhookSecret,
-    selected_fields: (config.selectedFields ?? []).map(f => ({ field_name: f.fieldName, field_label: f.fieldLabel })),
-    display_field_names: config.displayFieldNames ?? [],
+    issue_types: (config.issueTypes ?? []).map(mapServiceNowIssueTypeToApi),
   };
 }
 
@@ -759,8 +777,11 @@ export async function saveServiceNowConfig(config: ServiceNowConfig): Promise<Se
 }
 
 /** Retrieves ServiceNow field labels for dropdown-based field mapping in the UI */
-export async function getServiceNowFieldOptions(): Promise<ServiceNowFieldOption[]> {
-  const response = await httpClient.get<Array<Record<string, unknown>>>('/config/servicenow/fields');
+export async function getServiceNowFieldOptions(tableName?: string): Promise<ServiceNowFieldOption[]> {
+  const url = tableName
+    ? `/config/servicenow/fields?table=${encodeURIComponent(tableName)}`
+    : '/config/servicenow/fields';
+  const response = await httpClient.get<Array<Record<string, unknown>>>(url);
   return response.data.map((rawFieldOption) => ({
     fieldName: String(rawFieldOption['field_name'] ?? ''),
     fieldLabel: String(rawFieldOption['field_label'] ?? ''),

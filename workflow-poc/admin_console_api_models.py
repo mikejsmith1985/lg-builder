@@ -184,6 +184,30 @@ WorkflowStepId = Literal[
 # ── ServiceNow request / response models ──────────────────────────────────────
 
 
+class ServiceNowIssueTypeRequest(BaseModel):
+    """Inbound payload for one ServiceNow issue type (table + per-type settings)."""
+
+    issue_type_name: str = Field("Incident", min_length=1)
+    table_name: str = Field("incident", min_length=1)
+    poll_query_filter: str = Field("active=true")
+    writeback_ready_comment: str = Field("DOR Met, proceed to dev")
+    writeback_ready_state: str = Field("2")
+    selected_fields: list[dict[str, str]] = Field(default_factory=list)
+    display_field_names: list[str] = Field(default_factory=list)
+
+
+class ServiceNowIssueTypeResponse(BaseModel):
+    """One issue type configuration returned by the API."""
+
+    issue_type_name: str
+    table_name: str
+    poll_query_filter: str
+    writeback_ready_comment: str
+    writeback_ready_state: str
+    selected_fields: list[dict[str, str]] = Field(default_factory=list)
+    display_field_names: list[str] = Field(default_factory=list)
+
+
 class ServiceNowConfigRequest(BaseModel):
     """Inbound payload for saving ServiceNow connection and field-mapping settings."""
 
@@ -194,22 +218,12 @@ class ServiceNowConfigRequest(BaseModel):
     )
     username: str = Field(..., min_length=1, description="ServiceNow username for API access.")
     password: str = Field(..., min_length=1, description="ServiceNow password or API key.")
-    table_name: str = Field("incident", description="ServiceNow table to poll for intake tickets.")
-    poll_query_filter: str = Field("active=true", description="Query filter applied to each poll request.")
     poll_ticket_limit: int = Field(10, ge=1, le=100, description="Maximum tickets fetched per poll cycle.")
     request_timeout_seconds: int = Field(20, ge=1, le=120, description="HTTP request timeout in seconds.")
-    writeback_ready_comment: str = Field(
-        "DOR Met, proceed to dev", description="Comment posted back to the ticket when DOR is satisfied."
-    )
-    writeback_ready_state: str = Field("2", description="ServiceNow state code written when DOR is met.")
     webhook_secret: str = Field("", description="Shared secret for validating inbound webhook signatures.")
-    selected_fields: list[dict[str, str]] = Field(
+    issue_types: list[ServiceNowIssueTypeRequest] = Field(
         default_factory=list,
-        description="Fields the AI reads when processing a ticket. Each entry has 'field_name' (ServiceNow API name) and 'field_label' (human-readable label shown to users).",
-    )
-    display_field_names: list[str] = Field(
-        default_factory=list,
-        description="Subset of selected field_names to display in pipeline/review queue cards.",
+        description="Per-issue-type configurations (Incident, Problem, Change Request, etc.).",
     )
 
 
@@ -220,15 +234,10 @@ class ServiceNowConfigResponse(BaseModel):
     username: str
     # Password is masked in every response so credentials never appear in logs or browser history.
     password: str
-    table_name: str
-    poll_query_filter: str
     poll_ticket_limit: int
     request_timeout_seconds: int
-    writeback_ready_comment: str
-    writeback_ready_state: str
     webhook_secret: str
-    selected_fields: list[dict[str, str]] = Field(default_factory=list)
-    display_field_names: list[str] = Field(default_factory=list)
+    issue_types: list[ServiceNowIssueTypeResponse] = Field(default_factory=list)
 
 
 class ServiceNowFieldOptionResponse(BaseModel):

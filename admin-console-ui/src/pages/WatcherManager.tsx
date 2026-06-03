@@ -1,7 +1,7 @@
 // WatcherManager — System Configuration page for ServiceNow, Jira, and Runner settings.
 // Provides tabbed forms for integrations, runner settings, and PO-UAT runtime tests.
 
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   getAdminConfig,
   saveServiceNowConfig,
@@ -9,7 +9,6 @@ import {
   saveRunnerConfig,
   testServiceNowConnection,
   testJiraConnection,
-  getServiceNowFieldOptions,
   createLiveScenarioIncident,
   getStopEvents,
 } from '../api/client';
@@ -18,7 +17,6 @@ import type {
   JiraConfig,
   RunnerConfig,
   AdminConsoleConfig,
-  ServiceNowFieldOption,
   LiveScenarioResult,
 } from '../types';
 import TabBar from '../components/TabBar';
@@ -43,15 +41,10 @@ const DEFAULT_SERVICENOW_CONFIG: ServiceNowConfig = {
   instanceUrl: '',
   username: '',
   password: '',
-  tableName: 'incident',
-  pollQueryFilter: 'active=true',
   pollTicketLimit: 10,
   requestTimeoutSeconds: 20,
-  writebackReadyComment: 'DOR Met, proceed to dev',
-  writebackReadyState: '2',
   webhookSecret: '',
-  selectedFields: [],
-  displayFieldNames: [],
+  issueTypes: [],
 };
 
 const DEFAULT_JIRA_CONFIG: JiraConfig = {
@@ -148,9 +141,6 @@ function ServiceNowTab({ initialConfig, isSaving, onSave }: ServiceNowTabProps) 
   const [formValues, setFormValues] = useState<ServiceNowConfig>(
     initialConfig ?? DEFAULT_SERVICENOW_CONFIG
   );
-  const [serviceNowFieldOptions, setServiceNowFieldOptions] = useState<ServiceNowFieldOption[]>([]);
-  const [isLoadingFieldOptions, setIsLoadingFieldOptions] = useState(false);
-  const [fieldOptionsErrorMessage, setFieldOptionsErrorMessage] = useState<string | null>(null);
   const [isTesting, setIsTesting] = useState(false);
   const [testResult, setTestResult] = useState<{ success: boolean; message: string } | null>(null);
   const [saveSuccessMessage, setSaveSuccessMessage] = useState<string | null>(null);
@@ -158,24 +148,6 @@ function ServiceNowTab({ initialConfig, isSaving, onSave }: ServiceNowTabProps) 
   useEffect(() => {
     if (initialConfig) setFormValues(initialConfig);
   }, [initialConfig]);
-
-  const loadServiceNowFieldOptions = useCallback(async () => {
-    setIsLoadingFieldOptions(true);
-    setFieldOptionsErrorMessage(null);
-    try {
-      const fetchedFieldOptions = await getServiceNowFieldOptions();
-      setServiceNowFieldOptions(fetchedFieldOptions);
-    } catch {
-      setFieldOptionsErrorMessage('Could not load ServiceNow field labels. Save valid credentials and use manual values if needed.');
-      setServiceNowFieldOptions([]);
-    } finally {
-      setIsLoadingFieldOptions(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    loadServiceNowFieldOptions();
-  }, [loadServiceNowFieldOptions]);
 
   const handleFieldChange = (field: keyof ServiceNowConfig, value: string | number) => {
     setFormValues((prev) => ({ ...prev, [field]: value }));
@@ -199,34 +171,6 @@ function ServiceNowTab({ initialConfig, isSaving, onSave }: ServiceNowTabProps) 
     event.preventDefault();
     await onSave(formValues);
     setSaveSuccessMessage('ServiceNow settings saved successfully.');
-  };
-
-  const toggleSelectedField = (fieldName: string, fieldLabel: string) => {
-    const already = (formValues.selectedFields ?? []).some(f => f.fieldName === fieldName);
-    if (already) {
-      setFormValues(prev => ({
-        ...prev,
-        selectedFields: (prev.selectedFields ?? []).filter(f => f.fieldName !== fieldName),
-        displayFieldNames: (prev.displayFieldNames ?? []).filter(n => n !== fieldName),
-      }));
-    } else {
-      setFormValues(prev => ({
-        ...prev,
-        selectedFields: [...(prev.selectedFields ?? []), { fieldName, fieldLabel }],
-      }));
-    }
-    setSaveSuccessMessage(null);
-  };
-
-  const toggleDisplayField = (fieldName: string) => {
-    const inDisplay = (formValues.displayFieldNames ?? []).includes(fieldName);
-    setFormValues(prev => ({
-      ...prev,
-      displayFieldNames: inDisplay
-        ? (prev.displayFieldNames ?? []).filter(n => n !== fieldName)
-        : [...(prev.displayFieldNames ?? []), fieldName],
-    }));
-    setSaveSuccessMessage(null);
   };
 
   return (
@@ -283,41 +227,13 @@ function ServiceNowTab({ initialConfig, isSaving, onSave }: ServiceNowTabProps) 
 
       <SectionCard
         title="Polling"
-        tip="These settings control how the AI finds new tickets in ServiceNow — what table to look in, which tickets to grab, and how many at a time."
+        tip="Global polling settings shared across all issue types."
       >
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-          <div>
-            <label htmlFor="sn-table-name" className="block text-xs font-medium text-gray-400 mb-1.5 flex items-center">
-              Table Name
-              <InfoTip tip="The ServiceNow table (database) where tickets are stored. Most companies use 'incident'." />
-            </label>
-            <DarkInput
-              id="sn-table-name"
-              type="text"
-              value={formValues.tableName}
-              onChange={(e) => handleFieldChange('tableName', e.target.value)}
-              disabled={isSaving}
-              placeholder="incident"
-            />
-          </div>
-          <div className="md:col-span-2">
-            <label htmlFor="sn-query-filter" className="block text-xs font-medium text-gray-400 mb-1.5 flex items-center">
-              Query Filter
-              <InfoTip tip="A rule that limits which tickets the AI looks at. Like a search filter — only tickets that match this rule will be processed." />
-            </label>
-            <DarkInput
-              id="sn-query-filter"
-              type="text"
-              value={formValues.pollQueryFilter}
-              onChange={(e) => handleFieldChange('pollQueryFilter', e.target.value)}
-              disabled={isSaving}
-              placeholder="active=true"
-            />
-          </div>
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           <div>
             <label htmlFor="sn-ticket-limit" className="block text-xs font-medium text-gray-400 mb-1.5 flex items-center">
               Ticket Limit Per Poll
-              <InfoTip tip="How many tickets the AI picks up each time it checks ServiceNow. Lower = gentler on the system. Higher = faster processing." />
+              <InfoTip tip="How many tickets the AI picks up each time it checks ServiceNow across all issue types." />
             </label>
             <DarkInput
               id="sn-ticket-limit"
@@ -348,101 +264,17 @@ function ServiceNowTab({ initialConfig, isSaving, onSave }: ServiceNowTabProps) 
       </SectionCard>
 
       <SectionCard
-        title="Field Selection"
-        tip="Choose which ServiceNow fields the AI reads when processing a ticket. Check fields to include them; use the 'Pipeline' toggle to show a field value in the pipeline card view."
+        title="Issue Types"
+        tip="Per-issue-type settings (table, poll filter, field selection, writeback) are configured in the Workflow Builder's Intake step card."
       >
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <button
-            type="button"
-            onClick={loadServiceNowFieldOptions}
-            disabled={isSaving || isLoadingFieldOptions}
-            className="bg-gray-800 hover:bg-gray-700 border border-gray-300 dark:border-gray-700 text-gray-300 px-3 py-1.5 rounded-lg text-xs font-medium transition-colors disabled:opacity-50"
-          >
-            {isLoadingFieldOptions ? 'Loading fields...' : 'Load fields from ServiceNow'}
-          </button>
-        </div>
-        {fieldOptionsErrorMessage && (
-          <div className="rounded-lg border border-amber-400/30 bg-amber-400/5 px-3 py-2 text-xs text-amber-300">
-            {fieldOptionsErrorMessage}
-          </div>
-        )}
-        {serviceNowFieldOptions.length === 0 && !isLoadingFieldOptions && (
-          <p className="text-xs text-gray-500 italic">Click &lsquo;Load fields from ServiceNow&rsquo; to see your available fields.</p>
-        )}
-        {serviceNowFieldOptions.length > 0 && (
-          <div className="max-h-72 overflow-y-auto space-y-1 pr-1">
-            {serviceNowFieldOptions.map((opt) => {
-              const isChecked = (formValues.selectedFields ?? []).some(f => f.fieldName === opt.fieldName);
-              const isInPipeline = (formValues.displayFieldNames ?? []).includes(opt.fieldName);
-              return (
-                <div key={opt.fieldName} className="flex items-center gap-3 px-2 py-1.5 rounded-lg hover:bg-gray-800 transition-colors">
-                  <input
-                    type="checkbox"
-                    id={`sn-field-${opt.fieldName}`}
-                    checked={isChecked}
-                    onChange={() => toggleSelectedField(opt.fieldName, opt.fieldLabel)}
-                    disabled={isSaving}
-                    className="h-4 w-4 rounded border-gray-600 bg-gray-900 text-cyan-500 focus:ring-cyan-500 disabled:opacity-50"
-                  />
-                  <label htmlFor={`sn-field-${opt.fieldName}`} className="flex-1 text-sm text-gray-200 cursor-pointer select-none">
-                    {opt.fieldLabel}
-                    <span className="ml-1.5 text-xs text-gray-500">({opt.fieldName})</span>
-                  </label>
-                  {isChecked && (
-                    <button
-                      type="button"
-                      onClick={() => toggleDisplayField(opt.fieldName)}
-                      disabled={isSaving}
-                      className={`text-xs px-2 py-0.5 rounded border transition-colors disabled:opacity-50 ${
-                        isInPipeline
-                          ? 'border-cyan-500 text-cyan-400 bg-cyan-500/10'
-                          : 'border-gray-600 text-gray-500 hover:border-gray-400 hover:text-gray-300'
-                      }`}
-                      title="Toggle display in pipeline cards"
-                    >
-                      Pipeline
-                    </button>
-                  )}
-                </div>
-              );
-            })}
-          </div>
-        )}
-      </SectionCard>
-
-      <SectionCard
-        title="Writeback"
-        tip="After the AI finishes reviewing a ticket, it can update ServiceNow to say 'this ticket is ready'. These settings control what it writes."
-      >
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          <div>
-            <label htmlFor="sn-ready-state" className="block text-xs font-medium text-gray-400 mb-1.5 flex items-center">
-              Ready State Value
-              <InfoTip tip="A code number that tells ServiceNow the ticket is done and ready. Usually '2' means 'In Progress' — check your ServiceNow admin to confirm." />
-            </label>
-            <DarkInput
-              id="sn-ready-state"
-              type="text"
-              value={formValues.writebackReadyState}
-              onChange={(e) => handleFieldChange('writebackReadyState', e.target.value)}
-              disabled={isSaving}
-              placeholder="2"
-            />
-          </div>
-          <div>
-            <label htmlFor="sn-ready-comment" className="block text-xs font-medium text-gray-400 mb-1.5 flex items-center">
-              Ready Comment
-              <InfoTip tip="A note the AI adds to the ticket in ServiceNow when it has finished checking and the ticket is ready to go." />
-            </label>
-            <DarkInput
-              id="sn-ready-comment"
-              type="text"
-              value={formValues.writebackReadyComment}
-              onChange={(e) => handleFieldChange('writebackReadyComment', e.target.value)}
-              disabled={isSaving}
-              placeholder="DOR Met, proceed to dev"
-            />
-          </div>
+        <div className="rounded-lg bg-gray-700/40 border border-gray-600 px-4 py-3 text-sm text-gray-400">
+          Issue type configuration (Incident, Problem, Change Request, etc.) is managed in the{' '}
+          <span className="text-cyan-400">Workflow Builder</span> page under the Intake step. Each issue type has its own table name, poll filter, field selection, and writeback settings.
+          {(formValues.issueTypes ?? []).length > 0 && (
+            <div className="mt-2 text-xs">
+              Currently configured: {(formValues.issueTypes ?? []).map(it => it.issueTypeName).join(', ')}
+            </div>
+          )}
         </div>
       </SectionCard>
 

@@ -58,6 +58,7 @@ from admin_console_api_models import (
     ServiceNowConfigRequest,
     ServiceNowConfigResponse,
     ServiceNowFieldOptionResponse,
+    ServiceNowIssueTypeResponse,
     SetupConfigureLLMRequest,
     SetupStatusResponse,
     SnowReadFieldEntryModel,
@@ -91,6 +92,7 @@ from admin_console_models import (
     RuntimeExperienceConfig,
     RunnerConfig,
     ServiceNowConnectionConfig,
+    ServiceNowIssueTypeConfig,
     ValidationKeywordConfig,
     WORKFLOW_STEP_GAP_ANALYSIS,
     WORKFLOW_STEP_HITL_PAUSE,
@@ -324,15 +326,21 @@ def _servicenow_to_response(config: ServiceNowConnectionConfig) -> ServiceNowCon
         instance_url=config.instance_url,
         username=config.username,
         password=MASKED_SECRET_SENTINEL,
-        table_name=config.table_name,
-        poll_query_filter=config.poll_query_filter,
         poll_ticket_limit=config.poll_ticket_limit,
         request_timeout_seconds=config.request_timeout_seconds,
-        writeback_ready_comment=config.writeback_ready_comment,
-        writeback_ready_state=config.writeback_ready_state,
         webhook_secret=MASKED_SECRET_SENTINEL if config.webhook_secret else "",
-        selected_fields=list(config.selected_fields),
-        display_field_names=list(config.display_field_names),
+        issue_types=[
+            ServiceNowIssueTypeResponse(
+                issue_type_name=it.issue_type_name,
+                table_name=it.table_name,
+                poll_query_filter=it.poll_query_filter,
+                writeback_ready_comment=it.writeback_ready_comment,
+                writeback_ready_state=it.writeback_ready_state,
+                selected_fields=list(it.selected_fields),
+                display_field_names=list(it.display_field_names),
+            )
+            for it in config.issue_types
+        ],
     )
 
 
@@ -1178,12 +1186,18 @@ def _build_servicenow_request_headers(username: str, password: str) -> dict[str,
     }
 
 
-def _fetch_servicenow_table_fields(servicenow_config: ServiceNowConfig) -> list[ServiceNowFieldOptionResponse]:
+def _fetch_servicenow_table_fields(
+    servicenow_config: ServiceNowConnectionConfig,
+    table_name: str | None = None,
+) -> list[ServiceNowFieldOptionResponse]:
     """Fetch table fields so UI can show labels while storing real API field names."""
+    resolved_table = table_name or (
+        servicenow_config.issue_types[0].table_name if servicenow_config.issue_types else "incident"
+    )
     normalized_base_url = _normalize_servicenow_instance_base_url(servicenow_config.instance_url)
     metadata_url = (
         f"{normalized_base_url}/api/now/table/sys_dictionary"
-        f"?sysparm_query=name={urllib.parse.quote_plus(servicenow_config.table_name)}"
+        f"?sysparm_query=name={urllib.parse.quote_plus(resolved_table)}"
         f"&sysparm_fields=element,column_label"
         f"&sysparm_limit={SERVICENOW_FIELD_DISCOVERY_LIMIT}"
     )
@@ -1221,19 +1235,21 @@ def _fetch_servicenow_table_fields(servicenow_config: ServiceNowConfig) -> list[
 
     if not field_options_by_name:
         raise RuntimeError(
-            f"No fields were returned for table '{servicenow_config.table_name}'. "
+            f"No fields were returned for table '{resolved_table}'. "
             "Verify table name and ServiceNow API permissions."
         )
 
     return sorted(field_options_by_name.values(), key=lambda field_option: field_option.field_label.lower())
 
 
-def _build_live_scenario_ticket_payload(servicenow_config: ServiceNowConfig, scenario_name: str) -> dict[str, str]:
+def _build_live_scenario_ticket_payload(servicenow_config: ServiceNowConnectionConfig, scenario_name: str) -> dict[str, str]:
     """Build ServiceNow incident payload for deterministic PO-UAT scenarios."""
     # Derive title and description field names from selected_fields / display_field_names.
     # Fall back to the classic SNow defaults when no config is present.
-    _selected = list(servicenow_config.selected_fields)
-    _display = list(servicenow_config.display_field_names)
+    # Use the first configured issue type for field selection when available.
+    _first_issue_type = servicenow_config.issue_types[0] if servicenow_config.issue_types else None
+    _selected = list(_first_issue_type.selected_fields) if _first_issue_type else []
+    _display = list(_first_issue_type.display_field_names) if _first_issue_type else []
     if _selected:
         title_field_name = (_display[0] if _display else _selected[0]["field_name"]).strip()
         # Description = the first selected field that isn't the title field.
@@ -1299,11 +1315,13 @@ def _build_live_scenario_ticket_payload(servicenow_config: ServiceNowConfig, sce
 
 
 def _create_servicenow_incident_record(
-    servicenow_config: ServiceNowConfig, scenario_name: str
+    servicenow_config: ServiceNowConnectionConfig, scenario_name: str
 ) -> LiveScenarioCreateResponse:
     """Create a ServiceNow incident that exercises either ready-path or HITL-path workflow behavior."""
     normalized_base_url = _normalize_servicenow_instance_base_url(servicenow_config.instance_url)
-    incident_url = f"{normalized_base_url}/api/now/table/{urllib.parse.quote(servicenow_config.table_name)}"
+    _first_issue_type = servicenow_config.issue_types[0] if servicenow_config.issue_types else None
+    _table = _first_issue_type.table_name if _first_issue_type else "incident"
+    incident_url = f"{normalized_base_url}/api/now/table/{urllib.parse.quote(_table)}"
     incident_payload = _build_live_scenario_ticket_payload(servicenow_config, scenario_name)
     incident_request = urllib.request.Request(
         incident_url,
@@ -1907,18 +1925,24 @@ async def update_servicenow_config(
         instance_url=servicenow_request.instance_url,
         username=servicenow_request.username,
         password=servicenow_request.password,
-        table_name=servicenow_request.table_name,
-        poll_query_filter=servicenow_request.poll_query_filter,
         poll_ticket_limit=servicenow_request.poll_ticket_limit,
         request_timeout_seconds=servicenow_request.request_timeout_seconds,
-        writeback_ready_comment=servicenow_request.writeback_ready_comment,
-        writeback_ready_state=servicenow_request.writeback_ready_state,
         webhook_secret=servicenow_request.webhook_secret,
-        selected_fields=tuple(
-            {"field_name": f.get("field_name", ""), "field_label": f.get("field_label", "")}
-            for f in (servicenow_request.selected_fields or [])
+        issue_types=tuple(
+            ServiceNowIssueTypeConfig(
+                issue_type_name=it.issue_type_name,
+                table_name=it.table_name,
+                poll_query_filter=it.poll_query_filter,
+                writeback_ready_comment=it.writeback_ready_comment,
+                writeback_ready_state=it.writeback_ready_state,
+                selected_fields=tuple(
+                    {"field_name": f.get("field_name", ""), "field_label": f.get("field_label", "")}
+                    for f in (it.selected_fields or [])
+                ),
+                display_field_names=tuple(it.display_field_names or []),
+            )
+            for it in (servicenow_request.issue_types or [])
         ),
-        display_field_names=tuple(servicenow_request.display_field_names or []),
     )
     updated_config = dataclasses.replace(active_config, servicenow=new_servicenow)
     store.upsert_full_config(updated_config)
@@ -1926,17 +1950,26 @@ async def update_servicenow_config(
 
 
 @app.get("/api/config/servicenow/fields", response_model=list[ServiceNowFieldOptionResponse])
-async def get_servicenow_field_options(store: StoreDep) -> list[ServiceNowFieldOptionResponse]:
+async def get_servicenow_field_options(
+    store: StoreDep,
+    table: str | None = Query(None, description="ServiceNow table name to fetch fields for"),
+) -> list[ServiceNowFieldOptionResponse]:
     """Return ServiceNow field labels for watcher mapping dropdowns in the PO admin UI."""
-    logger.info("GET /api/config/servicenow/fields")
+    logger.info("GET /api/config/servicenow/fields (table=%s)", table)
     active_config = store.get_active_config()
     if active_config is None or active_config.servicenow is None:
         raise HTTPException(
             status_code=400,
             detail="No ServiceNow configuration found. Save ServiceNow settings first.",
         )
+    # Use the query param table when provided; otherwise fall back to the first configured issue type.
+    resolved_table: str | None = table
+    if not resolved_table and active_config.servicenow.issue_types:
+        resolved_table = active_config.servicenow.issue_types[0].table_name
+    if not resolved_table:
+        resolved_table = "incident"
     try:
-        return _fetch_servicenow_table_fields(active_config.servicenow)
+        return _fetch_servicenow_table_fields(active_config.servicenow, table_name=resolved_table)
     except ValueError as input_validation_error:
         raise HTTPException(status_code=400, detail=str(input_validation_error))
     except RuntimeError as lookup_error:
@@ -2165,18 +2198,24 @@ async def update_workflow_full_definition(
             instance_url=definition_request.servicenow.instance_url,
             username=definition_request.servicenow.username,
             password=resolved_password,
-            table_name=definition_request.servicenow.table_name,
-            poll_query_filter=definition_request.servicenow.poll_query_filter,
             poll_ticket_limit=definition_request.servicenow.poll_ticket_limit,
             request_timeout_seconds=definition_request.servicenow.request_timeout_seconds,
-            writeback_ready_comment=definition_request.servicenow.writeback_ready_comment,
-            writeback_ready_state=definition_request.servicenow.writeback_ready_state,
             webhook_secret=resolved_webhook_secret,
-            selected_fields=tuple(
-                {"field_name": f.get("field_name", ""), "field_label": f.get("field_label", "")}
-                for f in (definition_request.servicenow.selected_fields or [])
+            issue_types=tuple(
+                ServiceNowIssueTypeConfig(
+                    issue_type_name=it.issue_type_name,
+                    table_name=it.table_name,
+                    poll_query_filter=it.poll_query_filter,
+                    writeback_ready_comment=it.writeback_ready_comment,
+                    writeback_ready_state=it.writeback_ready_state,
+                    selected_fields=tuple(
+                        {"field_name": f.get("field_name", ""), "field_label": f.get("field_label", "")}
+                        for f in (it.selected_fields or [])
+                    ),
+                    display_field_names=tuple(it.display_field_names or []),
+                )
+                for it in (definition_request.servicenow.issue_types or [])
             ),
-            display_field_names=tuple(definition_request.servicenow.display_field_names or []),
         )
 
     # ── Jira — resolve credential sentinel before persisting ────────────────────

@@ -511,18 +511,23 @@ def _build_servicenow_payload(**overrides) -> dict:
         "instance_url": "https://test.service-now.invalid",
         "username": "svc_workflow",
         "password": "s3cr3t",
-        "table_name": "incident",
-        "poll_query_filter": "active=true",
         "poll_ticket_limit": 10,
         "request_timeout_seconds": 20,
-        "writeback_ready_comment": "DOR Met, proceed to dev",
-        "writeback_ready_state": "2",
         "webhook_secret": "",
-        "selected_fields": [
-            {"field_name": "short_description", "field_label": "Short Description"},
-            {"field_name": "description", "field_label": "Description"},
+        "issue_types": [
+            {
+                "issue_type_name": "Incident",
+                "table_name": "incident",
+                "poll_query_filter": "active=true",
+                "writeback_ready_comment": "DOR Met, proceed to dev",
+                "writeback_ready_state": "2",
+                "selected_fields": [
+                    {"field_name": "short_description", "field_label": "Short Description"},
+                    {"field_name": "description", "field_label": "Description"},
+                ],
+                "display_field_names": ["short_description"],
+            }
         ],
-        "display_field_names": ["short_description"],
     }
     payload.update(overrides)
     return payload
@@ -656,7 +661,8 @@ def test_put_servicenow_config_saves_settings_and_returns_200(test_client_and_st
     saved_config = response.json()
     assert saved_config["instance_url"] == "https://test.service-now.invalid"
     assert saved_config["username"] == "svc_workflow"
-    assert saved_config["table_name"] == "incident"
+    assert len(saved_config["issue_types"]) == 1
+    assert saved_config["issue_types"][0]["table_name"] == "incident"
 
 
 def test_put_servicenow_config_masks_password_in_response(test_client_and_store):
@@ -1104,7 +1110,7 @@ def test_get_servicenow_fields_returns_label_mapped_options(test_client_and_stor
     monkeypatch.setattr(
         admin_console_api,
         "_fetch_servicenow_table_fields",
-        lambda config: [
+        lambda config, table_name=None: [
             admin_console_api.ServiceNowFieldOptionResponse(field_name="short_description", field_label="Short description"),
             admin_console_api.ServiceNowFieldOptionResponse(field_name="u_requester_role", field_label="Requester role"),
         ],
@@ -1151,14 +1157,18 @@ def test_create_live_scenario_creates_incident_with_expected_response_shape(test
 def test_build_live_scenario_payload_keeps_ready_path_context_when_description_field_missing():
     """GIVEN no description mapping WHEN building ready scenario payload THEN title still carries validation context."""
     import admin_console_api
-    from admin_console_models import ServiceNowConnectionConfig
+    from admin_console_models import ServiceNowConnectionConfig, ServiceNowIssueTypeConfig
 
     service_now_config = ServiceNowConnectionConfig(
         instance_url="https://example.service-now.com",
         username="admin",
         password="password",
-        selected_fields=({"field_name": "short_description", "field_label": "Short Description"},),
-        display_field_names=("short_description",),
+        issue_types=(ServiceNowIssueTypeConfig(
+            issue_type_name="Incident",
+            table_name="incident",
+            selected_fields=({"field_name": "short_description", "field_label": "Short Description"},),
+            display_field_names=("short_description",),
+        ),),
     )
 
     incident_payload = admin_console_api._build_live_scenario_ticket_payload(
@@ -1177,17 +1187,21 @@ def test_build_live_scenario_payload_keeps_ready_path_context_when_description_f
 def test_build_live_scenario_payload_includes_dor_ready_persona_and_constraints():
     """GIVEN ready scenario WHEN description mapping exists THEN payload includes persona and system constraints."""
     import admin_console_api
-    from admin_console_models import ServiceNowConnectionConfig
+    from admin_console_models import ServiceNowConnectionConfig, ServiceNowIssueTypeConfig
 
     service_now_config = ServiceNowConnectionConfig(
         instance_url="https://example.service-now.com",
         username="admin",
         password="password",
-        selected_fields=(
-            {"field_name": "short_description", "field_label": "Short Description"},
-            {"field_name": "description", "field_label": "Description"},
-        ),
-        display_field_names=("short_description",),
+        issue_types=(ServiceNowIssueTypeConfig(
+            issue_type_name="Incident",
+            table_name="incident",
+            selected_fields=(
+                {"field_name": "short_description", "field_label": "Short Description"},
+                {"field_name": "description", "field_label": "Description"},
+            ),
+            display_field_names=("short_description",),
+        ),),
     )
 
     incident_payload = admin_console_api._build_live_scenario_ticket_payload(
@@ -1208,17 +1222,21 @@ def test_build_live_scenario_payload_hitl_path_is_vague_hello_world():
     the build/deploy) yet deliberately VAGUE — no acceptance criteria — so Definition-of-Ready
     validation fails and the PO-clarification checkpoint fires."""
     import admin_console_api
-    from admin_console_models import ServiceNowConnectionConfig
+    from admin_console_models import ServiceNowConnectionConfig, ServiceNowIssueTypeConfig
 
     service_now_config = ServiceNowConnectionConfig(
         instance_url="https://example.service-now.com",
         username="admin",
         password="password",
-        selected_fields=(
-            {"field_name": "short_description", "field_label": "Short Description"},
-            {"field_name": "description", "field_label": "Description"},
-        ),
-        display_field_names=("short_description",),
+        issue_types=(ServiceNowIssueTypeConfig(
+            issue_type_name="Incident",
+            table_name="incident",
+            selected_fields=(
+                {"field_name": "short_description", "field_label": "Short Description"},
+                {"field_name": "description", "field_label": "Description"},
+            ),
+            display_field_names=("short_description",),
+        ),),
     )
 
     incident_payload = admin_console_api._build_live_scenario_ticket_payload(
@@ -1725,7 +1743,6 @@ def test_seed_servicenow_config_from_environment_populates_active_config(monkeyp
         assert active_config.servicenow.instance_url == "https://dev123.service-now.com"
         assert active_config.servicenow.username == "admin"
         assert active_config.servicenow.password == "s3cret"
-        assert active_config.servicenow.table_name == "incident"
 
 
 def test_seed_servicenow_config_noop_without_environment(monkeypatch):
@@ -1803,18 +1820,23 @@ def _build_workflow_full_definition_payload(
             "instance_url": "https://dev99999.service-now.com",
             "username": "admin@example.com",
             "password": servicenow_password,
-            "table_name": "incident",
-            "poll_query_filter": "active=true",
             "poll_ticket_limit": 5,
             "request_timeout_seconds": 20,
-            "writeback_ready_comment": "Ready to proceed",
-            "writeback_ready_state": "2",
             "webhook_secret": "",
-            "selected_fields": [
-                {"field_name": "short_description", "field_label": "Short Description"},
-                {"field_name": "description", "field_label": "Description"},
+            "issue_types": [
+                {
+                    "issue_type_name": "Incident",
+                    "table_name": "incident",
+                    "poll_query_filter": "active=true",
+                    "writeback_ready_comment": "Ready to proceed",
+                    "writeback_ready_state": "2",
+                    "selected_fields": [
+                        {"field_name": "short_description", "field_label": "Short Description"},
+                        {"field_name": "description", "field_label": "Description"},
+                    ],
+                    "display_field_names": ["short_description"],
+                }
             ],
-            "display_field_names": ["short_description"],
         },
         "jira": {
             "base_url": "https://example.atlassian.net",

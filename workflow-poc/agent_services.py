@@ -92,17 +92,24 @@ class IntakeAgentService(BaseAgentService):
         try:
             logger.info(f"Processing intake for ticket {ticket_id}")
 
-            # Load selected_fields / display_field_names from the active admin config.
-            try:
-                from admin_console_store import AdminConsoleStore
-                _store = AdminConsoleStore()
-                _active_cfg = _store.get_active_config()
-                _sn_cfg = _active_cfg.servicenow if _active_cfg else None
-                _selected = list(_sn_cfg.selected_fields) if _sn_cfg and _sn_cfg.selected_fields else None
-                _display = list(_sn_cfg.display_field_names) if _sn_cfg and _sn_cfg.display_field_names else None
-            except Exception:
-                _selected = None
-                _display = None
+            # Load selected_fields / display_field_names:
+            # 1. Caller may inject them via request_data (e.g. the runner passes per-issue-type config).
+            # 2. Otherwise fall back to the first configured issue type in the admin store.
+            _selected = request_data.get("selected_fields")
+            _display = request_data.get("display_field_names")
+            if _selected is None and _display is None:
+                try:
+                    from admin_console_store import AdminConsoleStore
+                    _store = AdminConsoleStore()
+                    _active_cfg = _store.get_active_config()
+                    _sn_cfg = _active_cfg.servicenow if _active_cfg else None
+                    if _sn_cfg and _sn_cfg.issue_types:
+                        _first_it = _sn_cfg.issue_types[0]
+                        _selected = list(_first_it.selected_fields) if _first_it.selected_fields else None
+                        _display = list(_first_it.display_field_names) if _first_it.display_field_names else None
+                except Exception:
+                    _selected = None
+                    _display = None
 
             if shouldFetchRawData:
                 # Fetch raw payload then re-normalize with config-aware field selection.

@@ -1193,20 +1193,34 @@ async def run_continuous_live_runner(
     effective_max_retries = store_max_retries
     effective_poll_ticket_limit = DEFAULT_POLL_TICKET_LIMIT
     effective_poll_query_filter = DEFAULT_POLL_QUERY_FILTER
+    # List of (table_name, query_filter) tuples for multi-issue-type polling.
+    # Falls back to a single default entry when no issue types are configured.
+    effective_issue_type_poll_configs: list[tuple[str, str]] = []
     active_admin_console_config: AdminConsoleConfig | None = None
     try:
         active_admin_console_config = AdminConsoleStore().get_active_config()
         if active_admin_console_config is not None and active_admin_console_config.servicenow is not None:
             configured_ticket_limit = active_admin_console_config.servicenow.poll_ticket_limit
-            configured_query_filter = active_admin_console_config.servicenow.poll_query_filter.strip()
             effective_poll_ticket_limit = configured_ticket_limit if configured_ticket_limit > 0 else DEFAULT_POLL_TICKET_LIMIT
-            if configured_query_filter:
-                effective_poll_query_filter = configured_query_filter
+            # Build per-issue-type poll configs from the multi-type configuration.
+            for issue_type in active_admin_console_config.servicenow.issue_types:
+                q = issue_type.poll_query_filter.strip()
+                effective_issue_type_poll_configs.append((
+                    issue_type.table_name,
+                    q if q else DEFAULT_POLL_QUERY_FILTER,
+                ))
+            # Legacy fallback: derive single query from first issue type if any.
+            if effective_issue_type_poll_configs:
+                effective_poll_query_filter = effective_issue_type_poll_configs[0][1]
     except Exception as load_error:
         logger.warning(
             "Could not load ServiceNow polling query settings from admin store; using defaults: %s",
             load_error,
         )
+
+    # Default to a single "incident" entry when no issue types were configured.
+    if not effective_issue_type_poll_configs:
+        effective_issue_type_poll_configs = [("incident", effective_poll_query_filter)]
 
     # Test-data isolation: in SimHITL mode, restrict the poll to incidents this harness created
     # (tagged with the SIM_HITL_E2E correlation id) so ambient/foreign ServiceNow incidents can
@@ -1216,6 +1230,11 @@ async def run_continuous_live_runner(
         if scoped_poll_query_filter != effective_poll_query_filter:
             logger.info("SimHITL mode: scoping ServiceNow poll to test-tagged incidents (%s).", scoped_poll_query_filter)
         effective_poll_query_filter = scoped_poll_query_filter
+        # Also scope every issue type's query in SimHITL mode.
+        effective_issue_type_poll_configs = [
+            (table, build_sim_hitl_poll_query(q, is_sim_hitl_mode=True))
+            for table, q in effective_issue_type_poll_configs
+        ]
 
     processed_ticket_identifiers: set[str] = set()
     resolved_checkpoint_directory = resolve_checkpoint_directory(checkpoint_directory)
@@ -1381,23 +1400,45 @@ async def run_continuous_live_runner(
                     logger.warning("Checkpoint maintenance failed: %s", maintenance_error)
             poll_iteration_index += 1
             try:
-                completed_outcomes = await run_single_poll_iteration(
-                    service_now_api_client=service_now_api_client,
-                    workflow_orchestrator=workflow_orchestrator,
-                    processed_ticket_identifiers=processed_ticket_identifiers,
-                    auto_resume_not_ready=auto_resume_not_ready,
-                    processed_ticket_registry=processed_ticket_registry,
-                    active_workflow_run_registry=active_workflow_run_registry,
-                    checkpoint_directory=resolved_checkpoint_directory,
-                    poll_ticket_limit=effective_poll_ticket_limit,
-                    poll_query_filter=effective_poll_query_filter,
-                    human_decision_wait_seconds=effective_human_timeout,
-                    max_auto_resume_attempts=effective_max_retries,
-                    is_auto_reject_enabled=store_is_auto_reject_enabled,
-                    external_resolution_refresh=external_resolution_refresh,
-                )
+                # Poll ALL configured issue types each cycle.
+                all_completed_outcomes: list[ContinuousRunnerTicketOutcome] = []
+                for _issue_table, _issue_query in effective_issue_type_poll_configs:
+                    # Create a per-issue-type REST client with the correct table name.
+                    # In MCP mode the table is passed via the query, not the client constructor,
+                    # so we fall back to the default shared client when not in REST mode.
+                    try:
+                        from intake_logic import ServiceNowApiClient as _SnowApiClient
+                        from integration_adapters import resolve_integration_mode as _resolve_mode, IntegrationMode as _IntMode
+                        if _resolve_mode() == _IntMode.REST:
+                            _sn_credentials = active_admin_console_config.servicenow if active_admin_console_config else None
+                            _issue_client = _SnowApiClient(
+                                instance_url=_sn_credentials.instance_url if _sn_credentials else None,
+                                username=_sn_credentials.username if _sn_credentials else None,
+                                password=_sn_credentials.password if _sn_credentials else None,
+                                table_name=_issue_table,
+                            )
+                        else:
+                            _issue_client = service_now_api_client
+                    except Exception:
+                        _issue_client = service_now_api_client
+                    issue_outcomes = await run_single_poll_iteration(
+                        service_now_api_client=_issue_client,
+                        workflow_orchestrator=workflow_orchestrator,
+                        processed_ticket_identifiers=processed_ticket_identifiers,
+                        auto_resume_not_ready=auto_resume_not_ready,
+                        processed_ticket_registry=processed_ticket_registry,
+                        active_workflow_run_registry=active_workflow_run_registry,
+                        checkpoint_directory=resolved_checkpoint_directory,
+                        poll_ticket_limit=effective_poll_ticket_limit,
+                        poll_query_filter=_issue_query,
+                        human_decision_wait_seconds=effective_human_timeout,
+                        max_auto_resume_attempts=effective_max_retries,
+                        is_auto_reject_enabled=store_is_auto_reject_enabled,
+                        external_resolution_refresh=external_resolution_refresh,
+                    )
+                    all_completed_outcomes.extend(issue_outcomes)
                 # Handoff 1: Intake → Build — auto-create build runs and notify Discord.
-                for completed_outcome in completed_outcomes:
+                for completed_outcome in all_completed_outcomes:
                     _maybe_trigger_build_run(execution_log_store, completed_outcome)
                     _notify_jira_created(completed_outcome)
             except KeyboardInterrupt:

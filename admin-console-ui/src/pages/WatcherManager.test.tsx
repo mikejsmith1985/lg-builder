@@ -17,18 +17,23 @@ const { mockAdminConfig } = vi.hoisted(() => ({
       instanceUrl: 'https://acme.service-now.com',
       username: 'admin',
       password: '***',
-      tableName: 'incident',
-      pollQueryFilter: 'active=true',
       pollTicketLimit: 10,
       requestTimeoutSeconds: 20,
-      writebackReadyComment: 'DOR Met',
-      writebackReadyState: '2',
       webhookSecret: '',
-      selectedFields: [
-        { fieldName: 'short_description', fieldLabel: 'Short Description' },
-        { fieldName: 'description', fieldLabel: 'Description' },
+      issueTypes: [
+        {
+          issueTypeName: 'Incident',
+          tableName: 'incident',
+          pollQueryFilter: 'active=true',
+          writebackReadyComment: 'DOR Met',
+          writebackReadyState: '2',
+          selectedFields: [
+            { fieldName: 'short_description', fieldLabel: 'Short Description' },
+            { fieldName: 'description', fieldLabel: 'Description' },
+          ],
+          displayFieldNames: ['short_description'],
+        },
       ],
-      displayFieldNames: ['short_description'],
     },
     jira: {
       baseUrl: 'https://acme.atlassian.net',

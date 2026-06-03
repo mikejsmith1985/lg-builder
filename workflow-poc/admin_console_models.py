@@ -455,58 +455,102 @@ class WorkflowExecutionLogEntry:
 
 
 @dataclass(frozen=True)
+class ServiceNowIssueTypeConfig:
+    """Configuration for one ServiceNow issue type (table).
+
+    Each issue type has its own table, poll filter, field selection, and writeback
+    settings so Incident, Problem, and Change Request can all be monitored with
+    appropriate field mappings independently.
+    """
+
+    issue_type_name: str          # User-facing label e.g. "Incident", "Problem"
+    table_name: str               # SNow API table name e.g. "incident", "problem"
+    poll_query_filter: str = "active=true"
+    writeback_ready_comment: str = "DOR Met, proceed to dev"
+    writeback_ready_state: str = "2"
+    selected_fields: tuple = ()   # tuple of {field_name, field_label} dicts
+    display_field_names: tuple = ()  # field_names to show in pipeline cards
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "issue_type_name": self.issue_type_name,
+            "table_name": self.table_name,
+            "poll_query_filter": self.poll_query_filter,
+            "writeback_ready_comment": self.writeback_ready_comment,
+            "writeback_ready_state": self.writeback_ready_state,
+            "selected_fields": list(self.selected_fields),
+            "display_field_names": list(self.display_field_names),
+        }
+
+    @classmethod
+    def from_dict(cls, payload: dict[str, Any]) -> "ServiceNowIssueTypeConfig":
+        raw_fields = payload.get("selected_fields") or []
+        return cls(
+            issue_type_name=str(payload.get("issue_type_name", "Incident")),
+            table_name=str(payload.get("table_name", "incident")),
+            poll_query_filter=str(payload.get("poll_query_filter", "active=true")),
+            writeback_ready_comment=str(payload.get("writeback_ready_comment", "DOR Met, proceed to dev")),
+            writeback_ready_state=str(payload.get("writeback_ready_state", "2")),
+            selected_fields=tuple(
+                {"field_name": str(f.get("field_name", "")), "field_label": str(f.get("field_label", ""))}
+                for f in raw_fields if isinstance(f, dict)
+            ),
+            display_field_names=tuple(str(n) for n in (payload.get("display_field_names") or [])),
+        )
+
+
+@dataclass(frozen=True)
 class ServiceNowConnectionConfig:
     """Full connection and field-mapping settings for a ServiceNow integration."""
 
     instance_url: str
     username: str
     password: str
-    table_name: str = "incident"
-    poll_query_filter: str = "active=true"
     poll_ticket_limit: int = 10
     request_timeout_seconds: int = 20
-    writeback_ready_comment: str = "DOR Met, proceed to dev"
-    writeback_ready_state: str = "2"
     webhook_secret: str = ""
-    # Fields the AI reads when processing a ticket. Each entry: {field_name, field_label}.
-    # field_name is the ServiceNow API field name (hidden from users); field_label is what SNow shows.
-    selected_fields: tuple = ()
-    # Which field_names from selected_fields to show in the pipeline/review queue cards.
-    display_field_names: tuple = ()
+    # Per-issue-type configurations (Incident, Problem, Change Request, etc.)
+    issue_types: tuple = ()
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize ServiceNow connection settings to JSON-friendly data."""
-        raw = asdict(self)
-        raw["selected_fields"] = list(raw.get("selected_fields") or [])
-        raw["display_field_names"] = list(raw.get("display_field_names") or [])
-        return raw
+        return {
+            "instance_url": self.instance_url,
+            "username": self.username,
+            "password": self.password,
+            "poll_ticket_limit": self.poll_ticket_limit,
+            "request_timeout_seconds": self.request_timeout_seconds,
+            "webhook_secret": self.webhook_secret,
+            "issue_types": [it.to_dict() for it in self.issue_types],
+        }
 
     @classmethod
-    def from_dict(cls, payload: dict[str, Any]) -> ServiceNowConnectionConfig:
+    def from_dict(cls, payload: dict[str, Any]) -> "ServiceNowConnectionConfig":
         """Rehydrate ServiceNow connection settings from a JSON-compatible payload."""
-        _DEFAULT_SELECTED_FIELDS = (
-            {"field_name": "short_description", "field_label": "Short Description"},
-            {"field_name": "description", "field_label": "Description"},
-        )
-        raw_selected = payload.get("selected_fields")
-        raw_display = payload.get("display_field_names")
+        raw_issue_types = payload.get("issue_types") or []
+        # Backward compatibility: migrate old single-table flat config to issue_types[0]
+        if not raw_issue_types and payload.get("table_name"):
+            raw_issue_types = [{
+                "issue_type_name": "Incident",
+                "table_name": payload.get("table_name", "incident"),
+                "poll_query_filter": payload.get("poll_query_filter", "active=true"),
+                "writeback_ready_comment": payload.get("writeback_ready_comment", "DOR Met, proceed to dev"),
+                "writeback_ready_state": payload.get("writeback_ready_state", "2"),
+                "selected_fields": payload.get("selected_fields") or [],
+                "display_field_names": payload.get("display_field_names") or ["short_description"],
+            }]
         return cls(
             instance_url=str(payload["instance_url"]),
             username=str(payload["username"]),
             password=str(payload["password"]),
-            table_name=str(payload.get("table_name", "incident")),
-            poll_query_filter=str(payload.get("poll_query_filter", "active=true")),
             poll_ticket_limit=int(payload.get("poll_ticket_limit", 10)),
             request_timeout_seconds=int(payload.get("request_timeout_seconds", 20)),
-            writeback_ready_comment=str(payload.get("writeback_ready_comment", "DOR Met, proceed to dev")),
-            writeback_ready_state=str(payload.get("writeback_ready_state", "2")),
             webhook_secret=str(payload.get("webhook_secret", "")),
-            selected_fields=tuple(
-                {"field_name": str(f.get("field_name", "")), "field_label": str(f.get("field_label", ""))}
-                for f in raw_selected if isinstance(f, dict)
-            ) if raw_selected else _DEFAULT_SELECTED_FIELDS,
-            display_field_names=tuple(str(n) for n in raw_display if n)
-            if raw_display else ("short_description",),
+            issue_types=tuple(
+                ServiceNowIssueTypeConfig.from_dict(it)
+                for it in raw_issue_types
+                if isinstance(it, dict)
+            ),
         )
 
 

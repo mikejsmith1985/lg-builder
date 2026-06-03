@@ -90,20 +90,27 @@ export interface ServiceNowSelectedField {
   fieldLabel: string;  // SNow human label — displayed to users
 }
 
+/** Per-issue-type configuration (Incident, Problem, Change Request, etc.) */
+export interface ServiceNowIssueTypeConfig {
+  issueTypeName: string;
+  tableName: string;
+  pollQueryFilter: string;
+  writebackReadyComment: string;
+  writebackReadyState: string;
+  selectedFields: ServiceNowSelectedField[];
+  displayFieldNames: string[];
+}
+
 export interface ServiceNowConfig {
   instanceUrl: string;
   username: string;
   /** Stored as "***" when retrieved from server — submit new value to change */
   password: string;
-  tableName: string;
-  pollQueryFilter: string;
   pollTicketLimit: number;
   requestTimeoutSeconds: number;
-  writebackReadyComment: string;
-  writebackReadyState: string;
   webhookSecret: string;
-  selectedFields: ServiceNowSelectedField[];
-  displayFieldNames: string[];   // which fieldNames to show in pipeline cards
+  /** Per-issue-type configurations — each defines its own table, filter, and field mapping */
+  issueTypes: ServiceNowIssueTypeConfig[];
 }
 
 /** ServiceNow table field metadata used to render PO-friendly mapping dropdowns */
