@@ -208,6 +208,10 @@ class ServiceNowConfigRequest(BaseModel):
     )
     writeback_ready_state: str = Field("2", description="ServiceNow state code written when DOR is met.")
     webhook_secret: str = Field("", description="Shared secret for validating inbound webhook signatures.")
+    additional_fields: list[dict[str, str]] = Field(
+        default_factory=list,
+        description="Extra field mappings beyond the three standard fields. Each entry has 'field_name' (the ServiceNow API field name) and 'display_label' (human-readable name used in the AI context).",
+    )
 
 
 class ServiceNowConfigResponse(BaseModel):
@@ -227,6 +231,7 @@ class ServiceNowConfigResponse(BaseModel):
     writeback_ready_comment: str
     writeback_ready_state: str
     webhook_secret: str
+    additional_fields: list[dict[str, str]] = Field(default_factory=list)
 
 
 class ServiceNowFieldOptionResponse(BaseModel):

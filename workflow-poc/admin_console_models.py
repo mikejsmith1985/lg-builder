@@ -471,14 +471,22 @@ class ServiceNowConnectionConfig:
     writeback_ready_comment: str = "DOR Met, proceed to dev"
     writeback_ready_state: str = "2"
     webhook_secret: str = ""
+    # Additional arbitrary field mappings — each entry is {"field_name": <SNow API name>,
+    # "display_label": <human-readable label>}. These are passed to the AI alongside the
+    # three standard fields so it has richer ticket context (e.g. a link field, priority,
+    # impact, or any custom field the team added to their ServiceNow schema).
+    additional_fields: tuple = ()
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize ServiceNow connection settings to JSON-friendly data."""
-        return asdict(self)
+        raw = asdict(self)
+        raw["additional_fields"] = list(raw.get("additional_fields") or [])
+        return raw
 
     @classmethod
     def from_dict(cls, payload: dict[str, Any]) -> ServiceNowConnectionConfig:
         """Rehydrate ServiceNow connection settings from a JSON-compatible payload."""
+        raw_extra = payload.get("additional_fields") or []
         return cls(
             instance_url=str(payload["instance_url"]),
             username=str(payload["username"]),
@@ -493,6 +501,10 @@ class ServiceNowConnectionConfig:
             writeback_ready_comment=str(payload.get("writeback_ready_comment", "DOR Met, proceed to dev")),
             writeback_ready_state=str(payload.get("writeback_ready_state", "2")),
             webhook_secret=str(payload.get("webhook_secret", "")),
+            additional_fields=tuple(
+                {"field_name": str(f.get("field_name", "")), "display_label": str(f.get("display_label", ""))}
+                for f in raw_extra if isinstance(f, dict)
+            ),
         )
 
 

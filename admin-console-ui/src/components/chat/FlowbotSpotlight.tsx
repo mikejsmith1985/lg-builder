@@ -16,7 +16,7 @@ export default function FlowbotSpotlight() {
     <div
       className="fixed inset-0 z-40 bg-gray-950/75"
       style={{ animation: 'spotlightIn 0.45s ease-out both' }}
-      onClick={completeOnboarding}
+      onClick={() => completeOnboarding()}
       aria-hidden="true"
     />
   );

@@ -8,6 +8,7 @@
 import { useState } from 'react';
 import { getAvailableModels, configureLlmSetup, testLlmConnection } from '../../api/client';
 import PasswordInput from '../PasswordInput';
+import type { UserConfig } from '../../contexts/ChatContext';
 
 const PROVIDERS = [
   { id: 'anthropic', label: 'Anthropic' },
@@ -18,7 +19,7 @@ const PROVIDERS = [
 const FIELD_CLS =
   'w-full px-3 py-2 rounded-lg text-sm bg-gray-800 border border-gray-700 text-gray-100 placeholder-gray-500 focus:outline-none focus:border-cyan-500';
 
-export default function FlowbotSetup({ onComplete }: { onComplete: () => void }) {
+export default function FlowbotSetup({ onComplete }: { onComplete: (config?: UserConfig) => void }) {
   const [provider, setProvider] = useState<string>('anthropic');
   const [apiKey, setApiKey] = useState('');
   const [models, setModels] = useState<string[]>([]);
@@ -67,7 +68,8 @@ export default function FlowbotSetup({ onComplete }: { onComplete: () => void })
       if (!result.success) {
         throw new Error(result.message || 'Connection test did not succeed.');
       }
-      onComplete();
+      // Pass raw key as keyB64 — ChatContext will btoa() it before saving.
+      onComplete({ provider, model: selectedModel, keyB64: apiKey.trim() });
     } catch (connectError) {
       setErrorMessage(connectError instanceof Error ? connectError.message : 'Could not connect.');
     } finally {

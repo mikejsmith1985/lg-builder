@@ -1,13 +1,12 @@
 // ChatContext — global state and streaming logic for the conversational configurator.
 //
-// The chat state (dock mode, session id, message list, streaming flag, and the send action)
-// lives at the application root so it survives the widget being opened, closed, or moved
-// between dock modes (float / panel / fullscreen). Components read it via the useChat hook.
-//
-// sendMessage POSTs to the SSE endpoint /api/chat/message and consumes the Server-Sent-Events
-// stream, appending assistant text token by token as it arrives.
+// Now also manages per-user AI key storage so each team member's credentials persist
+// in their browser's localStorage. On launch Flowbot shows a user selector; selecting
+// a user auto-configures the backend with their stored key (no re-entry needed) or
+// shows the key setup form if they haven't connected before.
 
 import React, { createContext, useCallback, useContext, useRef, useState } from 'react';
+import { configureLlmSetup } from '../api/client';
 
 export type DockMode = 'closed' | 'float' | 'panel' | 'fullscreen';
 
@@ -18,21 +17,58 @@ export interface ChatMessage {
   tools?: string[];
 }
 
+/** Stored per-user in localStorage — the key is obfuscation-only (base64), not encryption. */
+export interface UserConfig {
+  provider: string;
+  model: string;
+  /** Raw API key — stored as base64 to keep it out of plain-text localStorage values. */
+  keyB64: string;
+}
+
+export const TEAM_MEMBERS = ['Chuck', 'Daniel', 'John', 'Mike'] as const;
+export type TeamMember = typeof TEAM_MEMBERS[number];
+
+const CURRENT_USER_KEY = 'dbai-current-user';
+const userConfigKey = (name: string) => `dbai-user-config-${name}`;
+
+export function loadUserConfig(name: string): UserConfig | null {
+  try {
+    const raw = localStorage.getItem(userConfigKey(name));
+    if (!raw) return null;
+    return JSON.parse(raw) as UserConfig;
+  } catch { return null; }
+}
+
+export function saveUserConfig(name: string, config: UserConfig): void {
+  localStorage.setItem(userConfigKey(name), JSON.stringify(config));
+}
+
+export function decodeKey(config: UserConfig): string {
+  try { return atob(config.keyB64); } catch { return config.keyB64; }
+}
+
 interface ChatContextValue {
   dockMode: DockMode;
   setDockMode: (mode: DockMode) => void;
   messages: ChatMessage[];
   isStreaming: boolean;
   sendMessage: (text: string) => Promise<void>;
-  /** True until an LLM provider key is configured — drives the inline onboarding setup form. */
+  /** null = no user selected yet; string = selected team member name */
+  currentUser: string | null;
+  /** True when no user is selected — Flowbot shows the user picker first. */
+  isSelectingUser: boolean;
+  /** True after user is selected but before their key is configured. */
   isOnboarding: boolean;
-  /** Call after the operator finishes the inline setup so Flowbot switches to normal chat. */
-  completeOnboarding: () => void;
+  /** Select a team member — auto-configures their key from localStorage if stored. */
+  selectUser: (name: string) => Promise<void>;
+  /** Switch to a different user — resets to user selector. */
+  switchUser: () => void;
+  /** Called after key setup completes — saves config for re-use next session. */
+  completeOnboarding: (config?: UserConfig) => void;
 }
 
 const ChatContext = createContext<ChatContextValue | undefined>(undefined);
 
-/** Parse the complete SSE frames currently in the buffer, returning [frames, remainder]. */
 function splitSseFrames(buffer: string): [string[], string] {
   const parts = buffer.split('\n\n');
   const remainder = parts.pop() ?? '';
@@ -40,21 +76,65 @@ function splitSseFrames(buffer: string): [string[], string] {
 }
 
 export function ChatProvider({ children }: { children: React.ReactNode }) {
-  // Quick policy: this console is reached from a single shared URL with no login, so Flowbot
-  // ALWAYS opens its key-setup on launch — each teammate enters their own key rather than
-  // inheriting whatever is stored. They can "Skip for now" to use the app without setting up.
-  // (Per-user key isolation is a larger follow-up; for now the prompt nudges everyone to set
-  // their own key each session.)
   const [dockMode, setDockMode] = useState<DockMode>('float');
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [isStreaming, setIsStreaming] = useState(false);
-  const [isOnboarding, setIsOnboarding] = useState(true);
-  // The server assigns a session id on the first turn; subsequent turns reuse it for continuity.
   const sessionIdRef = useRef<string | null>(null);
 
-  const completeOnboarding = useCallback(() => setIsOnboarding(false), []);
+  // User selection — persisted in localStorage across sessions.
+  const [currentUser, setCurrentUser] = useState<string | null>(
+    () => localStorage.getItem(CURRENT_USER_KEY),
+  );
+  // If a user is already stored from a prior session, check if they have a saved config.
+  // If they do, we auto-configure on mount (see selectUser); if not, show key setup.
+  const [isOnboarding, setIsOnboarding] = useState<boolean>(() => {
+    const stored = localStorage.getItem(CURRENT_USER_KEY);
+    if (!stored) return true; // no user selected — will show user picker
+    return loadUserConfig(stored) === null; // user selected but no saved key
+  });
 
-  /** Append text to the in-flight assistant message (the last message in the list). */
+  const isSelectingUser = currentUser === null;
+
+  const selectUser = useCallback(async (name: string) => {
+    localStorage.setItem(CURRENT_USER_KEY, name);
+    setCurrentUser(name);
+    const stored = loadUserConfig(name);
+    if (stored) {
+      // User has been here before — silently push their key to the backend so
+      // the chat endpoint can use it, then drop straight into chat.
+      try {
+        await configureLlmSetup(stored.provider, stored.model, decodeKey(stored));
+        setIsOnboarding(false);
+      } catch {
+        // If the auto-configure call fails (e.g. invalid stored key), show setup.
+        setIsOnboarding(true);
+      }
+    } else {
+      setIsOnboarding(true);
+    }
+  }, []);
+
+  const switchUser = useCallback(() => {
+    localStorage.removeItem(CURRENT_USER_KEY);
+    setCurrentUser(null);
+    setIsOnboarding(true);
+    setMessages([]);
+    sessionIdRef.current = null;
+  }, []);
+
+  const completeOnboarding = useCallback((config?: UserConfig) => {
+    if (config && currentUser) {
+      saveUserConfig(currentUser, {
+        ...config,
+        // Ensure the key is stored as base64 — FlowbotSetup passes the raw key.
+        keyB64: config.keyB64.startsWith('sk-') || config.keyB64.length > 0
+          ? btoa(config.keyB64)
+          : config.keyB64,
+      });
+    }
+    setIsOnboarding(false);
+  }, [currentUser]);
+
   const appendToAssistant = useCallback((text: string) => {
     setMessages((previous) => {
       const next = [...previous];
@@ -85,7 +165,7 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
       try {
         event = JSON.parse(dataLine.slice('data:'.length).trim());
       } catch {
-        return; // ignore malformed frame
+        return;
       }
       if (event.type === 'session' && event.session_id) {
         sessionIdRef.current = event.session_id;
@@ -105,7 +185,6 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
       const trimmed = text.trim();
       if (!trimmed || isStreaming) return;
 
-      // Optimistically render the user's message and an empty assistant bubble to fill in.
       setMessages((previous) => [
         ...previous,
         { role: 'user', content: trimmed },
@@ -136,7 +215,6 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
           buffer = remainder;
           for (const frame of frames) handleFrame(frame);
         }
-        // Flush any trailing frame left in the buffer.
         if (buffer.trim()) handleFrame(buffer);
       } catch {
         appendToAssistant('⚠️ The connection was interrupted. Please try again.');
@@ -153,24 +231,22 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
     messages,
     isStreaming,
     sendMessage,
+    currentUser,
+    isSelectingUser,
     isOnboarding,
+    selectUser,
+    switchUser,
     completeOnboarding,
   };
   return <ChatContext.Provider value={value}>{children}</ChatContext.Provider>;
 }
 
-/** Access the conversational configurator state and actions. Must be used within ChatProvider. */
 export function useChat(): ChatContextValue {
   const context = useContext(ChatContext);
-  if (context === undefined) {
-    throw new Error('useChat must be used within a ChatProvider');
-  }
+  if (context === undefined) throw new Error('useChat must be used within a ChatProvider');
   return context;
 }
 
-/** Like useChat, but returns undefined instead of throwing when there is no provider.
- *  Used by Layout, which only needs the dock mode for its margin and is also rendered
- *  standalone (e.g. in tests) without the chat provider. */
 export function useOptionalChat(): ChatContextValue | undefined {
   return useContext(ChatContext);
 }

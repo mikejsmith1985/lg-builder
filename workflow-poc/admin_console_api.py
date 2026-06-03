@@ -334,6 +334,7 @@ def _servicenow_to_response(config: ServiceNowConnectionConfig) -> ServiceNowCon
         writeback_ready_comment=config.writeback_ready_comment,
         writeback_ready_state=config.writeback_ready_state,
         webhook_secret=MASKED_SECRET_SENTINEL if config.webhook_secret else "",
+        additional_fields=list(config.additional_fields),
     )
 
 
@@ -1907,6 +1908,10 @@ async def update_servicenow_config(
         writeback_ready_comment=servicenow_request.writeback_ready_comment,
         writeback_ready_state=servicenow_request.writeback_ready_state,
         webhook_secret=servicenow_request.webhook_secret,
+        additional_fields=tuple(
+            {"field_name": f.get("field_name", ""), "display_label": f.get("display_label", "")}
+            for f in (servicenow_request.additional_fields or [])
+        ),
     )
     updated_config = dataclasses.replace(active_config, servicenow=new_servicenow)
     store.upsert_full_config(updated_config)
@@ -2163,6 +2168,10 @@ async def update_workflow_full_definition(
             writeback_ready_comment=definition_request.servicenow.writeback_ready_comment,
             writeback_ready_state=definition_request.servicenow.writeback_ready_state,
             webhook_secret=resolved_webhook_secret,
+            additional_fields=tuple(
+                {"field_name": f.get("field_name", ""), "display_label": f.get("display_label", "")}
+                for f in (definition_request.servicenow.additional_fields or [])
+            ),
         )
 
     # ── Jira — resolve credential sentinel before persisting ────────────────────

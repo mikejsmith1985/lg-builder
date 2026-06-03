@@ -9,6 +9,7 @@ import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { useChat, type DockMode } from '../../contexts/ChatContext';
 import FlowbotSetup from './FlowbotSetup';
+import UserSelector from './UserSelector';
 
 const QUICK_ACTIONS = [
   'What can you help me with?',
@@ -46,7 +47,7 @@ function ModeButton({
 }
 
 export default function ChatPanel() {
-  const { dockMode, setDockMode, messages, isStreaming, sendMessage, isOnboarding, completeOnboarding } = useChat();
+  const { dockMode, setDockMode, messages, isStreaming, sendMessage, isOnboarding, isSelectingUser, currentUser, completeOnboarding, switchUser } = useChat();
   const [draft, setDraft] = useState('');
   const transcriptEndRef = useRef<HTMLDivElement>(null);
 
@@ -78,6 +79,19 @@ export default function ChatPanel() {
         <div className="flex items-center gap-2">
           <span className="w-6 h-6 rounded-md bg-gradient-to-br from-cyan-500 to-indigo-600 flex items-center justify-center text-xs">🤖</span>
           <span className="text-sm font-semibold">Flowbot</span>
+          {currentUser && (
+            <span className="text-xs text-gray-500">
+              · {currentUser}
+              <button
+                type="button"
+                onClick={switchUser}
+                className="ml-1.5 text-cyan-600 hover:text-cyan-400 transition-colors"
+                title="Switch user"
+              >
+                switch
+              </button>
+            </span>
+          )}
         </div>
         <div className="flex items-center gap-0.5">
           <ModeButton label="Floating window" isActive={dockMode === 'float'} onClick={switchTo('float')}>▢</ModeButton>
@@ -89,27 +103,27 @@ export default function ChatPanel() {
 
       {/* Transcript */}
       <div className="flex-1 overflow-y-auto px-4 py-4 space-y-4">
-        {isOnboarding && (
+        {isSelectingUser && (
+          <UserSelector />
+        )}
+        {!isSelectingUser && isOnboarding && (
           <div className="text-sm text-gray-300 space-y-3">
             <p>
-              👋 Hi, I'm <span className="font-semibold text-gray-100">Flowbot</span> — your assistant for
-              everything in this console. I can explain any feature and set up your workflow for you.
-            </p>
-            <p className="text-gray-400">
-              Connect <span className="text-gray-200">your own</span> AI provider to get started — that way
-              you're using your key, not a teammate's.
+              👋 Hi <span className="font-semibold text-cyan-300">{currentUser}</span>! I'm{' '}
+              <span className="font-semibold text-gray-100">Flowbot</span> — connect your own AI
+              provider key and I can help with anything in this console.
             </p>
             <FlowbotSetup onComplete={completeOnboarding} />
             <button
               type="button"
-              onClick={completeOnboarding}
+              onClick={() => completeOnboarding()}
               className="text-xs text-gray-500 hover:text-gray-300 underline transition-colors"
             >
               Skip for now
             </button>
           </div>
         )}
-        {!isOnboarding && messages.length === 0 && (
+        {!isSelectingUser && !isOnboarding && messages.length === 0 && (
           <div className="text-sm text-gray-400">
             <p className="mb-3">
               Hi, I'm <span className="font-semibold text-gray-200">Flowbot</span> 🤖 — I help with everything

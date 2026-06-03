@@ -53,6 +53,7 @@ const DEFAULT_SERVICENOW_CONFIG: ServiceNowConfig = {
   writebackReadyComment: 'DOR Met, proceed to dev',
   writebackReadyState: '2',
   webhookSecret: '',
+  additionalFields: [],
 };
 
 const DEFAULT_JIRA_CONFIG: JiraConfig = {

@@ -294,6 +294,7 @@ export async function reopenStopEventDecision(
 
 /** Maps a ServiceNow config from the API's snake_case shape to our TypeScript interface */
 function mapServiceNowFromApi(raw: Record<string, unknown>): ServiceNowConfig {
+  const rawExtra = Array.isArray(raw['additional_fields']) ? raw['additional_fields'] : [];
   return {
     instanceUrl: String(raw['instance_url'] ?? ''),
     username: String(raw['username'] ?? ''),
@@ -308,6 +309,10 @@ function mapServiceNowFromApi(raw: Record<string, unknown>): ServiceNowConfig {
     writebackReadyComment: String(raw['writeback_ready_comment'] ?? ''),
     writebackReadyState: String(raw['writeback_ready_state'] ?? '2'),
     webhookSecret: String(raw['webhook_secret'] ?? ''),
+    additionalFields: (rawExtra as Record<string, unknown>[]).map((f) => ({
+      fieldName: String(f['field_name'] ?? ''),
+      displayLabel: String(f['display_label'] ?? ''),
+    })),
   };
 }
 
@@ -327,6 +332,10 @@ function mapServiceNowToApi(config: ServiceNowConfig): Record<string, unknown> {
     writeback_ready_comment: config.writebackReadyComment,
     writeback_ready_state: config.writebackReadyState,
     webhook_secret: config.webhookSecret,
+    additional_fields: (config.additionalFields ?? []).map((f) => ({
+      field_name: f.fieldName,
+      display_label: f.displayLabel,
+    })),
   };
 }
 

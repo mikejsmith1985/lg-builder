@@ -85,6 +85,11 @@ export interface CreateWorkflowPayload {
 // ── System integration configuration types ────────────────────────────────
 
 /** Connection and polling settings for the ServiceNow ticket source */
+export interface ServiceNowAdditionalField {
+  fieldName: string;
+  displayLabel: string;
+}
+
 export interface ServiceNowConfig {
   instanceUrl: string;
   username: string;
@@ -100,6 +105,7 @@ export interface ServiceNowConfig {
   writebackReadyComment: string;
   writebackReadyState: string;
   webhookSecret: string;
+  additionalFields: ServiceNowAdditionalField[];
 }
 
 /** ServiceNow table field metadata used to render PO-friendly mapping dropdowns */
