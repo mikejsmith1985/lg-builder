@@ -1402,3 +1402,30 @@ class PlaybookDraftRequest(BaseModel):
     worker_agent_ids: list[str] = Field(
         default_factory=list, description="Ordered list of registered worker agent ids — the steps."
     )
+
+
+# ── Playbook run (Phase 7: wire + monitor) ─────────────────────────────────────
+
+
+class PlaybookRunRequest(BaseModel):
+    """A sample input to run a playbook against (offline where possible)."""
+
+    sample_input: dict[str, Any] = Field(default_factory=dict)
+
+
+class PlaybookStepRunResponse(BaseModel):
+    """The outcome of one playbook step in a run trace."""
+
+    agent_id: str
+    name: str
+    status: str = Field(..., description="ran | skipped | error")
+    summary: str = ""
+    output: dict[str, Any] | None = None
+
+
+class PlaybookRunResponse(BaseModel):
+    """The trace of running a playbook — the console's monitoring view of a run."""
+
+    playbook_id: str
+    completed: bool = Field(..., description="True when every step ran (no step skipped or errored).")
+    steps: list[PlaybookStepRunResponse] = Field(default_factory=list)

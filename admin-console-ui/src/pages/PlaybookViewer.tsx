@@ -6,8 +6,39 @@
 // the library holds Playbook #1 — the live SDLC flow. Authoring playbooks arrives in a later phase.
 
 import { useEffect, useState } from 'react';
-import { getPlaybooks, getAgents, draftPlaybook, createPlaybook, deletePlaybook } from '../api/client';
-import type { Playbook, PlaybookNode, AgentRecord, PlaybookDraftInput } from '../types';
+import { getPlaybooks, getAgents, draftPlaybook, createPlaybook, deletePlaybook, runPlaybook } from '../api/client';
+import type { Playbook, PlaybookNode, AgentRecord, PlaybookDraftInput, PlaybookRun } from '../types';
+
+// ── Run trace (monitoring view) ─────────────────────────────────────────────
+
+const STEP_STATUS_STYLES: Record<string, string> = {
+  ran: 'border-emerald-400/30 bg-emerald-400/10 text-emerald-300',
+  skipped: 'border-amber-400/30 bg-amber-400/10 text-amber-300',
+  error: 'border-rose-400/30 bg-rose-400/10 text-rose-300',
+};
+
+/** Renders a playbook run as an ordered, per-step trace — the console's monitoring view of a run. */
+function RunTrace({ run }: { run: PlaybookRun }) {
+  return (
+    <div className="space-y-2">
+      <div className="text-xs font-semibold uppercase tracking-wider text-gray-500">
+        Run trace {run.completed ? '— all steps ran' : '— some steps need a live connector'}
+      </div>
+      {run.steps.map((step, index) => (
+        <div key={`${step.agentId}-${index}`} className={`rounded-lg border px-3 py-2 text-sm ${STEP_STATUS_STYLES[step.status] ?? ''}`}>
+          <div className="flex items-center justify-between gap-2">
+            <span className="font-medium">{index + 1}. {step.name}</span>
+            <span className="text-[10px] uppercase tracking-wider">{step.status}</span>
+          </div>
+          {step.summary && <p className="mt-0.5 text-xs opacity-90">{step.summary}</p>}
+          {step.output && (
+            <pre className="mt-1 text-[11px] text-gray-300 overflow-x-auto">{JSON.stringify(step.output, null, 2)}</pre>
+          )}
+        </div>
+      ))}
+    </div>
+  );
+}
 
 // ── Node rendering ────────────────────────────────────────────────────────────
 
@@ -289,6 +320,25 @@ export default function PlaybookViewer() {
 
   const selected = playbooks.find((playbook) => playbook.playbookId === selectedId) ?? null;
 
+  const [run, setRun] = useState<PlaybookRun | null>(null);
+  const [isRunning, setIsRunning] = useState(false);
+
+  async function handleRun(playbook: Playbook) {
+    setIsRunning(true);
+    setRun(null);
+    setLoadError(null);
+    try {
+      setRun(await runPlaybook(playbook.playbookId, {
+        title: 'Add CSV export to the reports page',
+        description: 'As an analyst I want to export reports to CSV so I can share them.',
+      }));
+    } catch (runError) {
+      setLoadError(runError instanceof Error ? runError.message : 'Run failed.');
+    } finally {
+      setIsRunning(false);
+    }
+  }
+
   async function handleDelete(playbook: Playbook) {
     if (!window.confirm(`Delete playbook "${playbook.name}"?`)) return;
     setLoadError(null);
@@ -336,7 +386,7 @@ export default function PlaybookViewer() {
               return (
                 <button
                   key={playbook.playbookId}
-                  onClick={() => setSelectedId(playbook.playbookId)}
+                  onClick={() => { setSelectedId(playbook.playbookId); setRun(null); }}
                   className={[
                     'w-full text-left px-4 py-3 rounded-lg border transition-colors',
                     isActive
@@ -374,14 +424,23 @@ export default function PlaybookViewer() {
               <div className="space-y-5">
                 <div className="flex items-start justify-between gap-3">
                   <h2 className="text-lg font-semibold text-gray-100">{selected.name}</h2>
-                  {!selected.isBuiltin && (
+                  <div className="flex gap-2 shrink-0">
                     <button
-                      onClick={() => handleDelete(selected)}
-                      className="shrink-0 text-sm px-3 py-1.5 rounded-lg border border-rose-500/40 text-rose-300 hover:border-rose-400"
+                      onClick={() => handleRun(selected)}
+                      disabled={isRunning}
+                      className="text-sm px-3 py-1.5 rounded-lg border border-emerald-500/40 text-emerald-300 hover:border-emerald-400 disabled:opacity-50"
                     >
-                      Delete
+                      {isRunning ? 'Running…' : 'Run (offline)'}
                     </button>
-                  )}
+                    {!selected.isBuiltin && (
+                      <button
+                        onClick={() => handleDelete(selected)}
+                        className="text-sm px-3 py-1.5 rounded-lg border border-rose-500/40 text-rose-300 hover:border-rose-400"
+                      >
+                        Delete
+                      </button>
+                    )}
+                  </div>
                 </div>
                 <div className="bg-cyan-400/5 border border-cyan-400/20 rounded-xl px-4 py-3">
                   <div className="text-xs font-semibold uppercase tracking-wider text-cyan-400 mb-1">
@@ -393,6 +452,7 @@ export default function PlaybookViewer() {
                 <div className="bg-gray-900/40 border border-gray-800 rounded-xl p-6 overflow-x-auto">
                   <PlaybookGraph playbook={selected} />
                 </div>
+                {run && run.playbookId === selected.playbookId && <RunTrace run={run} />}
               </div>
             ) : (
               <div className="text-sm text-gray-400">No playbooks are registered yet.</div>

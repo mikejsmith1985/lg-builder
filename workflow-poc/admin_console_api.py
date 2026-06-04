@@ -80,6 +80,8 @@ from admin_console_api_models import (
     PipelineWorkItemResponse,
     PlaybookResponse,
     PlaybookDraftRequest,
+    PlaybookRunRequest,
+    PlaybookRunResponse,
     AgentRecordRequest,
     AgentRecordResponse,
     AgentTestRequest,
@@ -94,6 +96,7 @@ import uuid
 from agent_registry import AgentIoContract, AgentRecord
 from agent_test_runner import run_agent_offline
 from playbook_builder import build_linear_playbook
+from playbook_runner import run_playbook
 from admin_console_models import (
     ActionStep,
     AdminConsoleConfig,
@@ -3614,6 +3617,24 @@ async def delete_playbook(playbook_id: str, store: StoreDep) -> None:
     if existing.is_builtin:
         raise HTTPException(status_code=400, detail="Built-in playbooks cannot be deleted.")
     store.delete_playbook(playbook_id)
+
+
+@app.post("/api/playbooks/{playbook_id}/run", response_model=PlaybookRunResponse)
+async def run_playbook_endpoint(
+    playbook_id: str, request: PlaybookRunRequest, store: StoreDep
+) -> PlaybookRunResponse:
+    """Run a playbook over the registry against a sample input and return the run trace.
+
+    This wires the supervisor's workforce together: each agent step is executed in order. The
+    analytical workers run offline (no credentials); connector-backed steps are honestly reported as
+    skipped here and run live when a credentialed session injects their executors. 404 if absent.
+    """
+    logger.info("POST /api/playbooks/%s/run", playbook_id)
+    playbook = store.get_playbook(playbook_id)
+    if playbook is None:
+        raise HTTPException(status_code=404, detail=f"Playbook '{playbook_id}' not found.")
+    run = run_playbook(playbook, request.sample_input, store.list_agent_records())
+    return PlaybookRunResponse(**run.to_dict())
 
 
 # ── Agent registry (Agent Builder) ────────────────────────────────────────────

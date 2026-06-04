@@ -2191,3 +2191,59 @@ def test_builtin_playbook_cannot_be_deleted(test_client_and_store):
     """GIVEN Playbook #1 WHEN deleting it THEN the API protects it (400)."""
     api_client, _store = test_client_and_store
     assert api_client.delete("/api/playbooks/playbook_1_sdlc").status_code == 400
+
+
+# ── Playbook run (Phase 7: wire + monitor) ─────────────────────────────────────
+
+_RUN_SAMPLE = {"title": "Add CSV export", "description": "As an analyst I want CSV export."}
+
+
+def test_end_to_end_draft_approve_run(test_client_and_store):
+    """The whole chain: draft a playbook of offline workers, approve it, then run it over the registry."""
+    api_client, _store = test_client_and_store
+    spec = {
+        "name": "Readiness + clarify",
+        "trigger": "Run me to check readiness and ask questions.",
+        "worker_agent_ids": ["worker_validator", "worker_gap"],
+    }
+
+    # Draft (preview) — not saved.
+    assert api_client.post("/api/playbooks/draft", json=spec).status_code == 200
+    # Approve (save).
+    created = api_client.post("/api/playbooks", json=spec)
+    assert created.status_code == 201
+    playbook_id = created.json()["playbook_id"]
+
+    # Run it over the registry.
+    run = api_client.post(f"/api/playbooks/{playbook_id}/run", json={"sample_input": _RUN_SAMPLE})
+    assert run.status_code == 200
+    body = run.json()
+    assert body["completed"] is True
+    statuses = [(s["agent_id"], s["status"]) for s in body["steps"]]
+    assert statuses == [("worker_validator", "ran"), ("worker_gap", "ran")]
+
+
+def test_run_builtin_playbook_one_skips_connectors_offline(test_client_and_store):
+    """Running Playbook #1 offline runs the analytical steps and honestly skips the connector steps."""
+    api_client, _store = test_client_and_store
+    run = api_client.post("/api/playbooks/playbook_1_sdlc/run", json={"sample_input": _RUN_SAMPLE})
+    assert run.status_code == 200
+    by_agent = {s["agent_id"]: s["status"] for s in run.json()["steps"]}
+    assert by_agent["worker_validator"] == "ran"
+    assert by_agent["worker_intake"] == "skipped"
+    assert run.json()["completed"] is False
+
+
+def test_run_unknown_playbook_returns_404(test_client_and_store):
+    api_client, _store = test_client_and_store
+    assert api_client.post("/api/playbooks/nope/run", json={"sample_input": {}}).status_code == 404
+
+
+def test_test_gap_agent_runs_offline(test_client_and_store):
+    """GIVEN the gap worker WHEN tested offline THEN it generates questions (covers the missing_criteria fix)."""
+    api_client, _store = test_client_and_store
+    response = api_client.post("/api/agents/worker_gap/test", json={"sample_input": _RUN_SAMPLE})
+    assert response.status_code == 200
+    body = response.json()
+    assert body["ran"] is True
+    assert "questions" in (body["output"] or {})

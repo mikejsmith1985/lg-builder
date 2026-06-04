@@ -65,12 +65,21 @@ vi.mock('../api/client', () => {
       edges: [{ source: 'step_0', target: 'done', label: '' }],
     },
   };
+  const runTrace = {
+    playbookId: 'playbook_1_sdlc',
+    completed: false,
+    steps: [
+      { agentId: 'worker_intake', name: 'Intake Normalizer', status: 'skipped', summary: 'Needs a live connector.', output: null },
+      { agentId: 'worker_validator', name: 'Definition-of-Ready Validator', status: 'ran', summary: 'Definition of Ready: NOT READY.', output: { is_ready: false } },
+    ],
+  };
   return {
     getPlaybooks: vi.fn().mockResolvedValue([playbook]),
     getAgents: vi.fn().mockResolvedValue([worker]),
     draftPlaybook: vi.fn().mockResolvedValue(draft),
     createPlaybook: vi.fn().mockResolvedValue({ ...draft, playbookId: 'playbook_saved' }),
     deletePlaybook: vi.fn().mockResolvedValue(undefined),
+    runPlaybook: vi.fn().mockResolvedValue(runTrace),
   };
 });
 
@@ -124,5 +133,19 @@ describe('PlaybookViewer', () => {
     // Approve → save to library.
     fireEvent.click(screen.getByRole('button', { name: 'Approve & save to library' }));
     await waitFor(() => expect(client.createPlaybook).toHaveBeenCalled());
+  });
+
+  it('runs a playbook and renders the per-step trace (monitoring view)', async () => {
+    render(<PlaybookViewer />);
+    await screen.findByText(PLAYBOOK_TRIGGER);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Run (offline)' }));
+
+    // The trace shows each step with its status.
+    await screen.findByText(/Run trace/);
+    expect(screen.getByText('1. Intake Normalizer')).toBeInTheDocument();
+    expect(screen.getByText('skipped')).toBeInTheDocument();
+    expect(screen.getByText('2. Definition-of-Ready Validator')).toBeInTheDocument();
+    expect(screen.getByText('ran')).toBeInTheDocument();
   });
 });

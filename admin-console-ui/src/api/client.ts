@@ -47,6 +47,8 @@ import type {
   PlaybookNode,
   PlaybookEdge,
   PlaybookDraftInput,
+  PlaybookRun,
+  PlaybookStepRun,
   AgentRecord,
   AgentRecordInput,
   AgentTestResult,
@@ -1563,4 +1565,29 @@ export async function deletePlaybook(playbookId: string): Promise<void> {
   } catch (error) {
     throw new Error(buildUserFriendlyErrorMessage(error));
   }
+}
+
+/** Runs a playbook over the registry against a sample input and returns the run trace. */
+export async function runPlaybook(
+  playbookId: string,
+  sampleInput: Record<string, unknown>,
+): Promise<PlaybookRun> {
+  const response = await httpClient.post<Record<string, unknown>>(
+    `/playbooks/${encodeURIComponent(playbookId)}/run`,
+    { sample_input: sampleInput },
+  );
+  const data = response.data;
+  return {
+    playbookId: String(data['playbook_id'] ?? ''),
+    completed: Boolean(data['completed']),
+    steps: Array.isArray(data['steps'])
+      ? (data['steps'] as Record<string, unknown>[]).map((raw) => ({
+          agentId: String(raw['agent_id'] ?? ''),
+          name: String(raw['name'] ?? ''),
+          status: (raw['status'] as PlaybookStepRun['status']) ?? 'skipped',
+          summary: String(raw['summary'] ?? ''),
+          output: (raw['output'] as Record<string, unknown> | null) ?? null,
+        }))
+      : [],
+  };
 }

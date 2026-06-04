@@ -579,3 +579,19 @@ export interface PlaybookDraftInput {
   description: string;
   workerAgentIds: string[];
 }
+
+/** The outcome of one playbook step in a run trace. */
+export interface PlaybookStepRun {
+  agentId: string;
+  name: string;
+  status: 'ran' | 'skipped' | 'error';
+  summary: string;
+  output: Record<string, unknown> | null;
+}
+
+/** The trace of running a playbook — the monitoring view of a run. */
+export interface PlaybookRun {
+  playbookId: string;
+  completed: boolean;
+  steps: PlaybookStepRun[];
+}

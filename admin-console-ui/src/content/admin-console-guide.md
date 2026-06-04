@@ -356,6 +356,14 @@ draft a playbook for you in plain English and save it once you approve. Generate
 can be deleted; built-ins (Playbook #1) are protected. Generated playbooks are linear
 sequences for now; branching flows like Playbook #1 stay built-in until generation widens.
 
+**Run a playbook** with **Run (offline)** to see it execute over the agent workforce: the
+console shows a per-step **trace** — which agents ran, were skipped, or errored, with each
+one's result. The analytical workers (Definition-of-Ready validation, gap questions) run
+right there with no credentials; connector-backed steps (ServiceNow intake, Jira create)
+are honestly marked *skipped* offline and run for real when the live connectors are wired in
+a credentialed deployment. This is how the Supervisor, the registry, and the playbooks come
+together — the same runner drives the offline trace here and the live flow in production.
+
 ### Agent Builder (`/agents`)
 
 The workforce. Agents are the single-purpose units the Supervisor routes work to —

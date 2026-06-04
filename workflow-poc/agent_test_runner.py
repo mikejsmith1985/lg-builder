@@ -56,7 +56,7 @@ def run_agent_offline(agent_id: str, sample_input: dict[str, Any]) -> dict[str, 
             from validator_logic import RuleBasedRequirementsValidator
 
             validation = RuleBasedRequirementsValidator().evaluate_ticket(title, description)
-            missing_criteria = list(validation.missing_requirements)
+            missing_criteria = list(validation.missing_criteria)
         questions = RequirementsGapQuestionGenerator().generate_questions(
             title, description, missing_criteria
         )
