@@ -2680,8 +2680,10 @@ async def update_runtime_config(
     runtime_dict = runtime_request.model_dump()
     incoming_credential = (runtime_dict.get("ai_runtime") or {}).get("credential_reference") or ""
 
-    if incoming_credential == _STORED_KEY_SENTINEL:
-        # Frontend is signalling "keep the existing key" — restore it from the DB.
+    if incoming_credential in ("", _STORED_KEY_SENTINEL):
+        # "Keep the existing key." Both the explicit sentinel AND an empty field mean "don't touch
+        # the stored key" — a partial runtime save (e.g. Flowbot changing only the model) leaves the
+        # key field blank, and that must NOT silently wipe the user's persisted key. Preserve it.
         runtime_dict["ai_runtime"]["credential_reference"] = active_config.runtime.ai_runtime.credential_reference
     elif (
         incoming_credential

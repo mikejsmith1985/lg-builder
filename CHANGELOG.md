@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **[RUNTIME] Per-user AI key silently wiped on partial runtime saves** — Saving the runtime config with a **blank** `credential_reference` (which Flowbot does whenever it changes only the model, and which any partial save can do) overwrote the user's stored API key with an empty value — so the runner lost the key and the gap/validation agents silently fell back to canned `gap_logic.py` questions instead of LLM-generated ones. `update_runtime_config` only preserved the stored key when the exact `__KEY_STORED__` sentinel was sent; an empty field fell through and clobbered it. Fix: treat an **empty** incoming credential the same as the sentinel — "keep what's stored" — so a partial save (model change, Flowbot tweak) can never wipe the persisted key. Found by dogfooding: a real ServiceNow ticket surfaced canned (non-LLM) HITL questions, traced to the key not persisting. Regression test added for the empty-key save path; full API suite (135) green.
+
 ### Changed
 - **[BRAND] Renamed & reclassified the app as LG-Builder** — what was presented as a "Workflow Admin Console" is, in truth, **an agentic software-delivery pipeline built on LangGraph**: it watches a System of Record, gates work through HITL (DoR), hands ready work to an AI coding agent, enforces human review before merge, observes production, and loops defects back through the pipeline. The console is the dashboard/connector-config surface; the LangGraph agents in `/workflow-poc` are the product. Updated the UI title/header/footer (`Workflow Admin Console`/`DBAI Console` → `LG-Builder`), the browser tab title, and the README to classify it accurately. (Internal module/deploy identifiers like `dbai-poc` are deliberately left unchanged — this is branding, not an infra rename.)
 

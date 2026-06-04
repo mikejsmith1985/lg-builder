@@ -1822,6 +1822,35 @@ def test_put_runtime_sentinel_preserves_existing_stored_key(test_client_and_stor
     assert saved_after_second.runtime.ai_runtime.credential_reference == stored_obfuscated
 
 
+def test_put_runtime_empty_credential_preserves_existing_stored_key(test_client_and_store):
+    """GIVEN a raw key already saved in the DB
+    WHEN saving runtime config with an EMPTY credential_reference (e.g. Flowbot changes the model
+    without re-sending the key, or any partial save) THEN the existing stored key is preserved — not
+    silently wiped. Regression guard for the per-user AI key not persisting across runtime edits."""
+    api_client, store = test_client_and_store
+    raw_key = "KeyThatMustSurvive789"
+    # First save — persist the raw key (obfuscated).
+    first_payload = _build_runtime_payload()
+    first_payload["ai_runtime"]["credential_reference"] = raw_key
+    api_client.put("/api/config/runtime", json=first_payload)
+    stored_obfuscated = store.get_active_config().runtime.ai_runtime.credential_reference
+    assert stored_obfuscated.startswith("RAW_KEY:")
+
+    # Second save — model changed, key field left EMPTY (the real-world Flowbot/partial-save case
+    # that was wiping the key).
+    empty_payload = _build_runtime_payload()
+    empty_payload["ai_runtime"]["credential_reference"] = ""
+    empty_payload["ai_runtime"]["model_name"] = "claude-sonnet-4.5"
+    response = api_client.put("/api/config/runtime", json=empty_payload)
+    assert response.status_code == 200
+
+    saved = store.get_active_config()
+    # The key must survive untouched …
+    assert saved.runtime.ai_runtime.credential_reference == stored_obfuscated
+    # … and the intended model change must still apply.
+    assert saved.runtime.ai_runtime.model_name == "claude-sonnet-4.5"
+
+
 def test_test_ai_with_stored_sentinel_resolves_from_db(test_client_and_store):
     """GIVEN a raw key already stored in the DB
     WHEN the test-ai endpoint receives __KEY_STORED__ as credential_reference
