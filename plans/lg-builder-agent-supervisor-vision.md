@@ -48,6 +48,26 @@ words; the LLM turns words into correct, reviewable code.
 - **Flowbot** — entry point for authoring both agents and playbooks (English → generated record/code →
   view → approve → library).
 
+## Agents ↔ Playbooks — no hard link; Flowbot cross-references at authoring time
+
+**No physical linkage.** We do **not** store "Playbook X uses Agents A/B/C" as a relationship or
+constraint — that just re-introduces the manual wiring we're removing. At **runtime the supervisor routes
+to agents by their `description`**; LangGraph decides which agents apply to a given task. Let it.
+
+**Cross-awareness lives in Flowbot, not the data model.** Flowbot reads the **whole registry** (every agent
++ every playbook) as context while authoring, which gives both directions for free:
+- **Playbook generator → gap detection:** when a generated flow implies an agent that doesn't exist yet
+  (e.g. a DoD gate), Flowbot surfaces it — *"this needs a DoD agent you don't have; create it?"* — and can
+  author it inline. Authoring a playbook *discovers* the agents it needs.
+- **Agent builder → playbook-as-context:** point Flowbot at a playbook and the agent it builds is shaped to
+  fit that flow's expectations (its inputs/outputs and when it's invoked).
+
+**Optional, non-enforced (skip unless wanted):** a playbook may *display* a soft, suggested "agents it
+tends to use" hint for UX/observability — derived, never a constraint, never read at runtime.
+
+Net: **runtime = LangGraph/supervisor decides which agent when; authoring = Flowbot cross-references agents
+and playbooks for you.** No foreign key required.
+
 ## What to KEEP vs STRIP (read before deleting anything)
 
 **STRIP (the workflow *builder*, not the wiring):**
