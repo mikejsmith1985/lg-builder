@@ -42,6 +42,7 @@ from admin_console_models import (
 )
 from schemas import BuildState, ProductionState
 from workflow_template_catalog import build_builtin_templates
+from agent_registry import AgentRecord, build_builtin_agents
 
 
 DEFAULT_ADMIN_CONSOLE_STORAGE_DIRECTORY = ".workflow_admin"
@@ -76,6 +77,9 @@ class AdminConsoleStore:
         # Seed (and refresh) the built-in gallery templates on every cold start so a
         # redeploy always carries the latest template definitions. This is idempotent.
         self.seed_builtin_templates()
+        # Likewise seed the built-in agent registry (the existing code agents as records) so the
+        # supervisor always has the current workforce to route over. Idempotent across restarts.
+        self.seed_builtin_agents()
 
     def _initialize_database(self) -> None:
         with closing(sqlite3.connect(self.database_path)) as database_connection:
@@ -244,6 +248,24 @@ class AdminConsoleStore:
                     description TEXT NOT NULL,
                     icon TEXT NOT NULL,
                     config_json TEXT NOT NULL,
+                    is_builtin INTEGER NOT NULL DEFAULT 1,
+                    created_at TEXT NOT NULL
+                )
+                """
+            )
+            # The agent registry — one row per agent record. The full record (including the
+            # system prompt, model, connectors, io_contract, and rails) lives in record_json; the
+            # promoted name/kind/is_builtin columns exist only for ordering and kind filtering.
+            # Using a single JSON blob (rather than a column per field) means new record fields are
+            # a pure data change — no ALTER TABLE — so older databases never silently drop a field.
+            database_connection.execute(
+                """
+                CREATE TABLE IF NOT EXISTS agent_records (
+                    agent_id TEXT PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    kind TEXT NOT NULL,
+                    description TEXT NOT NULL,
+                    record_json TEXT NOT NULL,
                     is_builtin INTEGER NOT NULL DEFAULT 1,
                     created_at TEXT NOT NULL
                 )
@@ -1391,6 +1413,96 @@ class AdminConsoleStore:
         """Seed (and refresh) the built-in template catalog. Idempotent across restarts."""
         for builtin_template in build_builtin_templates():
             self.upsert_workflow_template(builtin_template)
+
+    # ── Agent registry ──────────────────────────────────────────────────────────
+
+    def upsert_agent_record(self, record: AgentRecord) -> None:
+        """Store or replace an agent record, keyed by agent_id.
+
+        Built-in records are re-seeded on every cold start, so an upsert (rather than
+        insert-or-ignore) keeps their definitions in sync with the latest catalog.
+        """
+        record_json = json.dumps(record.to_dict(), sort_keys=True)
+        with closing(sqlite3.connect(self.database_path)) as database_connection:
+            database_connection.execute(
+                """
+                INSERT INTO agent_records (
+                    agent_id, name, kind, description, record_json, is_builtin, created_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(agent_id) DO UPDATE SET
+                    name = excluded.name,
+                    kind = excluded.kind,
+                    description = excluded.description,
+                    record_json = excluded.record_json,
+                    is_builtin = excluded.is_builtin
+                """,
+                (
+                    record.agent_id,
+                    record.name,
+                    record.kind,
+                    record.description,
+                    record_json,
+                    int(record.is_builtin),
+                    record.created_at,
+                ),
+            )
+            database_connection.commit()
+
+    def list_agent_records(self) -> list[AgentRecord]:
+        """Return all agent records, built-in records first, then by kind and name."""
+        with closing(sqlite3.connect(self.database_path)) as database_connection:
+            selected_rows = database_connection.execute(
+                """
+                SELECT record_json FROM agent_records
+                ORDER BY is_builtin DESC, kind ASC, name ASC
+                """
+            ).fetchall()
+        return [self._deserialize_agent_record_row(row) for row in selected_rows]
+
+    def list_agent_records_by_kind(self, kind: str) -> list[AgentRecord]:
+        """Return the agent records of a single kind ('watcher' or 'worker'), name-ordered."""
+        with closing(sqlite3.connect(self.database_path)) as database_connection:
+            selected_rows = database_connection.execute(
+                """
+                SELECT record_json FROM agent_records
+                WHERE kind = ?
+                ORDER BY is_builtin DESC, name ASC
+                """,
+                (kind,),
+            ).fetchall()
+        return [self._deserialize_agent_record_row(row) for row in selected_rows]
+
+    def get_agent_record(self, agent_id: str) -> AgentRecord | None:
+        """Return a single agent record by id, or None when no such record exists."""
+        with closing(sqlite3.connect(self.database_path)) as database_connection:
+            selected_row = database_connection.execute(
+                "SELECT record_json FROM agent_records WHERE agent_id = ?",
+                (agent_id,),
+            ).fetchone()
+        if selected_row is None:
+            return None
+        return self._deserialize_agent_record_row(selected_row)
+
+    def delete_agent_record(self, agent_id: str) -> bool:
+        """Remove an agent record by id. Returns True when a row was actually deleted."""
+        with closing(sqlite3.connect(self.database_path)) as database_connection:
+            deletion_cursor = database_connection.execute(
+                "DELETE FROM agent_records WHERE agent_id = ?",
+                (agent_id,),
+            )
+            database_connection.commit()
+        return deletion_cursor.rowcount > 0
+
+    def _deserialize_agent_record_row(self, row: tuple) -> AgentRecord:
+        """Rehydrate an AgentRecord from its stored record_json blob (the source of truth)."""
+        (record_json,) = row
+        return AgentRecord.from_dict(json.loads(record_json))
+
+    def seed_builtin_agents(self) -> None:
+        """Seed (and refresh) the built-in agent registry. Idempotent across restarts."""
+        for builtin_agent in build_builtin_agents():
+            self.upsert_agent_record(builtin_agent)
 
     def apply_workflow_template(self, template_id: str) -> AdminConsoleConfig:
         """Apply a template to the active configuration and return the merged result.
