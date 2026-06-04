@@ -42,7 +42,7 @@ import json
 import logging
 import os
 import time
-from urllib import error, request
+from urllib import error, parse, request
 
 logging.basicConfig(
     level=logging.INFO,
@@ -128,6 +128,28 @@ def _post_channel(data: dict) -> dict | None:
     except Exception as exc:
         logger.warning("POST /api/config/channels failed: %s", exc)
         return None
+
+
+def _delete_channel(channel_name: str) -> None:
+    """DELETE a notification channel by name; a 404 (not present) is a no-op success.
+
+    Used to make channel seeding converge: when a channel's correct settings are fixed
+    (e.g. the escalation channel must NOT fire on stop), we delete-then-recreate so an old,
+    mis-seeded row from a previous deploy is corrected rather than left as-is.
+    """
+    req = request.Request(
+        f"{ADMIN_API_BASE}/api/config/channels/{parse.quote(channel_name)}",
+        method="DELETE",
+    )
+    try:
+        with request.urlopen(req, timeout=15):
+            return
+    except error.HTTPError as http_error:
+        if http_error.code == 404:
+            return
+        logger.warning("DELETE /api/config/channels/%s returned %d", channel_name, http_error.code)
+    except Exception as exc:
+        logger.warning("DELETE /api/config/channels/%s failed: %s", channel_name, exc)
 
 
 def _env(key: str, default: str = "") -> str:
@@ -301,6 +323,13 @@ def _configure_notification_channels() -> None:
     adapter only fans out to enabled channels whose notify_on_stop is set, so without a
     primary poc-chat channel seeded here every checkpoint notification (including production
     verification) silently fell back to the console instead of reaching Discord (bug B1).
+
+    CRITICAL: the escalation channel must NOT have notify_on_stop. The HITL checkpoint adapter
+    fans out to EVERY notify_on_stop channel, so seeding the escalation channel with
+    notify_on_stop=True made every initial Definition-of-Ready question post twice (once per
+    channel). The escalation channel only carries SLA-breach escalations, which are delivered
+    through the dedicated escalation_channel_webhook_url path (set in conversation_policy), not
+    through the stop fan-out — so here it is seeded as escalation-only (notify_on_stop=False).
     """
     # ── Primary channel (poc-chat) — carries HITL checkpoint notifications ──────
     primary_webhook = _env("DISCORD_WEBHOOK_URL")
@@ -325,12 +354,17 @@ def _configure_notification_channels() -> None:
             "HITL checkpoint notifications will not reach Discord."
         )
 
-    # ── Escalation channel (poc-escalation-chat) — SLA escalations ─────────────
+    # ── Escalation channel (poc-escalation-chat) — SLA escalations ONLY ─────────
     escalation_webhook = _env("DISCORD_ESCALATION_WEBHOOK_URL")
     if not escalation_webhook:
         logger.info("DISCORD_ESCALATION_WEBHOOK_URL not set — skipping escalation channel config.")
         return
 
+    # Converge: delete any pre-existing row first so an old mis-seeded escalation channel
+    # (notify_on_stop=True, which double-posted every DoR question) is corrected on cold start
+    # rather than left as-is by the create-if-absent POST. This is the self-healing the operator
+    # expects — no manual UI cleanup to undo a previous deploy's bug.
+    _delete_channel("poc-escalation-chat")
     result = None
     try:
         result = _post_channel({
@@ -338,14 +372,17 @@ def _configure_notification_channels() -> None:
             "platform": "discord",
             "webhook_url": escalation_webhook,
             "is_enabled": True,
-            "notify_on_stop": True,
+            # Escalation-only: never fires on the HITL checkpoint (that is the primary channel's
+            # job). Avoids the duplicate DoR post. SLA escalations reach this channel via
+            # conversation_policy.escalation_channel_webhook_url, not the stop fan-out.
+            "notify_on_stop": False,
             "notify_on_complete": False,
-            "notify_on_error": True,
+            "notify_on_error": False,
         })
     except Exception as exc:
         logger.warning("Could not add escalation notification channel: %s", exc)
     if result:
-        logger.info("Escalation notification channel (poc-escalation-chat) configured.")
+        logger.info("Escalation notification channel (poc-escalation-chat) configured (escalation-only).")
 
 
 # ── Entry point ───────────────────────────────────────────────────────────────

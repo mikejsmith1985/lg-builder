@@ -46,6 +46,7 @@ def test_primary_poc_chat_channel_is_seeded_with_notify_on_stop(monkeypatch):
 def test_both_primary_and_escalation_channels_are_seeded(monkeypatch):
     """Both poc-chat and poc-escalation-chat are seeded when both webhooks are present."""
     posted = _capture_channels(monkeypatch)
+    monkeypatch.setattr(startup_configure, "_delete_channel", lambda name: None)
     monkeypatch.setenv("DISCORD_WEBHOOK_URL", "https://discord.test/primary")
     monkeypatch.setenv("DISCORD_ESCALATION_WEBHOOK_URL", "https://discord.test/escalation")
 
@@ -53,6 +54,28 @@ def test_both_primary_and_escalation_channels_are_seeded(monkeypatch):
 
     seeded_names = {c["channel_name"] for c in posted}
     assert seeded_names == {"poc-chat", "poc-escalation-chat"}, f"got {seeded_names}"
+
+
+def test_escalation_channel_is_escalation_only_not_notify_on_stop(monkeypatch):
+    """GIVEN both webhooks WHEN channels are seeded THEN the escalation channel is escalation-only
+    (notify_on_stop False) so the HITL checkpoint adapter does not fan the DoR question to it —
+    the cause of the duplicate Discord post. The primary channel keeps notify_on_stop True."""
+    posted = _capture_channels(monkeypatch)
+    deleted: list[str] = []
+    monkeypatch.setattr(startup_configure, "_delete_channel", lambda name: deleted.append(name))
+    monkeypatch.setenv("DISCORD_WEBHOOK_URL", "https://discord.test/primary")
+    monkeypatch.setenv("DISCORD_ESCALATION_WEBHOOK_URL", "https://discord.test/escalation")
+
+    startup_configure._configure_notification_channels()
+
+    escalation = next(c for c in posted if c["channel_name"] == "poc-escalation-chat")
+    assert escalation["notify_on_stop"] is False, "escalation channel must NOT fire on HITL stop"
+    assert escalation["notify_on_complete"] is False
+    assert escalation["notify_on_error"] is False
+    primary = next(c for c in posted if c["channel_name"] == "poc-chat")
+    assert primary["notify_on_stop"] is True, "primary channel still carries the HITL checkpoint"
+    # The escalation channel is converged (delete-then-recreate) so an old mis-seeded row is fixed.
+    assert "poc-escalation-chat" in deleted
 
 
 def test_no_primary_channel_seeded_without_webhook(monkeypatch):
