@@ -114,10 +114,9 @@ def _build_minimal_jira_content(summary_text: str) -> dict:
 
 
 @pytest.mark.asyncio
-async def test_orchestrator_persists_state_in_external_checkpointer():
-    """GIVEN a workflow run WHEN state updates THEN external checkpointer persists state."""
+async def test_orchestrator_persists_state_in_langgraph_checkpointer():
+    """GIVEN a workflow run WHEN it completes THEN the LangGraph checkpointer persists final state."""
     with tempfile.TemporaryDirectory() as temporary_directory:
-        state_checkpointer = FileStateCheckpointer(checkpoint_directory=temporary_directory)
         intake_service = StaticAsyncService(
             [
                 {
@@ -169,16 +168,17 @@ async def test_orchestrator_persists_state_in_external_checkpointer():
             validator_service=validator_service,
             gap_service=gap_service,
             jira_service=jira_service,
-            state_checkpointer=state_checkpointer,
         )
 
         execution_result = await workflow_orchestrator.run_workflow(ticket_identifier="INC100")
-        persisted_state = state_checkpointer.load_state(execution_result.run_id)
+        snapshot = await workflow_orchestrator.compiled_workflow_graph.aget_state(
+            {"configurable": {"thread_id": execution_result.run_id}}
+        )
+        persisted_ticket_state = snapshot.values["ticket_state"]
 
-        assert persisted_state is not None
-        assert persisted_state["workflow_status"] == "COMPLETED"
-        assert persisted_state["jira_issue_id"] == "INT-100"
-        assert persisted_state["jira_issue_url"].endswith("/INT-100")
+        assert persisted_ticket_state.workflow_status == WorkflowStatus.COMPLETED
+        assert persisted_ticket_state.jira_issue_id == "INT-100"
+        assert persisted_ticket_state.jira_issue_url.endswith("/INT-100")
 
 
 @pytest.mark.asyncio
@@ -705,27 +705,24 @@ async def test_orchestrator_keeps_completed_status_when_servicenow_writeback_fai
 @pytest.mark.asyncio
 async def test_orchestrator_transitions_to_error_status_when_service_fails():
     """GIVEN a downstream failure WHEN workflow runs THEN status transitions to ERROR."""
-    with tempfile.TemporaryDirectory() as temporary_directory:
-        workflow_orchestrator = LangGraphWorkflowOrchestrator(
-            intake_service=StaticAsyncService(
-                [
-                    {
-                        "success": False,
-                        "error_message": "ServiceNow API unavailable",
-                    }
-                ]
-            ),
-            validator_service=StaticAsyncService([]),
-            gap_service=StaticAsyncService([]),
-            jira_service=StaticAsyncService([]),
-            state_checkpointer=FileStateCheckpointer(checkpoint_directory=temporary_directory),
-        )
+    workflow_orchestrator = LangGraphWorkflowOrchestrator(
+        intake_service=StaticAsyncService(
+            [
+                {
+                    "success": False,
+                    "error_message": "ServiceNow API unavailable",
+                }
+            ]
+        ),
+        validator_service=StaticAsyncService([]),
+        gap_service=StaticAsyncService([]),
+        jira_service=StaticAsyncService([]),
+    )
 
-        execution_result = await workflow_orchestrator.run_workflow(ticket_identifier="INC103")
-        persisted_state = workflow_orchestrator.state_checkpointer.load_state(execution_result.run_id)
+    execution_result = await workflow_orchestrator.run_workflow(ticket_identifier="INC103")
 
-        assert execution_result.route_name == "error_path"
-        assert persisted_state["workflow_status"] == "ERROR"
+    assert execution_result.route_name == "error_path"
+    assert execution_result.ticket_state.workflow_status == WorkflowStatus.ERROR
 
 
 @pytest.mark.asyncio

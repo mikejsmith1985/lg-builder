@@ -14,13 +14,15 @@ import logging
 import os
 import sqlite3
 from contextlib import closing
-from typing import Any, Optional, Protocol, TypedDict
+from typing import Any, Optional, TypedDict
 from uuid import uuid4
 
 logger = logging.getLogger(__name__)
 
 from intake_logic import ServiceNowApiError
+from checkpointer_factory import build_workflow_serde
 from langgraph.checkpoint.base import BaseCheckpointSaver
+from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph import END, StateGraph
 from langgraph.types import Command, interrupt
 from hitl_coordinator import HITLCoordinator
@@ -67,16 +69,6 @@ from schemas import (
 )
 
 
-class ExternalStateCheckpointer(Protocol):
-    """Protocol for external state storage used by the orchestrator."""
-
-    def save_state(self, run_id: str, state_payload: dict[str, Any]) -> None:
-        """Persist workflow state for a run identifier."""
-
-    def load_state(self, run_id: str) -> Optional[dict[str, Any]]:
-        """Load persisted workflow state for a run identifier."""
-
-
 @dataclass
 class WorkflowExecutionResult:
     """Result metadata returned for each orchestration run or resume call."""
@@ -89,16 +81,19 @@ class WorkflowExecutionResult:
 
 
 class OrchestrationGraphState(TypedDict, total=False):
-    """State payload exchanged between nodes in the compiled LangGraph workflow."""
+    """State payload exchanged between nodes in the compiled LangGraph workflow.
+
+    Workflow-state persistence and the HITL pause are owned by LangGraph: state is checkpointed
+    per super-step under thread_id == run_id, and the pause uses the dynamic ``interrupt()``
+    primitive. There are therefore no hand-rolled pause/resume flags here — the framework tracks
+    whether a thread is suspended (``aget_state(...).next``) and resumes it with ``Command(resume)``.
+    """
 
     run_id: str
     ticket_state: TicketState
     route_name: str
-    is_interrupted: bool
-    interruption_checkpoint_id: Optional[str]
     intake_fetch_raw_data: bool
     intake_raw_ticket_payload: Optional[dict[str, Any]]
-    should_skip_intake: bool
 
 
 class FileStateCheckpointer:
@@ -209,7 +204,11 @@ class LangGraphWorkflowOrchestrator:
         validator_service: Any,
         gap_service: Any,
         jira_service: Any,
-        state_checkpointer: ExternalStateCheckpointer,
+        # Deprecated and unused: workflow-state persistence is owned entirely by the LangGraph
+        # checkpointer now. Accepted (and ignored) only so existing call sites keep constructing
+        # until it is removed in Phase 6 together with the FileStateCheckpointer/SQLiteStateCheckpointer
+        # classes (still used by the build/production orchestrators until they migrate).
+        state_checkpointer: Optional[Any] = None,
         hitl_coordinator: Optional[HITLCoordinator] = None,
         servicenow_outbound: Optional[Any] = None,
         observability_tracer: Optional[WorkflowObservabilityTracer] = None,
@@ -222,7 +221,6 @@ class LangGraphWorkflowOrchestrator:
         self.validator_service = validator_service
         self.gap_service = gap_service
         self.jira_service = jira_service
-        self.state_checkpointer = state_checkpointer
         self.hitl_coordinator = hitl_coordinator
         self.servicenow_outbound = servicenow_outbound
         self.observability_tracer = observability_tracer or WorkflowObservabilityTracer.from_environment()
@@ -237,11 +235,11 @@ class LangGraphWorkflowOrchestrator:
         self.connector_action_adapters: dict[str, ConnectorActionAdapter] = dict(
             connector_action_adapters or {}
         )
-        # Optional LangGraph-native checkpointer. When provided, the graph is compiled with it and
-        # every run is scoped to thread_id == run_id, so workflow state persists natively per
-        # super-step (durable execution). When absent, the graph compiles exactly as before — this
-        # keeps the refactor incremental and the no-checkpointer path byte-for-byte unchanged.
-        self.workflow_checkpointer = workflow_checkpointer
+        # LangGraph owns workflow-state persistence. A checkpointer is always present: production
+        # passes a durable one (SQLite/Postgres via build_checkpointer); when none is supplied
+        # (tests, single-process demos) we default to an in-memory saver so the graph is always
+        # compiled with one and every run is thread_id-scoped, suspended, and resumed natively.
+        self.workflow_checkpointer = workflow_checkpointer or InMemorySaver(serde=build_workflow_serde())
         self.compiled_workflow_graph = self._create_compiled_workflow_graph()
 
     def _record_log(
@@ -290,11 +288,8 @@ class LangGraphWorkflowOrchestrator:
                 "run_id": run_id,
                 "ticket_state": ticket_state,
                 "route_name": "error_path",
-                "is_interrupted": False,
-                "interruption_checkpoint_id": None,
                 "intake_fetch_raw_data": intake_fetch_raw_data,
                 "intake_raw_ticket_payload": intake_raw_ticket_payload,
-                "should_skip_intake": False,
             }
             final_graph_state = await self.compiled_workflow_graph.ainvoke(
                 initial_graph_state, config=self._build_thread_config(run_id)
@@ -302,7 +297,6 @@ class LangGraphWorkflowOrchestrator:
             return await self._finalize_invocation(run_id, final_graph_state)
         except Exception as workflow_error:
             self._set_error_state(ticket_state, error_phase="ORCHESTRATION", error_message=str(workflow_error))
-            await self._persist_state(run_id, ticket_state)
             self._emit_trace_event(
                 run_id,
                 "WORKFLOW_FAILED",
@@ -321,35 +315,24 @@ class LangGraphWorkflowOrchestrator:
         run_id: str,
         product_owner_response_text: str,
     ) -> WorkflowExecutionResult:
-        # Re-establish the trace ID context for the resumed run so LLM spans link to the same trace.
-        set_current_workflow_trace_id(run_id)
-        # Native path: resume the suspended thread in place with Command(resume=…). Legacy path
-        # (no checkpointer): load custom state, rebuild, and re-invoke the graph from the top.
-        if self.workflow_checkpointer is not None:
-            return await self._resume_workflow_native(run_id, product_owner_response_text)
-        return await self._resume_workflow_legacy(run_id, product_owner_response_text)
-
-    async def _resume_workflow_native(
-        self,
-        run_id: str,
-        product_owner_response_text: str,
-    ) -> WorkflowExecutionResult:
-        """Resume a natively-suspended run from its interrupt with the Product Owner's answer.
+        """Resume a suspended run from its interrupt with the Product Owner's answer.
 
         The graph thread (thread_id == run_id) is paused at the HITL pause node; passing
         ``Command(resume=answer)`` returns that answer from ``interrupt()`` and continues execution
         from that exact point — re-validating in-graph rather than replaying from the top. The
         clarification bookkeeping is applied inside the pause node when ``interrupt()`` returns.
         """
+        # Re-establish the trace ID context for the resumed run so LLM spans link to the same trace.
+        set_current_workflow_trace_id(run_id)
         thread_config = self._build_thread_config(run_id)
-        # Read the suspended state purely to emit the same resume observability the legacy path did.
+        # Read the suspended state purely to emit resume observability with the right cycle/ticket.
         pre_resume_snapshot = await self.compiled_workflow_graph.aget_state(thread_config)
         pre_resume_ticket_state = pre_resume_snapshot.values.get("ticket_state")
         cycle_number = (
             pre_resume_ticket_state.clarification_round + 1 if pre_resume_ticket_state is not None else 1
         )
         resume_ticket_id = pre_resume_ticket_state.ticket_id if pre_resume_ticket_state is not None else run_id
-        logger.info("HITL native resume received for run_id=%s (cycle %d)", run_id, cycle_number)
+        logger.info("HITL resume received for run_id=%s (cycle %d)", run_id, cycle_number)
         self._emit_trace_event(
             run_id,
             "PO_RESPONSE_RECEIVED",
@@ -373,70 +356,7 @@ class LangGraphWorkflowOrchestrator:
             error_snapshot = await self.compiled_workflow_graph.aget_state(thread_config)
             ticket_state = error_snapshot.values.get("ticket_state") or self._create_initial_state(resume_ticket_id)
             self._set_error_state(ticket_state, error_phase="ORCHESTRATION", error_message=str(workflow_error))
-            await self._persist_state(run_id, ticket_state)
             self._emit_trace_event(run_id, "WORKFLOW_FAILED", "ORCHESTRATION", {"error_message": str(workflow_error)})
-            return WorkflowExecutionResult(run_id, "error_path", False, None, ticket_state)
-
-    async def _resume_workflow_legacy(
-        self,
-        run_id: str,
-        product_owner_response_text: str,
-    ) -> WorkflowExecutionResult:
-        """Legacy resume (no checkpointer): load custom state and re-invoke the graph from the top."""
-        persisted_state_payload = self.state_checkpointer.load_state(run_id)
-        if persisted_state_payload is None:
-            raise ValueError(f"No persisted workflow state found for run_id '{run_id}'.")
-
-        ticket_state = TicketState.model_validate(persisted_state_payload)
-        if ticket_state.workflow_status != WorkflowStatus.WAITING_PO_INPUT:
-            raise ValueError("Workflow is not in WAITING_PO_INPUT state and cannot be resumed.")
-
-        # Fold the answer into state (append, count the cycle, audit) — same bookkeeping the native
-        # path does inside the pause node when interrupt() returns.
-        self._apply_po_response_to_state(ticket_state, product_owner_response_text)
-        cycle_number = ticket_state.po_responses.count("---") + 1 if ticket_state.po_responses else 1
-        logger.info(
-            "HITL resume received for run_id=%s; po_responses length=%d",
-            run_id,
-            len(ticket_state.po_responses),
-        )
-        self._emit_trace_event(
-            run_id,
-            "PO_RESPONSE_RECEIVED",
-            "HITL",
-            {"cycle": cycle_number, "response_length": len(product_owner_response_text)},
-        )
-        self._emit_trace_event(run_id, "WORKFLOW_RESUMED", "HITL", {"has_po_response": bool(product_owner_response_text)})
-        self._record_log(
-            ticket_state.ticket_id, LOG_LEVEL_INFO, LOG_EVENT_WORKFLOW_RESUMED,
-            f"Workflow resumed — HITL cycle {cycle_number} PO response received "
-            f"({len(product_owner_response_text)} chars)",
-            detail={"cycle": cycle_number, "response_preview": product_owner_response_text[:300]},
-        )
-        try:
-            resume_graph_state: OrchestrationGraphState = {
-                "run_id": run_id,
-                "ticket_state": ticket_state,
-                "route_name": "error_path",
-                "is_interrupted": False,
-                "interruption_checkpoint_id": None,
-                "intake_fetch_raw_data": False,
-                "intake_raw_ticket_payload": None,
-                "should_skip_intake": True,
-            }
-            final_graph_state = await self.compiled_workflow_graph.ainvoke(
-                resume_graph_state, config=self._build_thread_config(run_id)
-            )
-            return await self._finalize_invocation(run_id, final_graph_state)
-        except Exception as workflow_error:
-            self._set_error_state(ticket_state, error_phase="ORCHESTRATION", error_message=str(workflow_error))
-            await self._persist_state(run_id, ticket_state)
-            self._emit_trace_event(
-                run_id,
-                "WORKFLOW_FAILED",
-                "ORCHESTRATION",
-                {"error_message": str(workflow_error)},
-            )
             return WorkflowExecutionResult(run_id, "error_path", False, None, ticket_state)
 
     async def _finalize_invocation(
@@ -446,15 +366,13 @@ class LangGraphWorkflowOrchestrator:
     ) -> WorkflowExecutionResult:
         """Turn a finished/suspended graph invocation into a WorkflowExecutionResult.
 
-        Handles all three terminal shapes uniformly for both run and resume:
-        - **Native interrupt** — the graph suspended at ``interrupt()`` (a ``__interrupt__`` marker
-          is present). The Review Queue checkpoint + PO notification are created here, exactly once
-          per suspension, via the shared ``_run_hitl_pause_phase`` (which also persists to the
-          custom checkpointer for belt-and-suspenders parity with the runner machinery).
-        - **Legacy interrupt** — the flag-based pause set ``is_interrupted`` and already created its
-          checkpoint inside the node; the graph ran to END.
-        - **Completion / failure** — ready path persists + logs success; anything else persists +
-          logs failure (unchanged from the original behavior, including the blocked path).
+        Two terminal shapes, for both run and resume:
+        - **Interrupt** — the graph suspended at ``interrupt()`` (a ``__interrupt__`` marker is
+          present). The Review Queue checkpoint + PO notification are created here, exactly once per
+          suspension, via the shared ``_run_hitl_pause_phase``. LangGraph has already persisted the
+          suspended workflow state under the run's thread_id.
+        - **Completion / failure** — the ready path logs success; anything else (including the
+          blocked path) logs failure. The final state is already persisted by the checkpointer.
         """
         native_interrupt = final_graph_state.get("__interrupt__")
         if native_interrupt:
@@ -476,11 +394,8 @@ class LangGraphWorkflowOrchestrator:
 
         finalized_ticket_state = final_graph_state["ticket_state"]
         finalized_route_name = final_graph_state.get("route_name", "error_path")
-        was_interrupted = final_graph_state.get("is_interrupted", False)
-        final_checkpoint_id = final_graph_state.get("interruption_checkpoint_id")
 
         if finalized_route_name == "ready_path":
-            await self._persist_state(run_id, finalized_ticket_state)
             self._emit_trace_event(run_id, "WORKFLOW_COMPLETED", "ORCHESTRATION", {"route": "ready_path"})
             self._record_log(
                 finalized_ticket_state.ticket_id, LOG_LEVEL_SUCCESS, LOG_EVENT_WORKFLOW_COMPLETED,
@@ -488,15 +403,7 @@ class LangGraphWorkflowOrchestrator:
                 detail={"jira_id": finalized_ticket_state.jira_issue_id,
                         "jira_url": finalized_ticket_state.jira_issue_url},
             )
-        elif was_interrupted:
-            self._emit_trace_event(
-                run_id,
-                "WORKFLOW_INTERRUPTED",
-                "ORCHESTRATION",
-                {"route": "not_ready_path", "checkpoint_id": final_checkpoint_id},
-            )
         else:
-            await self._persist_state(run_id, finalized_ticket_state)
             self._emit_trace_event(run_id, "WORKFLOW_FAILED", "ORCHESTRATION", {"route": finalized_route_name})
             self._record_log(
                 finalized_ticket_state.ticket_id, LOG_LEVEL_ERROR, LOG_EVENT_WORKFLOW_FAILED,
@@ -507,8 +414,8 @@ class LangGraphWorkflowOrchestrator:
         return WorkflowExecutionResult(
             run_id=run_id,
             route_name=finalized_route_name,
-            is_interrupted=was_interrupted,
-            checkpoint_id=final_checkpoint_id,
+            is_interrupted=False,
+            checkpoint_id=None,
             ticket_state=finalized_ticket_state,
         )
 
@@ -608,11 +515,9 @@ class LangGraphWorkflowOrchestrator:
         workflow_graph.add_edge(ACTION_STEPS_NODE_NAME, END)
         workflow_graph.add_edge("error_node", END)
         workflow_graph.add_edge("blocked_node", END)
-        # Compile WITH the LangGraph checkpointer when one is wired, so state is persisted
-        # automatically per super-step under the run's thread_id. Without one, compile as before.
-        if self.workflow_checkpointer is not None:
-            return workflow_graph.compile(checkpointer=self.workflow_checkpointer)
-        return workflow_graph.compile()
+        # Always compile with the checkpointer (one is guaranteed by __init__): state is persisted
+        # automatically per super-step under the run's thread_id, enabling native pause/resume.
+        return workflow_graph.compile(checkpointer=self.workflow_checkpointer)
 
     def _add_linear_path_edges(self, workflow_graph: StateGraph, path_node_names: list[str]) -> None:
         """Attach consecutive edges for one route path and terminate at END."""
@@ -630,27 +535,21 @@ class LangGraphWorkflowOrchestrator:
     ) -> None:
         """Wire the not-ready path, whose terminal node is the HITL pause.
 
-        When a LangGraph checkpointer is wired, the pause node uses native ``interrupt()`` and the
-        run is resumed in place — so after the Product Owner answers, the graph must re-validate.
-        The pause node therefore loops back to validation. Without a checkpointer the legacy
-        flag-based pause terminates the run at END and resume re-invokes the graph from the top, so
-        the edge stays the original pause -> END. This is the only topology difference between the
-        wired (native) and unwired (legacy) graphs.
+        The pause node uses native ``interrupt()`` and is resumed in place, so after the Product
+        Owner answers the graph must re-validate — the pause node therefore loops back to
+        validation. Any other terminal node ends the path at END.
         """
         if not path_node_names:
             return
         for current_node_name, next_node_name in zip(path_node_names, path_node_names[1:]):
             workflow_graph.add_edge(current_node_name, next_node_name)
         terminal_node_name = path_node_names[-1]
-        if terminal_node_name == hitl_pause_node_name and self.workflow_checkpointer is not None:
+        if terminal_node_name == hitl_pause_node_name:
             workflow_graph.add_edge(terminal_node_name, "validation_node")
         else:
             workflow_graph.add_edge(terminal_node_name, END)
 
     async def _run_graph_intake_node(self, graph_state: OrchestrationGraphState) -> OrchestrationGraphState:
-        if graph_state.get("should_skip_intake"):
-            return graph_state
-
         await self._run_intake_phase(
             ticket_state=graph_state["ticket_state"],
             intake_fetch_raw_data=graph_state.get("intake_fetch_raw_data", False),
@@ -670,8 +569,6 @@ class LangGraphWorkflowOrchestrator:
         await self._run_servicenow_writeback_phase(graph_state["ticket_state"])
         graph_state["ticket_state"].workflow_status = WorkflowStatus.COMPLETED
         graph_state["route_name"] = "ready_path"
-        graph_state["is_interrupted"] = False
-        graph_state["interruption_checkpoint_id"] = None
         return graph_state
 
     async def _run_graph_action_steps_node(self, graph_state: OrchestrationGraphState) -> OrchestrationGraphState:
@@ -687,8 +584,6 @@ class LangGraphWorkflowOrchestrator:
             await self._execute_action_step(action_step, ticket_state)
         ticket_state.workflow_status = WorkflowStatus.COMPLETED
         graph_state["route_name"] = "ready_path"
-        graph_state["is_interrupted"] = False
-        graph_state["interruption_checkpoint_id"] = None
         return graph_state
 
     async def _execute_action_step(self, action_step: ActionStep, ticket_state: TicketState) -> None:
@@ -765,22 +660,13 @@ class LangGraphWorkflowOrchestrator:
         return graph_state
 
     async def _run_graph_hitl_pause_node(self, graph_state: OrchestrationGraphState) -> OrchestrationGraphState:
+        # Genuinely suspend the graph with LangGraph's dynamic interrupt(). The checkpointer
+        # persists the suspended state under thread_id == run_id; the Review Queue checkpoint +
+        # notification are created once by the caller when it sees the interrupt (placing them here
+        # would re-fire them, because the node re-runs up to interrupt() on resume). On resume,
+        # interrupt() returns the Product Owner's answer and execution continues from this exact
+        # point back to re-validation.
         ticket_state = graph_state["ticket_state"]
-        if self.workflow_checkpointer is None:
-            # ── Legacy path (no checkpointer): simulate the pause with flags and let the graph run
-            # to END; resume re-invokes the whole graph from the top with should_skip_intake. ──
-            checkpoint_id = await self._run_hitl_pause_phase(graph_state["run_id"], ticket_state)
-            graph_state["route_name"] = "not_ready_path"
-            graph_state["is_interrupted"] = True
-            graph_state["interruption_checkpoint_id"] = checkpoint_id
-            return graph_state
-
-        # ── Native path: genuinely suspend the graph with LangGraph's dynamic interrupt(). The
-        # checkpointer persists the suspended state under thread_id == run_id; the Review Queue
-        # checkpoint + notification are created once by the caller when it sees the interrupt
-        # (placing them here would re-fire them, because the node re-runs up to interrupt() on
-        # resume). On resume, interrupt() returns the Product Owner's answer and execution
-        # continues from this exact point back to re-validation. ──
         ticket_state.workflow_status = WorkflowStatus.WAITING_PO_INPUT
         product_owner_response_text = interrupt(
             {
@@ -791,8 +677,6 @@ class LangGraphWorkflowOrchestrator:
         # Reached only on resume — fold the answer into the shared state and loop to validation.
         self._apply_po_response_to_state(ticket_state, product_owner_response_text)
         graph_state["route_name"] = "not_ready_path"
-        graph_state["is_interrupted"] = False
-        graph_state["interruption_checkpoint_id"] = None
         return graph_state
 
     def _apply_po_response_to_state(self, ticket_state: TicketState, product_owner_response_text: str) -> None:
@@ -800,8 +684,7 @@ class LangGraphWorkflowOrchestrator:
 
         Appends the answer to the running conversation, counts the clarification cycle (so the
         post-validation router can bound the clarify→re-question loop), and records the audit entry.
-        This is the same bookkeeping the legacy ``resume_workflow`` did before re-invoking; on the
-        native path it happens inside the pause node when ``interrupt()`` returns the answer.
+        Runs inside the pause node when ``interrupt()`` returns the answer on resume.
         """
         if ticket_state.po_responses:
             ticket_state.po_responses = ticket_state.po_responses + "\n---\n" + product_owner_response_text
@@ -822,8 +705,6 @@ class LangGraphWorkflowOrchestrator:
             "Workflow blueprint cannot execute this route. Update Workflow Builder configuration.",
         )
         graph_state["route_name"] = "error_path"
-        graph_state["is_interrupted"] = False
-        graph_state["interruption_checkpoint_id"] = None
         return graph_state
 
     async def _run_graph_blocked_node(self, graph_state: OrchestrationGraphState) -> OrchestrationGraphState:
@@ -861,8 +742,6 @@ class LangGraphWorkflowOrchestrator:
             },
         )
         graph_state["route_name"] = "blocked_path"
-        graph_state["is_interrupted"] = False
-        graph_state["interruption_checkpoint_id"] = None
         return graph_state
 
     def _determine_post_validation_route(self, graph_state: OrchestrationGraphState) -> str:
@@ -966,7 +845,12 @@ class LangGraphWorkflowOrchestrator:
         )
 
     async def _run_hitl_pause_phase(self, run_id: str, ticket_state: TicketState) -> str:
-        """Pause a not-ready workflow and persist the interruption checkpoint."""
+        """Create the Review Queue checkpoint + PO notification for a paused workflow.
+
+        Called once per suspension by ``_finalize_invocation`` when the graph interrupts. The
+        suspended workflow state itself is already persisted by the LangGraph checkpointer under the
+        run's thread_id; this only creates the operator-facing Review Queue item and notification.
+        """
         ticket_state.workflow_status = WorkflowStatus.WAITING_PO_INPUT
         checkpoint_id = self._create_interrupt_checkpoint(ticket_state)
         self._append_audit_entry(ticket_state, "INTERRUPT_FOR_PO_INPUT", f"Checkpoint: {checkpoint_id}")
@@ -984,7 +868,6 @@ class LangGraphWorkflowOrchestrator:
                     "question_count": len(ticket_state.po_questions),
                     "questions": ticket_state.po_questions},
         )
-        await self._persist_state(run_id, ticket_state)
         return checkpoint_id
 
     async def _run_jira_phase(self, ticket_state: TicketState) -> None:
@@ -1133,10 +1016,6 @@ class LangGraphWorkflowOrchestrator:
                 str(service_now_error),
             )
             return False
-
-    async def _persist_state(self, run_id: str, ticket_state: TicketState) -> None:
-        ticket_state.updated_timestamp = self._create_timestamp()
-        self.state_checkpointer.save_state(run_id, ticket_state.model_dump())
 
     def _create_initial_state(self, ticket_identifier: str) -> TicketState:
         timestamp = self._create_timestamp()

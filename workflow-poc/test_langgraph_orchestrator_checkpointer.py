@@ -135,56 +135,29 @@ async def test_unknown_thread_id_has_no_persisted_state():
 
 
 @pytest.mark.asyncio
-async def test_custom_checkpointer_still_persists_alongside_langgraph_checkpointer():
-    """Belt-and-suspenders: the existing custom state_checkpointer keeps persisting the run even
-    while the LangGraph checkpointer runs in parallel."""
+async def test_run_result_is_identical_with_default_and_explicit_checkpointer():
+    """Parity: an explicitly-injected durable checkpointer yields the same operator-visible result
+    as the default in-memory one."""
     with tempfile.TemporaryDirectory() as temporary_directory:
-        custom_checkpointer = FileStateCheckpointer(checkpoint_directory=temporary_directory)
+        # Run with the DEFAULT (in-memory) checkpointer.
+        orchestrator_default = LangGraphWorkflowOrchestrator(**_build_ready_path_services())
+        result_default = await orchestrator_default.run_workflow(ticket_identifier="INC100")
+
+        # Run with an EXPLICIT durable (sqlite) checkpointer.
         checkpoint_database_path = os.path.join(temporary_directory, "langgraph_checkpoints.sqlite3")
         async with build_checkpointer(
             backend="sqlite", database_path=checkpoint_database_path
         ) as workflow_checkpointer:
-            workflow_orchestrator = LangGraphWorkflowOrchestrator(
+            orchestrator_explicit = LangGraphWorkflowOrchestrator(
                 **_build_ready_path_services(),
-                state_checkpointer=custom_checkpointer,
                 workflow_checkpointer=workflow_checkpointer,
             )
+            result_explicit = await orchestrator_explicit.run_workflow(ticket_identifier="INC100")
 
-            execution_result = await workflow_orchestrator.run_workflow(ticket_identifier="INC100")
-
-            custom_persisted_state = custom_checkpointer.load_state(execution_result.run_id)
-            assert custom_persisted_state is not None
-            assert custom_persisted_state["workflow_status"] == "COMPLETED"
-            assert custom_persisted_state["jira_issue_id"] == "INT-100"
-
-
-@pytest.mark.asyncio
-async def test_run_result_is_identical_with_and_without_langgraph_checkpointer():
-    """Parity: injecting a LangGraph checkpointer does not change the operator-visible result."""
-    with tempfile.TemporaryDirectory() as temporary_directory:
-        # Run WITHOUT a LangGraph checkpointer (the unchanged path).
-        orchestrator_without = LangGraphWorkflowOrchestrator(
-            **_build_ready_path_services(),
-            state_checkpointer=FileStateCheckpointer(checkpoint_directory=temporary_directory),
-        )
-        result_without = await orchestrator_without.run_workflow(ticket_identifier="INC100")
-
-        # Run WITH a LangGraph checkpointer.
-        checkpoint_database_path = os.path.join(temporary_directory, "langgraph_checkpoints.sqlite3")
-        async with build_checkpointer(
-            backend="sqlite", database_path=checkpoint_database_path
-        ) as workflow_checkpointer:
-            orchestrator_with = LangGraphWorkflowOrchestrator(
-                **_build_ready_path_services(),
-                state_checkpointer=FileStateCheckpointer(checkpoint_directory=temporary_directory),
-                workflow_checkpointer=workflow_checkpointer,
-            )
-            result_with = await orchestrator_with.run_workflow(ticket_identifier="INC100")
-
-        assert result_with.route_name == result_without.route_name == "ready_path"
-        assert result_with.is_interrupted == result_without.is_interrupted is False
-        assert result_with.ticket_state.workflow_status == result_without.ticket_state.workflow_status
-        assert result_with.ticket_state.jira_issue_id == result_without.ticket_state.jira_issue_id == "INT-100"
+        assert result_explicit.route_name == result_default.route_name == "ready_path"
+        assert result_explicit.is_interrupted == result_default.is_interrupted is False
+        assert result_explicit.ticket_state.workflow_status == result_default.ticket_state.workflow_status
+        assert result_explicit.ticket_state.jira_issue_id == result_default.ticket_state.jira_issue_id == "INT-100"
 
 
 @pytest.mark.asyncio

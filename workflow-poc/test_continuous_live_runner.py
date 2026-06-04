@@ -111,14 +111,29 @@ class _FakeServiceNowApiClientWithQueryCapture:
         return []
 
 
-class _FakeStateCheckpointer:
-    """Stub state checkpointer that returns persisted workflow state by run id."""
+class _FakeStateSnapshot:
+    """Stub LangGraph state snapshot exposing the persisted values and suspension marker."""
+
+    def __init__(self, values: dict):
+        self.values = values
+
+    @property
+    def next(self) -> tuple:
+        # A non-empty `next` means the thread is suspended (paused at a node).
+        return ("hitl_pause_node",) if self.values else ()
+
+
+class _FakeCompiledGraph:
+    """Stub compiled graph that serves persisted thread state from the LangGraph checkpointer."""
 
     def __init__(self, persisted_states: dict[str, dict]):
-        self.persisted_states = persisted_states
+        self._persisted_states = persisted_states
 
-    def load_state(self, run_id: str):
-        return self.persisted_states.get(run_id)
+    async def aget_state(self, config: dict) -> _FakeStateSnapshot:
+        run_id = config["configurable"]["thread_id"]
+        payload = self._persisted_states.get(run_id)
+        values = {"ticket_state": TicketState.model_validate(payload)} if payload else {}
+        return _FakeStateSnapshot(values)
 
 
 class _FakeWorkflowOrchestrator:
@@ -127,7 +142,8 @@ class _FakeWorkflowOrchestrator:
     def __init__(self, persisted_states: dict[str, dict] | None = None):
         self.run_invocations: list[str] = []
         self.resume_invocations: list[str] = []
-        self.state_checkpointer = _FakeStateCheckpointer(persisted_states or {})
+        # Restart-recovery reads suspended state from the LangGraph checkpointer via the graph.
+        self.compiled_workflow_graph = _FakeCompiledGraph(persisted_states or {})
 
     async def run_workflow(self, ticket_identifier: str, intake_fetch_raw_data: bool = False):
         assert intake_fetch_raw_data is True

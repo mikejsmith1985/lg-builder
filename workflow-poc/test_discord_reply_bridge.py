@@ -636,10 +636,8 @@ async def test_po_responses_accumulate_across_multiple_hitl_cycles():
         # At this point ticket should complete since validator returns ready on 2nd call
         assert resumed_once.route_name == "ready_path"
 
-        # Verify po_responses was set correctly on the ticket state
-        persisted_state = orchestrator.state_checkpointer.load_state(first_run.run_id)
-        assert persisted_state is not None
-        po_responses = persisted_state.get("po_responses") or ""
+        # Verify po_responses was set correctly on the completed ticket state.
+        po_responses = resumed_once.ticket_state.po_responses or ""
         assert "20% reduction in approval time" in po_responses
 
 
@@ -723,9 +721,8 @@ async def test_po_responses_append_separator_on_second_cycle():
         )
         assert third_run.route_name == "ready_path"
 
-        # Both responses must be preserved in po_responses with the separator
-        persisted = orchestrator.state_checkpointer.load_state(first_run.run_id)
-        po_responses = persisted.get("po_responses") or ""
+        # Both responses must be preserved in po_responses with the separator.
+        po_responses = third_run.ticket_state.po_responses or ""
         assert "Cycle 1 answer" in po_responses
         assert "Cycle 2 answer" in po_responses
         assert "---" in po_responses

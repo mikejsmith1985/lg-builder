@@ -40,7 +40,7 @@ from sla_enforcement import (
 from discord_reply_bridge import build_discord_reply_bridge_from_environment, build_teams_reply_bridge_from_environment
 from hitl_coordinator import HITLCoordinator
 from integration_adapters import create_service_now_record_client
-from langgraph_orchestrator import LangGraphWorkflowOrchestrator, SQLiteStateCheckpointer, WorkflowExecutionResult
+from langgraph_orchestrator import LangGraphWorkflowOrchestrator, WorkflowExecutionResult
 from observability import WorkflowObservabilityTracer
 from runtime_env_bootstrap import ensure_live_integration_environment
 from schemas import BuildState, TicketState, WorkflowStatus
@@ -1070,8 +1070,18 @@ async def run_single_poll_iteration(
                 processed_ticket_identifiers.add(active_run_record.ticket_identifier)
                 active_workflow_run_registry.delete_active_run(active_run_record.ticket_identifier)
             else:
-                persisted_state_payload = workflow_orchestrator.state_checkpointer.load_state(active_run_record.run_id)
-                if persisted_state_payload is None:
+                # Read the suspended run's state from the LangGraph checkpointer (thread_id ==
+                # run_id) so a restart resumes it natively instead of starting a duplicate run.
+                recovery_thread_config = {"configurable": {"thread_id": active_run_record.run_id}}
+                recovery_snapshot = await workflow_orchestrator.compiled_workflow_graph.aget_state(
+                    recovery_thread_config
+                )
+                persisted_ticket_state = (
+                    recovery_snapshot.values.get("ticket_state")
+                    if recovery_snapshot is not None and recovery_snapshot.values
+                    else None
+                )
+                if persisted_ticket_state is None:
                     logger.warning(
                         "Active workflow run %s for ticket %s has no persisted state; clearing stale registry entry.",
                         active_run_record.run_id,
@@ -1079,7 +1089,6 @@ async def run_single_poll_iteration(
                     )
                     active_workflow_run_registry.delete_active_run(active_run_record.ticket_identifier)
                 else:
-                    persisted_ticket_state = TicketState.model_validate(persisted_state_payload)
                     persisted_execution = _create_execution_result_from_state(
                         run_id=active_run_record.run_id,
                         route_name=active_run_record.route_name,
@@ -1430,10 +1439,10 @@ async def run_continuous_live_runner(
         {ACTION_CONNECTOR_GITHUB: github_action_adapter} if github_action_adapter is not None else {}
     )
 
-    # LangGraph-native durable checkpointer (Phase 2). Held open for the whole runner lifetime via
-    # an async exit stack — the saver owns a live aiosqlite connection — and compiled into the
-    # intake graph so workflow state persists per super-step under thread_id == run_id. The custom
-    # SQLiteStateCheckpointer stays in parallel (belt-and-suspenders) until a later phase retires it.
+    # LangGraph-native durable checkpointer — the single source of truth for intake workflow state.
+    # Held open for the whole runner lifetime via an async exit stack (the saver owns a live
+    # aiosqlite connection) and compiled into the intake graph so state persists per super-step
+    # under thread_id == run_id, with native interrupt()/resume.
     runner_resource_stack = AsyncExitStack()
     langgraph_checkpoint_database_path = os.path.join(
         resolved_checkpoint_directory, LANGGRAPH_CHECKPOINT_DATABASE_FILE_NAME
@@ -1448,7 +1457,6 @@ async def run_continuous_live_runner(
         gap_service=_create_live_service(AgentType.GAP, "Gap Agent", langfuse_client=shared_langfuse_client),
         jira_service=_create_live_service(AgentType.JIRA, "Jira Agent"),
         observability_tracer=shared_observability_tracer,
-        state_checkpointer=SQLiteStateCheckpointer(database_path=workflow_state_database_path),
         workflow_checkpointer=workflow_checkpointer,
         hitl_coordinator=HITLCoordinator(
             checkpoint_directory=resolved_checkpoint_directory,

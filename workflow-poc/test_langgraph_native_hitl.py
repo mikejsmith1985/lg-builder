@@ -275,24 +275,20 @@ async def test_native_resume_drives_through_the_runner_resolve_loop():
 
 
 @pytest.mark.asyncio
-async def test_legacy_unwired_path_still_pauses_and_resumes_to_ready():
-    """Belt-and-suspenders: WITHOUT a checkpointer the legacy flag-based pause + re-invoke-from-top
-    resume still works end-to-end (the unwired path is unchanged by the native wiring)."""
-    with tempfile.TemporaryDirectory() as temporary_directory:
-        services = _build_not_ready_services()
-        orchestrator = LangGraphWorkflowOrchestrator(
-            **services,
-            state_checkpointer=FileStateCheckpointer(checkpoint_directory=temporary_directory),
-        )
+async def test_default_in_memory_checkpointer_pauses_and_resumes_natively():
+    """With no explicit checkpointer the orchestrator defaults to an in-memory saver and still
+    pauses + resumes natively end-to-end (the checkpointer is always present)."""
+    services = _build_not_ready_services()
+    orchestrator = LangGraphWorkflowOrchestrator(**services)
 
-        paused = await orchestrator.run_workflow(ticket_identifier="INC200")
-        assert paused.is_interrupted is True
-        assert paused.checkpoint_id
+    paused = await orchestrator.run_workflow(ticket_identifier="INC200")
+    assert paused.is_interrupted is True
+    assert paused.checkpoint_id
 
-        resumed = await orchestrator.resume_workflow(
-            run_id=paused.run_id,
-            product_owner_response_text="Approve, looks good.",
-        )
-        assert resumed.is_interrupted is False
-        assert resumed.route_name == "ready_path"
-        assert resumed.ticket_state.jira_issue_id == "INT-200"
+    resumed = await orchestrator.resume_workflow(
+        run_id=paused.run_id,
+        product_owner_response_text="Approve, looks good.",
+    )
+    assert resumed.is_interrupted is False
+    assert resumed.route_name == "ready_path"
+    assert resumed.ticket_state.jira_issue_id == "INT-200"
