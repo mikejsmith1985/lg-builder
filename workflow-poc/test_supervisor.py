@@ -42,16 +42,6 @@ from supervisor import (
 # ── Helpers ─────────────────────────────────────────────────────────────────────
 
 
-class _DummyCheckpointer:
-    """A no-op checkpointer so the real orchestrator can be constructed for parity checks."""
-
-    def save_state(self, run_id, state_payload):  # noqa: D401 - protocol stub
-        return None
-
-    def load_state(self, run_id):
-        return None
-
-
 def _orchestrator(*, is_not_ready_path_enabled: bool = True) -> LangGraphWorkflowOrchestrator:
     """A real orchestrator (dummy services) — used only to call its routing logic for parity."""
     blueprint = WorkflowBlueprintConfig.default()
@@ -62,7 +52,6 @@ def _orchestrator(*, is_not_ready_path_enabled: bool = True) -> LangGraphWorkflo
         validator_service=object(),
         gap_service=object(),
         jira_service=object(),
-        state_checkpointer=_DummyCheckpointer(),
         workflow_blueprint=blueprint,
     )
 

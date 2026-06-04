@@ -18,7 +18,7 @@ import pytest
 
 from admin_console_models import WorkflowBlueprintConfig
 from connector_action_adapters import ActionResult
-from langgraph_orchestrator import FileStateCheckpointer, LangGraphWorkflowOrchestrator
+from langgraph_orchestrator import LangGraphWorkflowOrchestrator
 
 
 class _StaticAsyncService:
@@ -159,9 +159,7 @@ async def test_two_creates_and_a_writeback_run_end_to_end():
             intake_service=_StaticAsyncService([_ready_intake_response()]),
             validator_service=_StaticAsyncService([_ready_validation_response()]),
             gap_service=_StaticAsyncService([{"success": True, "gap_analysis": {"questions": []}}]),
-            jira_service=_StaticAsyncService([_jira_create_response()]),
-            state_checkpointer=FileStateCheckpointer(checkpoint_directory=checkpoint_directory),
-            servicenow_outbound=servicenow_outbound,
+            jira_service=_StaticAsyncService([_jira_create_response()]),            servicenow_outbound=servicenow_outbound,
             workflow_blueprint=_composable_blueprint(),
             connector_action_adapters={"github": github_adapter},
         )
@@ -228,9 +226,7 @@ async def test_writeback_to_github_uses_the_issue_created_earlier_in_the_flow():
             intake_service=_StaticAsyncService([_ready_intake_response()]),
             validator_service=_StaticAsyncService([_ready_validation_response()]),
             gap_service=_StaticAsyncService([{"success": True, "gap_analysis": {"questions": []}}]),
-            jira_service=_StaticAsyncService([_jira_create_response()]),
-            state_checkpointer=FileStateCheckpointer(checkpoint_directory=checkpoint_directory),
-            workflow_blueprint=blueprint,
+            jira_service=_StaticAsyncService([_jira_create_response()]),            workflow_blueprint=blueprint,
             connector_action_adapters={"github": _LinkingGitHubAdapter()},
         )
 

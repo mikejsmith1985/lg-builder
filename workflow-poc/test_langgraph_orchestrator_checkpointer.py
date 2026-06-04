@@ -2,13 +2,9 @@
 Tests for the LangGraph-native checkpointer wiring on the intake orchestrator — Phase 2.
 
 Phase 2 compiles the intake graph WITH a LangGraph checkpointer and scopes every run
-to ``thread_id = run_id``, so workflow state persists natively per super-step. This runs
-in parallel with the existing custom ``state_checkpointer`` (belt-and-suspenders) — both
-must keep working, and the operator-visible result must be unchanged whether or not a
-LangGraph checkpointer is injected.
-
-These tests MUST FAIL on first run because the orchestrator does not yet accept a
-``workflow_checkpointer`` (RED). They go GREEN once the wiring lands.
+to ``thread_id = run_id``, so workflow state persists natively per super-step. The
+operator-visible result must be unchanged whether or not a durable LangGraph checkpointer
+is injected (an in-memory saver is the default).
 """
 
 from __future__ import annotations
@@ -19,10 +15,7 @@ import tempfile
 import pytest
 
 from checkpointer_factory import build_checkpointer
-from langgraph_orchestrator import (
-    FileStateCheckpointer,
-    LangGraphWorkflowOrchestrator,
-)
+from langgraph_orchestrator import LangGraphWorkflowOrchestrator
 from schemas import TicketState, WorkflowStatus
 
 # Reuse the proven service stubs and fixtures from the main orchestrator test module.
@@ -96,9 +89,7 @@ async def test_run_persists_graph_state_under_thread_id_equal_to_run_id():
             backend="sqlite", database_path=checkpoint_database_path
         ) as workflow_checkpointer:
             workflow_orchestrator = LangGraphWorkflowOrchestrator(
-                **_build_ready_path_services(),
-                state_checkpointer=FileStateCheckpointer(checkpoint_directory=temporary_directory),
-                workflow_checkpointer=workflow_checkpointer,
+                **_build_ready_path_services(),                workflow_checkpointer=workflow_checkpointer,
             )
 
             execution_result = await workflow_orchestrator.run_workflow(ticket_identifier="INC100")
@@ -122,9 +113,7 @@ async def test_unknown_thread_id_has_no_persisted_state():
             backend="sqlite", database_path=checkpoint_database_path
         ) as workflow_checkpointer:
             workflow_orchestrator = LangGraphWorkflowOrchestrator(
-                **_build_ready_path_services(),
-                state_checkpointer=FileStateCheckpointer(checkpoint_directory=temporary_directory),
-                workflow_checkpointer=workflow_checkpointer,
+                **_build_ready_path_services(),                workflow_checkpointer=workflow_checkpointer,
             )
             await workflow_orchestrator.run_workflow(ticket_identifier="INC100")
 
@@ -171,9 +160,7 @@ async def test_persisted_state_survives_a_fresh_checkpointer_over_the_same_datab
             backend="sqlite", database_path=checkpoint_database_path
         ) as first_checkpointer:
             first_orchestrator = LangGraphWorkflowOrchestrator(
-                **_build_ready_path_services(),
-                state_checkpointer=FileStateCheckpointer(checkpoint_directory=temporary_directory),
-                workflow_checkpointer=first_checkpointer,
+                **_build_ready_path_services(),                workflow_checkpointer=first_checkpointer,
             )
             execution_result = await first_orchestrator.run_workflow(ticket_identifier="INC100")
             run_identifier = execution_result.run_id
@@ -183,9 +170,7 @@ async def test_persisted_state_survives_a_fresh_checkpointer_over_the_same_datab
             backend="sqlite", database_path=checkpoint_database_path
         ) as second_checkpointer:
             second_orchestrator = LangGraphWorkflowOrchestrator(
-                **_build_ready_path_services(),
-                state_checkpointer=FileStateCheckpointer(checkpoint_directory=temporary_directory),
-                workflow_checkpointer=second_checkpointer,
+                **_build_ready_path_services(),                workflow_checkpointer=second_checkpointer,
             )
             thread_config = {"configurable": {"thread_id": run_identifier}}
             snapshot = await second_orchestrator.compiled_workflow_graph.aget_state(thread_config)

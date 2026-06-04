@@ -24,7 +24,6 @@ from build_workflow_orchestrator import (
     should_deploy_with_introduced_bug,
 )
 from hello_world_aca_deployment import ACADeploymentResult
-from langgraph_orchestrator import FileStateCheckpointer
 
 
 # ── Module-level helpers ──────────────────────────────────────────────────────
@@ -90,13 +89,11 @@ def orchestrator_components():
 
 def _build_orchestrator(
     components: dict,
-    state_checkpointer: FileStateCheckpointer,
 ) -> BuildWorkflowOrchestrator:
-    """Construct a BuildWorkflowOrchestrator from the component dict and checkpointer."""
+    """Construct a BuildWorkflowOrchestrator from the component dict (in-memory checkpointer)."""
     return BuildWorkflowOrchestrator(
         assignment_service=components["assignment_service"],
         planning_service=components["planning_service"],
-        state_checkpointer=state_checkpointer,
         hitl_coordinator=components["hitl_coordinator"],
         admin_console_store=components["admin_console_store"],
         observability_tracer=components["observability_tracer"],
@@ -113,10 +110,7 @@ async def test_interrupted_at_dev_tracking_on_first_run(orchestrator_components)
     THEN the workflow pauses at the developer tracking checkpoint with WAITING_DEV status.
     """
     with tempfile.TemporaryDirectory() as temporary_directory:
-        state_checkpointer = FileStateCheckpointer(
-            checkpoint_directory=temporary_directory
-        )
-        orchestrator = _build_orchestrator(orchestrator_components, state_checkpointer)
+        orchestrator = _build_orchestrator(orchestrator_components)
 
         result = await orchestrator.run_workflow(
             jira_issue_id=_JIRA_ISSUE_ID,
@@ -147,10 +141,7 @@ async def test_resume_dev_submits_pr_advances_to_pr_review(orchestrator_componen
     THEN the workflow records the PR URL and pauses at the PR review checkpoint.
     """
     with tempfile.TemporaryDirectory() as temporary_directory:
-        state_checkpointer = FileStateCheckpointer(
-            checkpoint_directory=temporary_directory
-        )
-        orchestrator = _build_orchestrator(orchestrator_components, state_checkpointer)
+        orchestrator = _build_orchestrator(orchestrator_components)
 
         first_result = await orchestrator.run_workflow(
             jira_issue_id=_JIRA_ISSUE_ID,
@@ -188,10 +179,7 @@ async def test_full_happy_path_approve_reaches_deploying(orchestrator_components
     THEN the workflow completes on the merge path with DEPLOYING status and the approval recorded.
     """
     with tempfile.TemporaryDirectory() as temporary_directory:
-        state_checkpointer = FileStateCheckpointer(
-            checkpoint_directory=temporary_directory
-        )
-        orchestrator = _build_orchestrator(orchestrator_components, state_checkpointer)
+        orchestrator = _build_orchestrator(orchestrator_components)
 
         initial_result = await orchestrator.run_workflow(
             jira_issue_id=_JIRA_ISSUE_ID,
@@ -238,10 +226,7 @@ async def test_pr_rejected_code_loops_back_to_dev_tracking(orchestrator_componen
     THEN the workflow loops back to WAITING_DEV so the developer can resubmit.
     """
     with tempfile.TemporaryDirectory() as temporary_directory:
-        state_checkpointer = FileStateCheckpointer(
-            checkpoint_directory=temporary_directory
-        )
-        orchestrator = _build_orchestrator(orchestrator_components, state_checkpointer)
+        orchestrator = _build_orchestrator(orchestrator_components)
 
         initial_result = await orchestrator.run_workflow(
             jira_issue_id=_JIRA_ISSUE_ID,
@@ -287,10 +272,7 @@ async def test_pr_rejected_requirements_records_stop_event_and_errors(
     and the payload includes both the intake_ticket_id and jira_issue_id.
     """
     with tempfile.TemporaryDirectory() as temporary_directory:
-        state_checkpointer = FileStateCheckpointer(
-            checkpoint_directory=temporary_directory
-        )
-        orchestrator = _build_orchestrator(orchestrator_components, state_checkpointer)
+        orchestrator = _build_orchestrator(orchestrator_components)
 
         initial_result = await orchestrator.run_workflow(
             jira_issue_id=_JIRA_ISSUE_ID,
@@ -350,13 +332,10 @@ async def test_error_handling_when_assignment_service_fails(orchestrator_compone
     THEN the workflow routes to error_path with ERROR status and is not interrupted.
     """
     with tempfile.TemporaryDirectory() as temporary_directory:
-        state_checkpointer = FileStateCheckpointer(
-            checkpoint_directory=temporary_directory
-        )
         orchestrator_components["assignment_service"].process_request = AsyncMock(
             return_value={"success": False, "error_message": "No developers available"}
         )
-        orchestrator = _build_orchestrator(orchestrator_components, state_checkpointer)
+        orchestrator = _build_orchestrator(orchestrator_components)
 
         result = await orchestrator.run_workflow(
             jira_issue_id=_JIRA_ISSUE_ID,
@@ -389,13 +368,10 @@ async def test_planning_service_failure_falls_back_and_continues(
     THEN the workflow uses a fallback plan and still reaches the developer tracking pause.
     """
     with tempfile.TemporaryDirectory() as temporary_directory:
-        state_checkpointer = FileStateCheckpointer(
-            checkpoint_directory=temporary_directory
-        )
         orchestrator_components["planning_service"].process_request = AsyncMock(
             return_value={"success": False, "error_message": "LLM unavailable"}
         )
-        orchestrator = _build_orchestrator(orchestrator_components, state_checkpointer)
+        orchestrator = _build_orchestrator(orchestrator_components)
 
         result = await orchestrator.run_workflow(
             jira_issue_id=_JIRA_ISSUE_ID,
@@ -425,10 +401,7 @@ async def test_state_is_persisted_to_store_at_both_hitl_pauses(
     THEN admin_console_store.upsert_build_run is called at least once per pause.
     """
     with tempfile.TemporaryDirectory() as temporary_directory:
-        state_checkpointer = FileStateCheckpointer(
-            checkpoint_directory=temporary_directory
-        )
-        orchestrator = _build_orchestrator(orchestrator_components, state_checkpointer)
+        orchestrator = _build_orchestrator(orchestrator_components)
 
         dev_pause_result = await orchestrator.run_workflow(
             jira_issue_id=_JIRA_ISSUE_ID,
@@ -483,7 +456,6 @@ def test_should_deploy_with_bug_is_false_for_auto_spawned_bug_fix_build():
 
 def _build_orchestrator_with_deploy(
     components: dict,
-    state_checkpointer: FileStateCheckpointer,
     aca_deployment_service,
     is_demo_defect_enabled: bool,
 ) -> BuildWorkflowOrchestrator:
@@ -491,7 +463,6 @@ def _build_orchestrator_with_deploy(
     return BuildWorkflowOrchestrator(
         assignment_service=components["assignment_service"],
         planning_service=components["planning_service"],
-        state_checkpointer=state_checkpointer,
         hitl_coordinator=components["hitl_coordinator"],
         admin_console_store=components["admin_console_store"],
         observability_tracer=components["observability_tracer"],
@@ -529,10 +500,9 @@ async def test_initial_build_deploys_buggy_app_when_demo_gate_enabled(orchestrat
     mock_aca_service.deploy = MagicMock(
         return_value=ACADeploymentResult(success=True, app_url="https://hello/hello", introduce_bug=True)
     )
-    with tempfile.TemporaryDirectory() as temporary_directory:
-        state_checkpointer = FileStateCheckpointer(checkpoint_directory=temporary_directory)
+    with tempfile.TemporaryDirectory():
         orchestrator = _build_orchestrator_with_deploy(
-            orchestrator_components, state_checkpointer, mock_aca_service, is_demo_defect_enabled=True
+            orchestrator_components, mock_aca_service, is_demo_defect_enabled=True
         )
         await _drive_to_deploy(orchestrator, _JIRA_ISSUE_ID, _INTAKE_TICKET_ID)
 
@@ -548,10 +518,9 @@ async def test_bug_fix_build_deploys_clean_app_even_when_demo_gate_enabled(orche
     mock_aca_service.deploy = MagicMock(
         return_value=ACADeploymentResult(success=True, app_url="https://hello/hello", introduce_bug=False)
     )
-    with tempfile.TemporaryDirectory() as temporary_directory:
-        state_checkpointer = FileStateCheckpointer(checkpoint_directory=temporary_directory)
+    with tempfile.TemporaryDirectory():
         orchestrator = _build_orchestrator_with_deploy(
-            orchestrator_components, state_checkpointer, mock_aca_service, is_demo_defect_enabled=True
+            orchestrator_components, mock_aca_service, is_demo_defect_enabled=True
         )
         await _drive_to_deploy(orchestrator, "DEFECT-ERROR-AB12", "AUTO-DEFECT-AB12")
 
@@ -567,10 +536,9 @@ async def test_deploy_is_clean_when_demo_gate_disabled(orchestrator_components):
     mock_aca_service.deploy = MagicMock(
         return_value=ACADeploymentResult(success=True, app_url="https://hello/hello", introduce_bug=False)
     )
-    with tempfile.TemporaryDirectory() as temporary_directory:
-        state_checkpointer = FileStateCheckpointer(checkpoint_directory=temporary_directory)
+    with tempfile.TemporaryDirectory():
         orchestrator = _build_orchestrator_with_deploy(
-            orchestrator_components, state_checkpointer, mock_aca_service, is_demo_defect_enabled=False
+            orchestrator_components, mock_aca_service, is_demo_defect_enabled=False
         )
         await _drive_to_deploy(orchestrator, _JIRA_ISSUE_ID, _INTAKE_TICKET_ID)
 

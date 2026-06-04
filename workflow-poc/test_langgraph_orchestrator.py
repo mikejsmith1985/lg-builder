@@ -7,17 +7,14 @@ and robust state transitions across ready/not-ready/error paths.
 
 from __future__ import annotations
 
-import os
 import tempfile
 
 import pytest
 
 from intake_logic import ServiceNowApiError
 from langgraph_orchestrator import (
-    FileStateCheckpointer,
     LangGraphWorkflowOrchestrator,
     MAX_CLARIFICATION_ROUNDS,
-    SQLiteStateCheckpointer,
     _is_explicit_po_approval,
 )
 from schemas import WorkflowStatus
@@ -76,28 +73,6 @@ class StaticServiceNowOutboundStub:
         )
         if self.should_raise_error:
             raise ServiceNowApiError("ServiceNow write-back failed")
-
-
-def test_sqlite_checkpointer_round_trips_state_payload():
-    """GIVEN a SQLite-backed store WHEN state is saved THEN the same payload can be reloaded."""
-    with tempfile.TemporaryDirectory() as temporary_directory:
-        database_path = os.path.join(temporary_directory, "workflow_state.sqlite3")
-        state_checkpointer = SQLiteStateCheckpointer(database_path=database_path)
-
-        state_checkpointer.save_state(
-            "run-123",
-            {
-                "workflow_status": "WAITING_PO_INPUT",
-                "jira_issue_id": None,
-                "po_questions": ["Please define acceptance criteria."],
-            },
-        )
-
-        persisted_state = state_checkpointer.load_state("run-123")
-
-        assert persisted_state is not None
-        assert persisted_state["workflow_status"] == "WAITING_PO_INPUT"
-        assert persisted_state["po_questions"] == ["Please define acceptance criteria."]
 
 
 def _build_minimal_jira_content(summary_text: str) -> dict:
@@ -221,9 +196,7 @@ async def test_orchestrator_routes_to_ready_path_when_validation_passes():
                 ]
             ),
             gap_service=StaticAsyncService([]),
-            jira_service=StaticAsyncService([{"success": True, "jira_content": _build_minimal_jira_content("done")}]),
-            state_checkpointer=FileStateCheckpointer(checkpoint_directory=temporary_directory),
-        )
+            jira_service=StaticAsyncService([{"success": True, "jira_content": _build_minimal_jira_content("done")}]),        )
 
         execution_result = await workflow_orchestrator.run_workflow(ticket_identifier="INC101")
 
@@ -297,9 +270,7 @@ async def test_orchestrator_interrupts_not_ready_path_and_resumes_with_po_input(
                     }
                 ]
             ),
-            jira_service=StaticAsyncService([{"success": True, "jira_content": _build_minimal_jira_content("done")}]),
-            state_checkpointer=FileStateCheckpointer(checkpoint_directory=temporary_directory),
-        )
+            jira_service=StaticAsyncService([{"success": True, "jira_content": _build_minimal_jira_content("done")}]),        )
 
         first_execution = await workflow_orchestrator.run_workflow(ticket_identifier="INC102")
         resumed_execution = await workflow_orchestrator.resume_workflow(
@@ -368,9 +339,7 @@ async def test_clarification_loop_is_bounded_and_parks_ticket_as_blocked():
                     }
                 ]
             ),
-            jira_service=StaticAsyncService([{"success": True, "jira_content": _build_minimal_jira_content("INC777")}]),
-            state_checkpointer=FileStateCheckpointer(checkpoint_directory=temporary_directory),
-        )
+            jira_service=StaticAsyncService([{"success": True, "jira_content": _build_minimal_jira_content("INC777")}]),        )
 
         execution = await workflow_orchestrator.run_workflow(ticket_identifier="INC777")
         assert execution.is_interrupted is True
@@ -471,9 +440,7 @@ async def test_resume_with_explicit_approval_bypasses_revalidation_and_completes
                     }
                 ]
             ),
-            jira_service=StaticAsyncService([{"success": True, "jira_content": _build_minimal_jira_content("INC999")}]),
-            state_checkpointer=FileStateCheckpointer(checkpoint_directory=temporary_directory),
-        )
+            jira_service=StaticAsyncService([{"success": True, "jira_content": _build_minimal_jira_content("INC999")}]),        )
 
         first_execution = await workflow_orchestrator.run_workflow(ticket_identifier="INC999")
         assert first_execution.is_interrupted is True
@@ -486,17 +453,6 @@ async def test_resume_with_explicit_approval_bypasses_revalidation_and_completes
 
         assert resumed_execution.route_name == "ready_path"
         assert resumed_execution.is_interrupted is False
-
-
-def test_sqlite_checkpointer_default_path_is_platform_safe(monkeypatch, tmp_path):
-    """GIVEN the default SQLite checkpointer WHEN state is persisted THEN the database lives under .workflow_state on every platform."""
-    monkeypatch.chdir(tmp_path)
-
-    state_checkpointer = SQLiteStateCheckpointer()
-    state_checkpointer.save_state("run-safe-default", {"status": "saved"})
-
-    expected_database_path = tmp_path / ".workflow_state" / "workflow_state.sqlite3"
-    assert expected_database_path.exists() is True
 
 
 @pytest.mark.asyncio
@@ -553,9 +509,7 @@ async def test_orchestrator_calls_servicenow_writeback_after_jira_success_for_se
                         "jira_issue_url": "https://example.atlassian.net/browse/SBRO-200",
                     }
                 ]
-            ),
-            state_checkpointer=FileStateCheckpointer(checkpoint_directory=temporary_directory),
-            servicenow_outbound=servicenow_outbound,
+            ),            servicenow_outbound=servicenow_outbound,
         )
 
         execution_result = await workflow_orchestrator.run_workflow(ticket_identifier="INC200001")
@@ -625,9 +579,7 @@ async def test_orchestrator_skips_servicenow_writeback_for_non_servicenow_ticket
                         "jira_issue_url": "https://example.atlassian.net/browse/SBRO-201",
                     }
                 ]
-            ),
-            state_checkpointer=FileStateCheckpointer(checkpoint_directory=temporary_directory),
-            servicenow_outbound=servicenow_outbound,
+            ),            servicenow_outbound=servicenow_outbound,
         )
 
         execution_result = await workflow_orchestrator.run_workflow(ticket_identifier="ROADMAP-1")
@@ -689,9 +641,7 @@ async def test_orchestrator_keeps_completed_status_when_servicenow_writeback_fai
                         "jira_issue_url": "https://example.atlassian.net/browse/SBRO-202",
                     }
                 ]
-            ),
-            state_checkpointer=FileStateCheckpointer(checkpoint_directory=temporary_directory),
-            servicenow_outbound=StaticServiceNowOutboundStub(should_raise_error=True),
+            ),            servicenow_outbound=StaticServiceNowOutboundStub(should_raise_error=True),
         )
 
         execution_result = await workflow_orchestrator.run_workflow(ticket_identifier="INC200999")
@@ -737,9 +687,7 @@ async def test_writeback_auto_rejection_updates_servicenow_ticket():
             intake_service=StaticAsyncService([]),
             validator_service=StaticAsyncService([]),
             gap_service=StaticAsyncService([]),
-            jira_service=StaticAsyncService([]),
-            state_checkpointer=FileStateCheckpointer(checkpoint_directory=temporary_directory),
-            servicenow_outbound=servicenow_outbound,
+            jira_service=StaticAsyncService([]),            servicenow_outbound=servicenow_outbound,
         )
         ticket_state = TicketState(
             ticket_id="INC200001",
@@ -779,9 +727,7 @@ async def test_writeback_auto_rejection_skips_non_servicenow_ticket():
             intake_service=StaticAsyncService([]),
             validator_service=StaticAsyncService([]),
             gap_service=StaticAsyncService([]),
-            jira_service=StaticAsyncService([]),
-            state_checkpointer=FileStateCheckpointer(checkpoint_directory=temporary_directory),
-            servicenow_outbound=servicenow_outbound,
+            jira_service=StaticAsyncService([]),            servicenow_outbound=servicenow_outbound,
         )
         ticket_state = TicketState(
             ticket_id="MANUAL-1",
@@ -840,9 +786,7 @@ def _build_dispatch_orchestrator(temporary_directory, *, jira_responses=None, ad
         intake_service=StaticAsyncService([]),
         validator_service=StaticAsyncService([]),
         gap_service=StaticAsyncService([]),
-        jira_service=StaticAsyncService(jira_responses or []),
-        state_checkpointer=FileStateCheckpointer(checkpoint_directory=temporary_directory),
-        connector_action_adapters=adapters,
+        jira_service=StaticAsyncService(jira_responses or []),        connector_action_adapters=adapters,
     )
 
 
@@ -905,9 +849,7 @@ async def test_action_steps_are_repeatable_two_jira_creates_both_run():
             intake_service=StaticAsyncService([]),
             validator_service=StaticAsyncService([]),
             gap_service=StaticAsyncService([]),
-            jira_service=jira_service,
-            state_checkpointer=FileStateCheckpointer(checkpoint_directory=temporary_directory),
-        )
+            jira_service=jira_service,        )
         ticket_state = _build_ready_ticket_state()
 
         await orchestrator._execute_action_step(
@@ -984,9 +926,7 @@ async def test_action_steps_node_runs_full_ready_path_and_sets_completed():
             jira_service=StaticAsyncService(
                 [{"success": True, "jira_content": _build_minimal_jira_content("x"), "jira_issue_id": "INT-7",
                   "jira_issue_url": "https://example.atlassian.net/browse/INT-7"}]
-            ),
-            state_checkpointer=FileStateCheckpointer(checkpoint_directory=temporary_directory),
-            servicenow_outbound=servicenow_outbound,
+            ),            servicenow_outbound=servicenow_outbound,
             workflow_blueprint=blueprint,
             connector_action_adapters={"github": github_adapter},
         )

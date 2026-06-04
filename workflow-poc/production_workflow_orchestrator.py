@@ -117,11 +117,6 @@ class ProductionWorkflowOrchestrator:
         self,
         production_verify_service: Any,
         monitoring_scan_service: Any,
-        # Deprecated and unused: workflow-state persistence is owned entirely by the LangGraph
-        # checkpointer now. Accepted (and ignored) only so existing call sites keep constructing
-        # until it is removed in the final Phase 6 cleanup together with the
-        # FileStateCheckpointer/SQLiteStateCheckpointer classes.
-        state_checkpointer: Optional[Any] = None,
         hitl_coordinator: Optional[Any] = None,
         admin_console_store: Optional[Any] = None,
         observability_tracer: Optional[Any] = None,
@@ -138,8 +133,6 @@ class ProductionWorkflowOrchestrator:
                 that validates and records a human production-verification decision.
             monitoring_scan_service: Service with an async `process_request` method
                 that delegates a defect scan to the configured MonitoringProvider.
-            state_checkpointer: Deprecated and ignored — LangGraph owns workflow-state
-                persistence via the checkpointer now (kept only for call-site compatibility).
             hitl_coordinator: Optional HITL coordinator for creating checkpoints.
             admin_console_store: Optional store for recording stop events and
                 upserting production runs for the live admin console timeline.

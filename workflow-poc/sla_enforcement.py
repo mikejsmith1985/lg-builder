@@ -30,14 +30,13 @@ _PENDING_APPROVAL_STATUSES = frozenset({"", "pending"})
 
 
 def _is_hitl_checkpoint_payload(payload: dict[str, Any]) -> bool:
-    """Return True only for genuine HITL checkpoint files, not workflow state-persistence files.
+    """Return True only for genuine HITL checkpoint files, not other JSON in the directory.
 
-    The build/production orchestrators persist their run state via FileStateCheckpointer into
-    the SAME directory as HITL checkpoints, keyed by run id (e.g. "esc_496c1a92.json"). Those
-    state files have no `approval_status` field, so a naive `.get("approval_status", "pending")`
-    would treat them as pending checkpoints and wrongly auto-reject them (corrupting the state
-    and posting phantom auto-reject alerts). A real HITL checkpoint always carries an explicit
-    approval_status, so its presence is the reliable discriminator.
+    The checkpoint directory can contain non-checkpoint JSON files (keyed by run id, e.g.
+    "esc_496c1a92.json") that have no `approval_status` field, so a naive
+    `.get("approval_status", "pending")` would treat them as pending checkpoints and wrongly
+    auto-reject them (posting phantom auto-reject alerts). A real HITL checkpoint always carries
+    an explicit approval_status, so its presence is the reliable discriminator.
     """
     return "approval_status" in payload
 

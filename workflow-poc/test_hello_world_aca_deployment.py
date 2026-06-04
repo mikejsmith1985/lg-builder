@@ -186,7 +186,6 @@ async def test_build_orchestrator_calls_aca_deploy_on_merge() -> None:
     from build_agent_services import BuildAssignmentAgentService, AIPlanningAgentService
     from build_workflow_orchestrator import BuildWorkflowOrchestrator
     from hitl_coordinator import HITLCoordinator
-    from langgraph_orchestrator import FileStateCheckpointer
     from agent_service import AgentServiceConfig, AgentType
     from schemas import WorkflowStatus
 
@@ -226,7 +225,6 @@ async def test_build_orchestrator_calls_aca_deploy_on_merge() -> None:
                 build_workflow_config=build_config,
                 llm_text_client=None,
             ),
-            state_checkpointer=FileStateCheckpointer(checkpoint_directory=checkpoint_dir),
             hitl_coordinator=HITLCoordinator(
                 checkpoint_directory=checkpoint_dir,
                 admin_console_store=store,

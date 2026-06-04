@@ -25,7 +25,6 @@ import pytest
 from admin_console_store import AdminConsoleStore
 from build_workflow_orchestrator import BuildWorkflowOrchestrator
 from build_workflow_runner import run_single_build_poll
-from langgraph_orchestrator import FileStateCheckpointer
 from schemas import BuildState, WorkflowStatus
 
 
@@ -61,10 +60,8 @@ def integration_env():
     """
     with tempfile.TemporaryDirectory() as tmpdir:
         db_path = str(Path(tmpdir) / "runner_integration.db")
-        checkpoint_dir = str(Path(tmpdir) / "checkpoints")
 
         store = AdminConsoleStore(database_path=db_path)
-        checkpointer = FileStateCheckpointer(checkpoint_directory=checkpoint_dir)
 
         mock_assignment_service = AsyncMock()
         mock_assignment_service.process_request = AsyncMock(return_value=_ASSIGNMENT_SUCCESS)
@@ -75,14 +72,12 @@ def integration_env():
         orchestrator = BuildWorkflowOrchestrator(
             assignment_service=mock_assignment_service,
             planning_service=mock_planning_service,
-            state_checkpointer=checkpointer,
             admin_console_store=store,
             # hitl_coordinator=None → falls back to generated checkpoint ID (safe for tests)
         )
 
         yield {
             "store": store,
-            "checkpointer": checkpointer,
             "orchestrator": orchestrator,
             "mock_assignment_service": mock_assignment_service,
             "mock_planning_service": mock_planning_service,

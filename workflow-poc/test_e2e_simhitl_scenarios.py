@@ -78,11 +78,7 @@ from build_agent_services import (
 )
 from build_workflow_orchestrator import BuildWorkflowOrchestrator
 from hitl_coordinator import HITLCoordinator
-from langgraph_orchestrator import (
-    FileStateCheckpointer,
-    LangGraphWorkflowOrchestrator,
-    SQLiteStateCheckpointer,
-)
+from langgraph_orchestrator import LangGraphWorkflowOrchestrator
 from monitoring_providers import DefectSignal, MonitoringScanResult, SimulatedMonitoringProvider
 from production_workflow_orchestrator import ProductionWorkflowOrchestrator
 from schemas import BuildState, ProductionState, WorkflowStatus
@@ -243,9 +239,6 @@ def _intake_orchestrator(env: dict) -> LangGraphWorkflowOrchestrator:
         validator_service=ValidatorAgentService(_cfg("e2e_validator", AgentType.VALIDATOR)),
         gap_service=GapAgentService(_cfg("e2e_gap", AgentType.GAP)),
         jira_service=jira_service,
-        state_checkpointer=SQLiteStateCheckpointer(
-            database_path=str(Path(checkpoint_dir) / "intake_state.db")
-        ),
         hitl_coordinator=HITLCoordinator(
             checkpoint_directory=checkpoint_dir,
             admin_console_store=store,
@@ -276,7 +269,6 @@ def _build_orchestrator(env: dict) -> BuildWorkflowOrchestrator:
             build_workflow_config=build_config,
             llm_text_client=None,   # deterministic fallback plan — no LLM key needed
         ),
-        state_checkpointer=FileStateCheckpointer(checkpoint_directory=checkpoint_dir),
         hitl_coordinator=HITLCoordinator(
             checkpoint_directory=checkpoint_dir,
             admin_console_store=store,
@@ -330,7 +322,6 @@ def _production_orchestrator(
             production_config=production_config,
             monitoring_provider=monitoring_provider or _CleanMonitoringProvider(),
         ),
-        state_checkpointer=FileStateCheckpointer(checkpoint_directory=checkpoint_dir),
         hitl_coordinator=HITLCoordinator(
             checkpoint_directory=checkpoint_dir,
             admin_console_store=store,

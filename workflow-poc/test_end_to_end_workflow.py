@@ -10,7 +10,7 @@ import pytest
 
 from agent_service import AgentServiceConfig, AgentType
 from agent_services import GapAgentService, IntakeAgentService, JiraAgentService, ValidatorAgentService
-from langgraph_orchestrator import FileStateCheckpointer, LangGraphWorkflowOrchestrator
+from langgraph_orchestrator import LangGraphWorkflowOrchestrator
 
 
 class StubJiraIssueCreator:
@@ -95,9 +95,7 @@ async def test_e2e_happy_path_servicenow_to_ready_to_jira():
             intake_service=_create_service(AgentType.INTAKE, "Intake Agent"),
             validator_service=_create_service(AgentType.VALIDATOR, "Validator Agent"),
             gap_service=_create_service(AgentType.GAP, "Gap Agent"),
-            jira_service=_create_service(AgentType.JIRA, "Jira Agent"),
-            state_checkpointer=FileStateCheckpointer(checkpoint_directory=checkpoint_directory),
-        )
+            jira_service=_create_service(AgentType.JIRA, "Jira Agent"),        )
         workflow_orchestrator._build_fallback_raw_ticket = lambda ticket_identifier: _create_ready_servicenow_payload()
 
         execution_summary = await workflow_orchestrator.run_workflow(ticket_identifier="INC100001")
@@ -117,9 +115,7 @@ async def test_e2e_not_ready_path_servicenow_to_gap_then_resume_to_jira():
             intake_service=_create_service(AgentType.INTAKE, "Intake Agent"),
             validator_service=_create_service(AgentType.VALIDATOR, "Validator Agent"),
             gap_service=_create_service(AgentType.GAP, "Gap Agent"),
-            jira_service=_create_service(AgentType.JIRA, "Jira Agent"),
-            state_checkpointer=FileStateCheckpointer(checkpoint_directory=checkpoint_directory),
-        )
+            jira_service=_create_service(AgentType.JIRA, "Jira Agent"),        )
         workflow_orchestrator._build_fallback_raw_ticket = lambda ticket_identifier: _create_not_ready_servicenow_payload()
 
         first_execution = await workflow_orchestrator.run_workflow(ticket_identifier="INC100002")

@@ -16,7 +16,7 @@ import tempfile
 from agent_service import AgentServiceConfig, AgentType
 from agent_services import GapAgentService, IntakeAgentService, JiraAgentService, ValidatorAgentService
 from integration_adapters import create_service_now_record_client
-from langgraph_orchestrator import FileStateCheckpointer, LangGraphWorkflowOrchestrator
+from langgraph_orchestrator import LangGraphWorkflowOrchestrator
 from intake_logic import TicketContentNormalizer
 from runtime_env_bootstrap import ensure_live_integration_environment
 from validator_logic import RequirementsValidatorOrchestrator
@@ -192,7 +192,7 @@ async def run_leadership_walkthrough(use_real_services: bool = False) -> dict:
             missing_item_summary = ", ".join(missing_runtime_items) if missing_runtime_items else "unknown runtime requirement"
             raise ValueError(f"Real mode requires live integration readiness. Missing: {missing_item_summary}.")
 
-    with tempfile.TemporaryDirectory() as checkpoint_directory:
+    with tempfile.TemporaryDirectory():
         if use_real_services:
             ready_ticket_payload, not_ready_ticket_payload = _select_live_service_now_tickets()
         else:
@@ -204,7 +204,6 @@ async def run_leadership_walkthrough(use_real_services: bool = False) -> dict:
             validator_service=_create_service(AgentType.VALIDATOR, "Validator Agent", use_real_services),
             gap_service=_create_service(AgentType.GAP, "Gap Agent", use_real_services),
             jira_service=_create_service(AgentType.JIRA, "Jira Agent", use_real_services),
-            state_checkpointer=FileStateCheckpointer(checkpoint_directory=checkpoint_directory),
         )
 
         workflow_orchestrator._build_fallback_raw_ticket = lambda ticket_identifier: ready_ticket_payload

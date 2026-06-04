@@ -22,7 +22,6 @@ from production_workflow_orchestrator import (
     ProductionWorkflowOrchestrator,
     ProductionGraphState,
 )
-from langgraph_orchestrator import FileStateCheckpointer
 
 
 # ── Module-level helpers ──────────────────────────────────────────────────────
@@ -100,14 +99,12 @@ def orchestrator_components():
 
 def _build_orchestrator(
     components: dict,
-    state_checkpointer: FileStateCheckpointer,
     intake_workflow_trigger=None,
 ) -> ProductionWorkflowOrchestrator:
-    """Construct a ProductionWorkflowOrchestrator from the component dict and checkpointer."""
+    """Construct a ProductionWorkflowOrchestrator from the component dict (in-memory checkpointer)."""
     return ProductionWorkflowOrchestrator(
         production_verify_service=components["verify_service"],
         monitoring_scan_service=components["monitoring_service"],
-        state_checkpointer=state_checkpointer,
         hitl_coordinator=components["hitl_coordinator"],
         admin_console_store=components["admin_console_store"],
         observability_tracer=components["observability_tracer"],
@@ -128,10 +125,7 @@ async def test_interrupted_at_production_verification_on_first_run(
     VERIFYING_PRODUCTION status and a non-None checkpoint_id.
     """
     with tempfile.TemporaryDirectory() as temporary_directory:
-        state_checkpointer = FileStateCheckpointer(
-            checkpoint_directory=temporary_directory
-        )
-        orchestrator = _build_orchestrator(orchestrator_components, state_checkpointer)
+        orchestrator = _build_orchestrator(orchestrator_components)
 
         result = await orchestrator.run_workflow(
             build_run_id=_BUILD_RUN_ID,
@@ -163,10 +157,7 @@ async def test_resume_verified_reaches_production_complete(orchestrator_componen
     THEN the workflow completes on the complete_path with PRODUCTION_COMPLETE status.
     """
     with tempfile.TemporaryDirectory() as temporary_directory:
-        state_checkpointer = FileStateCheckpointer(
-            checkpoint_directory=temporary_directory
-        )
-        orchestrator = _build_orchestrator(orchestrator_components, state_checkpointer)
+        orchestrator = _build_orchestrator(orchestrator_components)
 
         first_result = await orchestrator.run_workflow(
             build_run_id=_BUILD_RUN_ID,
@@ -210,9 +201,6 @@ async def test_resume_issue_found_still_reaches_production_complete(
     as the verification_decision so operators can review it.
     """
     with tempfile.TemporaryDirectory() as temporary_directory:
-        state_checkpointer = FileStateCheckpointer(
-            checkpoint_directory=temporary_directory
-        )
         # Override verify response to return 'issue_found' decision.
         orchestrator_components["verify_service"].process_request = AsyncMock(
             return_value={
@@ -224,7 +212,7 @@ async def test_resume_issue_found_still_reaches_production_complete(
                 "notes": "Latency spike observed on load test",
             }
         )
-        orchestrator = _build_orchestrator(orchestrator_components, state_checkpointer)
+        orchestrator = _build_orchestrator(orchestrator_components)
 
         first_result = await orchestrator.run_workflow(
             build_run_id=_BUILD_RUN_ID,
@@ -261,14 +249,11 @@ async def test_monitoring_defects_are_stored_in_production_state(
     THEN production_state.defects_detected contains the defect signal data.
     """
     with tempfile.TemporaryDirectory() as temporary_directory:
-        state_checkpointer = FileStateCheckpointer(
-            checkpoint_directory=temporary_directory
-        )
         # Override monitoring to return one defect signal.
         orchestrator_components["monitoring_service"].process_request = AsyncMock(
             return_value=_MONITORING_DEFECTS_RESPONSE
         )
-        orchestrator = _build_orchestrator(orchestrator_components, state_checkpointer)
+        orchestrator = _build_orchestrator(orchestrator_components)
 
         first_result = await orchestrator.run_workflow(
             build_run_id=_BUILD_RUN_ID,
@@ -300,7 +285,6 @@ async def test_monitoring_scan_failure_is_recorded_inconclusive_not_clean(orches
     outage is visible to the operator instead of masquerading as a healthy deployment.
     """
     with tempfile.TemporaryDirectory() as temporary_directory:
-        state_checkpointer = FileStateCheckpointer(checkpoint_directory=temporary_directory)
         # Provider could not query telemetry: no defects found, but scan_error is set.
         orchestrator_components["monitoring_service"].process_request = AsyncMock(
             return_value={
@@ -310,7 +294,7 @@ async def test_monitoring_scan_failure_is_recorded_inconclusive_not_clean(orches
                 "scan_error": "403, message='Forbidden'",
             }
         )
-        orchestrator = _build_orchestrator(orchestrator_components, state_checkpointer)
+        orchestrator = _build_orchestrator(orchestrator_components)
 
         first_result = await orchestrator.run_workflow(
             build_run_id=_BUILD_RUN_ID,
@@ -340,15 +324,12 @@ async def test_defect_intake_auto_spawn_calls_intake_trigger(orchestrator_compon
     spawned_intake_run_ids.
     """
     with tempfile.TemporaryDirectory() as temporary_directory:
-        state_checkpointer = FileStateCheckpointer(
-            checkpoint_directory=temporary_directory
-        )
         orchestrator_components["monitoring_service"].process_request = AsyncMock(
             return_value=_MONITORING_DEFECTS_RESPONSE
         )
         mock_intake_trigger = AsyncMock(return_value="intake_run_spawned_001")
         orchestrator = _build_orchestrator(
-            orchestrator_components, state_checkpointer, intake_workflow_trigger=mock_intake_trigger
+            orchestrator_components, intake_workflow_trigger=mock_intake_trigger
         )
 
         first_result = await orchestrator.run_workflow(
@@ -380,7 +361,6 @@ async def test_duplicate_defect_signals_spawn_only_one_bugfix(orchestrator_compo
     (a single recurring fault must not create dozens of identical bug-fix runs).
     """
     with tempfile.TemporaryDirectory() as temporary_directory:
-        state_checkpointer = FileStateCheckpointer(checkpoint_directory=temporary_directory)
         identical_signal = {
             "type": "failed_request",
             "severity": "medium",
@@ -398,7 +378,7 @@ async def test_duplicate_defect_signals_spawn_only_one_bugfix(orchestrator_compo
         )
         mock_intake_trigger = AsyncMock(return_value="bugfix_run_001")
         orchestrator = _build_orchestrator(
-            orchestrator_components, state_checkpointer, intake_workflow_trigger=mock_intake_trigger
+            orchestrator_components, intake_workflow_trigger=mock_intake_trigger
         )
 
         first_result = await orchestrator.run_workflow(
@@ -429,15 +409,12 @@ async def test_no_auto_spawn_when_intake_trigger_is_none(orchestrator_components
     PRODUCTION_COMPLETE without error.
     """
     with tempfile.TemporaryDirectory() as temporary_directory:
-        state_checkpointer = FileStateCheckpointer(
-            checkpoint_directory=temporary_directory
-        )
         orchestrator_components["monitoring_service"].process_request = AsyncMock(
             return_value=_MONITORING_DEFECTS_RESPONSE
         )
         # intake_workflow_trigger=None (the default).
         orchestrator = _build_orchestrator(
-            orchestrator_components, state_checkpointer, intake_workflow_trigger=None
+            orchestrator_components, intake_workflow_trigger=None
         )
 
         first_result = await orchestrator.run_workflow(
@@ -470,13 +447,10 @@ async def test_enhancement_signals_recorded_when_defects_found(orchestrator_comp
     includes a 'source_defect' reference to the originating defect.
     """
     with tempfile.TemporaryDirectory() as temporary_directory:
-        state_checkpointer = FileStateCheckpointer(
-            checkpoint_directory=temporary_directory
-        )
         orchestrator_components["monitoring_service"].process_request = AsyncMock(
             return_value=_MONITORING_DEFECTS_RESPONSE
         )
-        orchestrator = _build_orchestrator(orchestrator_components, state_checkpointer)
+        orchestrator = _build_orchestrator(orchestrator_components)
 
         first_result = await orchestrator.run_workflow(
             build_run_id=_BUILD_RUN_ID,
@@ -510,10 +484,7 @@ async def test_state_is_persisted_to_store_at_hitl_pause(orchestrator_components
     admin console can display the paused run in the live timeline.
     """
     with tempfile.TemporaryDirectory() as temporary_directory:
-        state_checkpointer = FileStateCheckpointer(
-            checkpoint_directory=temporary_directory
-        )
-        orchestrator = _build_orchestrator(orchestrator_components, state_checkpointer)
+        orchestrator = _build_orchestrator(orchestrator_components)
 
         await orchestrator.run_workflow(
             build_run_id=_BUILD_RUN_ID,
@@ -536,7 +507,6 @@ async def test_state_is_persisted_to_store_at_hitl_pause(orchestrator_components
 
 def _build_orchestrator_with_retry(
     components: dict,
-    state_checkpointer: FileStateCheckpointer,
     *,
     max_attempts: int,
     retry_delay_seconds: float,
@@ -548,7 +518,6 @@ def _build_orchestrator_with_retry(
     return ProductionWorkflowOrchestrator(
         production_verify_service=components["verify_service"],
         monitoring_scan_service=components["monitoring_service"],
-        state_checkpointer=state_checkpointer,
         hitl_coordinator=components["hitl_coordinator"],
         admin_console_store=components["admin_console_store"],
         observability_tracer=components["observability_tracer"],
@@ -567,7 +536,6 @@ async def test_monitoring_scan_retries_while_clean_then_detects_late_defect(orch
     THEN the orchestrator waits the retry delay, re-scans, and records the late-ingesting defect.
     """
     with tempfile.TemporaryDirectory() as temporary_directory:
-        state_checkpointer = FileStateCheckpointer(checkpoint_directory=temporary_directory)
         orchestrator_components["monitoring_service"].process_request = AsyncMock(
             side_effect=[_MONITORING_CLEAN_RESPONSE, _MONITORING_DEFECTS_RESPONSE]
         )
@@ -578,7 +546,6 @@ async def test_monitoring_scan_retries_while_clean_then_detects_late_defect(orch
 
         orchestrator = _build_orchestrator_with_retry(
             orchestrator_components,
-            state_checkpointer,
             max_attempts=2,
             retry_delay_seconds=30.0,
             sleep_function=_fake_sleep,
@@ -607,7 +574,6 @@ async def test_monitoring_scan_retries_while_clean_then_detects_late_defect(orch
 async def test_monitoring_scan_does_not_retry_when_first_scan_finds_defects(orchestrator_components):
     """A confirmed defect on the first scan must short-circuit retrying (no wasted delay)."""
     with tempfile.TemporaryDirectory() as temporary_directory:
-        state_checkpointer = FileStateCheckpointer(checkpoint_directory=temporary_directory)
         orchestrator_components["monitoring_service"].process_request = AsyncMock(
             return_value=_MONITORING_DEFECTS_RESPONSE
         )
@@ -618,7 +584,6 @@ async def test_monitoring_scan_does_not_retry_when_first_scan_finds_defects(orch
 
         orchestrator = _build_orchestrator_with_retry(
             orchestrator_components,
-            state_checkpointer,
             max_attempts=3,
             retry_delay_seconds=30.0,
             sleep_function=_fake_sleep,

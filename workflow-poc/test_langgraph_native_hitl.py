@@ -22,7 +22,6 @@ import pytest
 
 from checkpointer_factory import build_checkpointer
 from langgraph_orchestrator import (
-    FileStateCheckpointer,
     LangGraphWorkflowOrchestrator,
     MAX_CLARIFICATION_ROUNDS,
 )
@@ -106,9 +105,7 @@ async def test_native_pause_suspends_and_returns_checkpoint():
         async with build_checkpointer(backend="sqlite", database_path=database_path) as saver:
             services = _build_not_ready_services()
             orchestrator = LangGraphWorkflowOrchestrator(
-                **services,
-                state_checkpointer=FileStateCheckpointer(checkpoint_directory=temporary_directory),
-                workflow_checkpointer=saver,
+                **services,                workflow_checkpointer=saver,
             )
 
             result = await orchestrator.run_workflow(ticket_identifier="INC200")
@@ -133,9 +130,7 @@ async def test_native_resume_continues_from_interrupt_intake_runs_once():
         async with build_checkpointer(backend="sqlite", database_path=database_path) as saver:
             services = _build_not_ready_services()
             orchestrator = LangGraphWorkflowOrchestrator(
-                **services,
-                state_checkpointer=FileStateCheckpointer(checkpoint_directory=temporary_directory),
-                workflow_checkpointer=saver,
+                **services,                workflow_checkpointer=saver,
             )
 
             paused = await orchestrator.run_workflow(ticket_identifier="INC200")
@@ -168,9 +163,7 @@ async def test_native_resume_revalidates_and_pauses_again_with_new_checkpoint():
         async with build_checkpointer(backend="sqlite", database_path=database_path) as saver:
             services = _build_not_ready_services()
             orchestrator = LangGraphWorkflowOrchestrator(
-                **services,
-                state_checkpointer=FileStateCheckpointer(checkpoint_directory=temporary_directory),
-                workflow_checkpointer=saver,
+                **services,                workflow_checkpointer=saver,
             )
 
             paused = await orchestrator.run_workflow(ticket_identifier="INC200")
@@ -197,9 +190,7 @@ async def test_native_resume_blocks_after_max_clarification_rounds():
         async with build_checkpointer(backend="sqlite", database_path=database_path) as saver:
             services = _build_not_ready_services()
             orchestrator = LangGraphWorkflowOrchestrator(
-                **services,
-                state_checkpointer=FileStateCheckpointer(checkpoint_directory=temporary_directory),
-                workflow_checkpointer=saver,
+                **services,                workflow_checkpointer=saver,
             )
 
             result = await orchestrator.run_workflow(ticket_identifier="INC200")
@@ -249,9 +240,7 @@ async def test_native_resume_drives_through_the_runner_resolve_loop():
                 [_NOT_READY_VALIDATION, _NOT_READY_VALIDATION, ready_validation]
             )
             orchestrator = LangGraphWorkflowOrchestrator(
-                **services,
-                state_checkpointer=FileStateCheckpointer(checkpoint_directory=temporary_directory),
-                workflow_checkpointer=saver,
+                **services,                workflow_checkpointer=saver,
             )
 
             initial_execution = await orchestrator.run_workflow(ticket_identifier="INC200")

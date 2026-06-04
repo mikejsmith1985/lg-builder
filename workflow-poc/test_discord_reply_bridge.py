@@ -536,7 +536,7 @@ def test_workflow_system_message_falls_back_to_bot_token_when_no_webhook(monkeyp
 
 import pytest
 import tempfile
-from langgraph_orchestrator import LangGraphWorkflowOrchestrator, FileStateCheckpointer
+from langgraph_orchestrator import LangGraphWorkflowOrchestrator
 
 
 def _build_minimal_jira_content_for_bridge(ticket_id: str) -> dict:
@@ -621,9 +621,7 @@ async def test_po_responses_accumulate_across_multiple_hitl_cycles():
                     "summary": "Needs business value",
                 },
             }]),
-            jira_service=StaticAsyncService([{"success": True, "jira_content": _build_minimal_jira_content("INC-ACCUM-001")}]),
-            state_checkpointer=FileStateCheckpointer(checkpoint_directory=tmp_dir),
-        )
+            jira_service=StaticAsyncService([{"success": True, "jira_content": _build_minimal_jira_content("INC-ACCUM-001")}]),        )
 
         first_run = await orchestrator.run_workflow(ticket_identifier="INC-ACCUM-001")
         assert first_run.is_interrupted is True
@@ -702,9 +700,7 @@ async def test_po_responses_append_separator_on_second_cycle():
                     },
                 },
             ]),
-            jira_service=StaticAsyncService([{"success": True, "jira_content": _build_minimal_jira_content("INC-2CYCLE")}]),
-            state_checkpointer=FileStateCheckpointer(checkpoint_directory=tmp_dir),
-        )
+            jira_service=StaticAsyncService([{"success": True, "jira_content": _build_minimal_jira_content("INC-2CYCLE")}]),        )
 
         first_run = await orchestrator.run_workflow(ticket_identifier="INC-2CYCLE")
         assert first_run.is_interrupted is True

@@ -97,10 +97,7 @@ from discord_reply_bridge import (
     build_escalation_discord_reply_bridge_from_environment,
 )
 from hitl_coordinator import HITLCoordinator
-from langgraph_orchestrator import (
-    LangGraphWorkflowOrchestrator,
-    SQLiteStateCheckpointer,
-)
+from langgraph_orchestrator import LangGraphWorkflowOrchestrator
 from monitoring_providers import DefectSignal, MonitoringScanResult, SimulatedMonitoringProvider
 from production_workflow_orchestrator import ProductionWorkflowOrchestrator
 from schemas import BuildState, ProductionState, WorkflowStatus
@@ -313,9 +310,6 @@ def _intake_orchestrator(env: dict) -> LangGraphWorkflowOrchestrator:
         validator_service=ValidatorAgentService(_cfg("e2e_validator", AgentType.VALIDATOR)),
         gap_service=GapAgentService(_cfg("e2e_gap", AgentType.GAP)),
         jira_service=jira_service,
-        state_checkpointer=SQLiteStateCheckpointer(
-            database_path=str(Path(checkpoint_dir) / "intake_state.db")
-        ),
         hitl_coordinator=HITLCoordinator(
             checkpoint_directory=checkpoint_dir,
             admin_console_store=store,
@@ -342,7 +336,6 @@ def _build_orchestrator(env: dict) -> BuildWorkflowOrchestrator:
             build_workflow_config=build_config,
             llm_text_client=None,
         ),
-        state_checkpointer=from_langgraph_file_checkpointer(checkpoint_dir),
         hitl_coordinator=HITLCoordinator(
             checkpoint_directory=checkpoint_dir,
             admin_console_store=store,
@@ -350,12 +343,6 @@ def _build_orchestrator(env: dict) -> BuildWorkflowOrchestrator:
         admin_console_store=store,
         build_config=build_config,
     )
-
-
-def from_langgraph_file_checkpointer(checkpoint_dir: str):
-    """Return a FileStateCheckpointer for build/production orchestrators."""
-    from langgraph_orchestrator import FileStateCheckpointer
-    return FileStateCheckpointer(checkpoint_directory=checkpoint_dir)
 
 
 def _status(state: Any) -> str:
@@ -949,7 +936,6 @@ async def test_full_chain_with_code_execution_and_bug_fix(env: dict, caplog: Any
             production_config=prod_config,
             monitoring_provider=shared_bug_provider,
         ),
-        state_checkpointer=from_langgraph_file_checkpointer(checkpoint_dir),
         hitl_coordinator=HITLCoordinator(
             checkpoint_directory=checkpoint_dir,
             admin_console_store=store,
@@ -1046,7 +1032,6 @@ async def test_full_chain_with_code_execution_and_bug_fix(env: dict, caplog: Any
             production_config=prod_config,
             monitoring_provider=shared_bug_provider,  # _fired=True already → returns clean
         ),
-        state_checkpointer=from_langgraph_file_checkpointer(checkpoint_dir),
         hitl_coordinator=HITLCoordinator(
             checkpoint_directory=checkpoint_dir,
             admin_console_store=store,

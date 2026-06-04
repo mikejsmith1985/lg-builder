@@ -9,11 +9,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, timezone
-import json
 import logging
 import os
-import sqlite3
-from contextlib import closing
 from typing import Any, Optional, TypedDict
 from uuid import uuid4
 
@@ -96,76 +93,6 @@ class OrchestrationGraphState(TypedDict, total=False):
     intake_raw_ticket_payload: Optional[dict[str, Any]]
 
 
-class FileStateCheckpointer:
-    """File-backed external checkpointer for workflow state persistence."""
-
-    def __init__(self, checkpoint_directory: str = ".workflow_state"):
-        self.checkpoint_directory = checkpoint_directory
-        os.makedirs(self.checkpoint_directory, exist_ok=True)
-
-    def save_state(self, run_id: str, state_payload: dict[str, Any]) -> None:
-        state_file_path = os.path.join(self.checkpoint_directory, f"{run_id}.json")
-        with open(state_file_path, "w", encoding="utf-8") as state_file:
-            json.dump(state_payload, state_file, indent=2)
-
-    def load_state(self, run_id: str) -> Optional[dict[str, Any]]:
-        state_file_path = os.path.join(self.checkpoint_directory, f"{run_id}.json")
-        if not os.path.exists(state_file_path):
-            return None
-        with open(state_file_path, "r", encoding="utf-8") as state_file:
-            return json.load(state_file)
-
-
-class SQLiteStateCheckpointer:
-    """SQLite-backed external checkpointer for restart-safe workflow state persistence."""
-
-    def __init__(self, database_path: str = os.path.join(".workflow_state", "workflow_state.sqlite3")):
-        self.database_path = database_path
-        database_directory = os.path.dirname(self.database_path)
-        if database_directory:
-            os.makedirs(database_directory, exist_ok=True)
-        self._initialize_database()
-
-    def _initialize_database(self) -> None:
-        with closing(sqlite3.connect(self.database_path)) as database_connection:
-            database_connection.execute(
-                """
-                CREATE TABLE IF NOT EXISTS workflow_state (
-                    run_id TEXT PRIMARY KEY,
-                    state_payload TEXT NOT NULL,
-                    updated_timestamp TEXT NOT NULL
-                )
-                """
-            )
-            database_connection.commit()
-
-    def save_state(self, run_id: str, state_payload: dict[str, Any]) -> None:
-        serialized_state_payload = json.dumps(state_payload)
-        updated_timestamp = datetime.now(timezone.utc).isoformat()
-        with closing(sqlite3.connect(self.database_path)) as database_connection:
-            database_connection.execute(
-                """
-                INSERT INTO workflow_state (run_id, state_payload, updated_timestamp)
-                VALUES (?, ?, ?)
-                ON CONFLICT(run_id) DO UPDATE SET
-                    state_payload = excluded.state_payload,
-                    updated_timestamp = excluded.updated_timestamp
-                """,
-                (run_id, serialized_state_payload, updated_timestamp),
-            )
-            database_connection.commit()
-
-    def load_state(self, run_id: str) -> Optional[dict[str, Any]]:
-        with closing(sqlite3.connect(self.database_path)) as database_connection:
-            selected_row = database_connection.execute(
-                "SELECT state_payload FROM workflow_state WHERE run_id = ?",
-                (run_id,),
-            ).fetchone()
-        if selected_row is None:
-            return None
-        return json.loads(selected_row[0])
-
-
 _PO_APPROVAL_PREFIXES = ("approve", "approved", "lgtm", "looks good", "go ahead", "proceed")
 
 # How many Product Owner clarification cycles a ticket may go through before the workflow
@@ -204,11 +131,6 @@ class LangGraphWorkflowOrchestrator:
         validator_service: Any,
         gap_service: Any,
         jira_service: Any,
-        # Deprecated and unused: workflow-state persistence is owned entirely by the LangGraph
-        # checkpointer now. Accepted (and ignored) only so existing call sites keep constructing
-        # until it is removed in Phase 6 together with the FileStateCheckpointer/SQLiteStateCheckpointer
-        # classes (still used by the build/production orchestrators until they migrate).
-        state_checkpointer: Optional[Any] = None,
         hitl_coordinator: Optional[HITLCoordinator] = None,
         servicenow_outbound: Optional[Any] = None,
         observability_tracer: Optional[WorkflowObservabilityTracer] = None,

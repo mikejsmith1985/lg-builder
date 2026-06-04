@@ -23,7 +23,6 @@ import pytest
 
 from build_workflow_orchestrator import BuildWorkflowOrchestrator
 from checkpointer_factory import build_checkpointer
-from langgraph_orchestrator import FileStateCheckpointer
 
 # ── Shared fixtures ─────────────────────────────────────────────────────────────
 
@@ -65,7 +64,6 @@ def _build_orchestrator(services: dict, saver, admin_console_store=None) -> Buil
     return BuildWorkflowOrchestrator(
         assignment_service=services["assignment_service"],
         planning_service=services["planning_service"],
-        state_checkpointer=FileStateCheckpointer(checkpoint_directory=tempfile.gettempdir()),
         admin_console_store=admin_console_store,
         workflow_checkpointer=saver,
     )

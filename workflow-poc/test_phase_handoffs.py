@@ -206,7 +206,6 @@ class TestHandoff2BuildToProduction:
         """
         from build_workflow_runner import run_single_build_poll
         from build_workflow_orchestrator import BuildWorkflowOrchestrator
-        from langgraph_orchestrator import FileStateCheckpointer
 
         _ASSIGNMENT = {"success": True, "assigned_developer": "alice@example.com", "assignment_mode": "fixed"}
         _PLANNING = {
@@ -219,7 +218,6 @@ class TestHandoff2BuildToProduction:
 
         with tempfile.TemporaryDirectory() as tmpdir:
             store = _store(tmpdir)
-            ckpt_dir = str(Path(tmpdir) / "ckpts")
 
             mock_assignment = AsyncMock()
             mock_assignment.process_request = AsyncMock(return_value=_ASSIGNMENT)
@@ -229,7 +227,6 @@ class TestHandoff2BuildToProduction:
             orchestrator = BuildWorkflowOrchestrator(
                 assignment_service=mock_assignment,
                 planning_service=mock_planning,
-                state_checkpointer=FileStateCheckpointer(checkpoint_directory=ckpt_dir),
                 admin_console_store=store,
             )
 

@@ -40,7 +40,6 @@ from production_workflow_orchestrator import ProductionWorkflowOrchestrator
 from production_workflow_runner import (
     build_production_orchestrator_from_store,
 )
-from langgraph_orchestrator import FileStateCheckpointer
 from schemas import BuildState, WorkflowStatus
 
 
@@ -85,7 +84,6 @@ def env():
         checkpoint_dir = str(Path(tmpdir) / "checkpoints")
 
         store = AdminConsoleStore(database_path=db_path)
-        checkpointer = FileStateCheckpointer(checkpoint_directory=checkpoint_dir)
 
         mock_assignment = AsyncMock()
         mock_assignment.process_request = AsyncMock(return_value=_ASSIGNMENT_RESPONSE)
@@ -95,7 +93,6 @@ def env():
         orchestrator = BuildWorkflowOrchestrator(
             assignment_service=mock_assignment,
             planning_service=mock_planning,
-            state_checkpointer=checkpointer,
             admin_console_store=store,
         )
 
