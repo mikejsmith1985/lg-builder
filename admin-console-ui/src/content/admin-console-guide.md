@@ -1,21 +1,21 @@
-# DBAI Admin Console — Capabilities & User Manual
+# LG-Builder — Capabilities & User Manual
 
-> The DBAI Admin Console is the human control plane for the AI-augmented SDLC
+> LG-Builder is the human control plane for the AI-augmented SDLC
 > workflow POC. It is where a human operator configures the integrations, watches
 > the AI drive an idea from a raw ServiceNow incident all the way to a deployed,
 > monitored production service, and steps in at Human-in-the-Loop (HITL)
 > checkpoints to approve, modify, or reject the AI's work.
 
 This guide is written for a technical project manager or operator — not a
-developer. It explains **what the console can do** (capabilities) and **how to
+developer. It explains **what LG-Builder can do** (capabilities) and **how to
 use it** (a page-by-page manual), then documents the workflow lifecycle, the
 configuration surface, and how the system is deployed.
 
 ---
 
-## 1. What the Admin Console is
+## 1. What LG-Builder is
 
-The console is a React single-page app (Vite) backed by a FastAPI service
+LG-Builder is a React single-page app (Vite) backed by a FastAPI service
 (`admin_console_api.py`) and a SQLite store. It is the operator surface for three
 chained AI workflows:
 
@@ -219,7 +219,7 @@ Integration configuration, organized into tabs:
   settings. "Test connection" validates live. Every field has an ⓘ tooltip
   explaining it in plain English.
 - **Jira** — base URL, account email, API token, and **project key** (e.g.
-  `SBRO`). The admin console is the source of truth for the project key.
+  `SBRO`). LG-Builder is the source of truth for the project key.
 - **GitHub** — repository (`owner/repo`), Personal Access Token (stored masked),
   and branch pattern (default: `{jira_id}`). Once saved, the build runner polls
   GitHub every ~15 s and auto-advances the build when a matching PR is found. This
@@ -475,10 +475,10 @@ while the result is "clean and no error."
 # Copy and fill in secrets
 cp team.env.example team.env
 
-# Start everything (admin API, runners, UI, invoice-processor)
+# Start everything (LG-Builder API, runners, UI, invoice-processor)
 docker compose up --build
 
-# Admin console:  http://localhost:3000
+# LG-Builder:     http://localhost:3000
 # Invoice API:    http://localhost:8001
 ```
 
