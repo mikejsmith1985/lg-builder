@@ -14,15 +14,19 @@ string result that is fed back to the model as the tool_result.
 from __future__ import annotations
 
 import json
+import uuid
 from typing import Any
 
 from admin_console_models import AdminConsoleConfig
 from admin_console_store import AdminConsoleStore
+from agent_registry import SUPPORTED_AGENT_KINDS, AgentIoContract, AgentRecord
 
 # ── Tool names ────────────────────────────────────────────────────────────────
 TOOL_GET_CURRENT_CONFIG = "get_current_config"
 TOOL_LIST_WORKFLOW_TEMPLATES = "list_workflow_templates"
 TOOL_APPLY_WORKFLOW_TEMPLATE = "apply_workflow_template"
+TOOL_LIST_AGENTS = "list_agents"
+TOOL_CREATE_AGENT = "create_agent"
 
 # The full tool list advertised to the model. Order is stable so the cached prompt prefix
 # (tools + system) stays byte-identical across turns.
@@ -46,6 +50,29 @@ CONFIGURATOR_TOOLS: list[dict[str, Any]] = [
                 "template_id": {"type": "string", "description": "The template_id from list_workflow_templates."}
             },
             "required": ["template_id"],
+        },
+    },
+    {
+        "name": TOOL_LIST_AGENTS,
+        "description": "List the registered agents in the workforce (id, name, kind=watcher|worker, description). Call this before creating an agent to avoid duplicates and to see what already exists.",
+        "input_schema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": TOOL_CREATE_AGENT,
+        "description": "Create a new custom agent record in the registry from a plain-English description. The agent is added to the library (the Agent Builder shows it); wiring it into a flow happens separately. Confirm the details with the operator before calling.",
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "name": {"type": "string", "description": "Human-friendly agent name."},
+                "kind": {"type": "string", "enum": ["watcher", "worker"],
+                          "description": "watcher = always-on event source; worker = summoned on demand."},
+                "description": {"type": "string",
+                                "description": "The 'use me when…' text the supervisor will route on."},
+                "system_prompt": {"type": "string", "description": "Prompt for an LLM-backed agent (optional)."},
+                "connectors": {"type": "array", "items": {"type": "string"},
+                                "description": "Connectors/tools the agent may use, e.g. jira, github, servicenow (optional)."},
+            },
+            "required": ["name", "kind", "description"],
         },
     },
 ]
@@ -108,6 +135,42 @@ def execute_configurator_tool(
                     "applied_template_id": template_id,
                     "result": _summarize_config(merged_config, store),
                 }
+            )
+
+        if tool_name == TOOL_LIST_AGENTS:
+            return json.dumps(
+                [
+                    {
+                        "agent_id": record.agent_id,
+                        "name": record.name,
+                        "kind": record.kind,
+                        "description": record.description,
+                        "is_builtin": record.is_builtin,
+                    }
+                    for record in store.list_agent_records()
+                ]
+            )
+
+        if tool_name == TOOL_CREATE_AGENT:
+            kind = str(tool_input.get("kind", "")).strip().lower()
+            if kind not in SUPPORTED_AGENT_KINDS:
+                return f"Invalid kind '{kind}'. Use 'watcher' or 'worker'."
+            try:
+                new_agent = AgentRecord(
+                    agent_id=f"agent_{uuid.uuid4().hex[:12]}",
+                    name=str(tool_input.get("name", "")).strip(),
+                    kind=kind,
+                    description=str(tool_input.get("description", "")).strip(),
+                    system_prompt=str(tool_input.get("system_prompt", "")),
+                    connectors=[str(connector) for connector in (tool_input.get("connectors") or [])],
+                    io_contract=AgentIoContract(),
+                    is_builtin=False,
+                )
+            except ValueError as validation_error:
+                return f"Could not create the agent: {validation_error}"
+            store.upsert_agent_record(new_agent)
+            return json.dumps(
+                {"created_agent_id": new_agent.agent_id, "name": new_agent.name, "kind": new_agent.kind}
             )
 
         return f"Unknown tool '{tool_name}'."

@@ -14,6 +14,7 @@ import StopEventQueue from './pages/StopEventQueue';
 import Runtime from './pages/Runtime';
 import Observability from './pages/Observability';
 import PlaybookViewer from './pages/PlaybookViewer';
+import AgentBuilder from './pages/AgentBuilder';
 import UserGuide from './pages/UserGuide';
 import { ChatProvider } from './contexts/ChatContext';
 import { FontSizeProvider } from './contexts/FontSizeContext';
@@ -40,6 +41,7 @@ export default function App() {
             <Route path="/runtime" element={<Runtime />} />
             <Route path="/observability" element={<Observability />} />
             <Route path="/playbooks" element={<PlaybookViewer />} />
+            <Route path="/agents" element={<AgentBuilder />} />
             <Route path="/guide" element={<UserGuide />} />
           </Routes>
         </Layout>

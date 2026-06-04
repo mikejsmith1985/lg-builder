@@ -79,11 +79,19 @@ from admin_console_api_models import (
     PipelineEventResponse,
     PipelineWorkItemResponse,
     PlaybookResponse,
+    AgentRecordRequest,
+    AgentRecordResponse,
+    AgentTestRequest,
+    AgentTestResponse,
     WatcherRequest,
     WatcherResponse,
     WorkflowRequest,
     WorkflowResponse,
 )
+import uuid
+
+from agent_registry import AgentIoContract, AgentRecord
+from agent_test_runner import run_agent_offline
 from admin_console_models import (
     ActionStep,
     AdminConsoleConfig,
@@ -3547,6 +3555,111 @@ async def get_playbook(playbook_id: str, store: StoreDep) -> PlaybookResponse:
     if playbook is None:
         raise HTTPException(status_code=404, detail=f"Playbook '{playbook_id}' not found.")
     return PlaybookResponse(**playbook.to_dict())
+
+
+# ── Agent registry (Agent Builder) ────────────────────────────────────────────
+
+
+def _agent_record_from_request(
+    request: AgentRecordRequest, *, agent_id: str, is_builtin: bool, created_at: str | None
+) -> AgentRecord:
+    """Build a domain AgentRecord from an inbound request, preserving server-owned fields.
+
+    ``is_builtin`` and ``created_at`` are never taken from the client — they are decided by the
+    server (a freshly created agent is custom; an edit preserves the existing values).
+    """
+    fields: dict[str, Any] = dict(
+        agent_id=agent_id,
+        name=request.name,
+        kind=request.kind,
+        description=request.description,
+        system_prompt=request.system_prompt,
+        model=request.model,
+        connectors=list(request.connectors),
+        io_contract=AgentIoContract(
+            inputs=list(request.io_contract.inputs),
+            outputs=list(request.io_contract.outputs),
+        ),
+        rails=dict(request.rails),
+        is_builtin=is_builtin,
+    )
+    if created_at is not None:
+        fields["created_at"] = created_at
+    # AgentRecord.__post_init__ enforces a valid kind, a non-empty id, and a routing description.
+    return AgentRecord(**fields)
+
+
+@app.get("/api/agents", response_model=list[AgentRecordResponse])
+async def list_agents(store: StoreDep) -> list[AgentRecordResponse]:
+    """List the registered agents (built-in first). Feeds the Agent Builder's card + raw views."""
+    logger.info("GET /api/agents")
+    return [AgentRecordResponse(**record.to_dict()) for record in store.list_agent_records()]
+
+
+@app.get("/api/agents/{agent_id}", response_model=AgentRecordResponse)
+async def get_agent(agent_id: str, store: StoreDep) -> AgentRecordResponse:
+    """Return a single agent record. 404 if it does not exist."""
+    logger.info("GET /api/agents/%s", agent_id)
+    record = store.get_agent_record(agent_id)
+    if record is None:
+        raise HTTPException(status_code=404, detail=f"Agent '{agent_id}' not found.")
+    return AgentRecordResponse(**record.to_dict())
+
+
+@app.post("/api/agents", response_model=AgentRecordResponse, status_code=201)
+async def create_agent(request: AgentRecordRequest, store: StoreDep) -> AgentRecordResponse:
+    """Create a new custom agent. A server-generated id is used when the request omits one."""
+    logger.info("POST /api/agents — name=%s kind=%s", request.name, request.kind)
+    agent_id = (request.agent_id or "").strip() or f"agent_{uuid.uuid4().hex[:12]}"
+    if store.get_agent_record(agent_id) is not None:
+        raise HTTPException(status_code=409, detail=f"Agent '{agent_id}' already exists.")
+    try:
+        record = _agent_record_from_request(request, agent_id=agent_id, is_builtin=False, created_at=None)
+    except ValueError as validation_error:
+        raise HTTPException(status_code=422, detail=str(validation_error))
+    store.upsert_agent_record(record)
+    return AgentRecordResponse(**record.to_dict())
+
+
+@app.put("/api/agents/{agent_id}", response_model=AgentRecordResponse)
+async def update_agent(agent_id: str, request: AgentRecordRequest, store: StoreDep) -> AgentRecordResponse:
+    """Edit an existing agent. Built-in agents may be edited (re-seeded on cold start); 404 if absent."""
+    logger.info("PUT /api/agents/%s", agent_id)
+    existing = store.get_agent_record(agent_id)
+    if existing is None:
+        raise HTTPException(status_code=404, detail=f"Agent '{agent_id}' not found.")
+    try:
+        record = _agent_record_from_request(
+            request, agent_id=agent_id, is_builtin=existing.is_builtin, created_at=existing.created_at
+        )
+    except ValueError as validation_error:
+        raise HTTPException(status_code=422, detail=str(validation_error))
+    store.upsert_agent_record(record)
+    return AgentRecordResponse(**record.to_dict())
+
+
+@app.delete("/api/agents/{agent_id}", status_code=204)
+async def delete_agent(agent_id: str, store: StoreDep) -> None:
+    """Delete a custom agent. Built-in agents are protected (the supervisor routes to them)."""
+    logger.info("DELETE /api/agents/%s", agent_id)
+    existing = store.get_agent_record(agent_id)
+    if existing is None:
+        raise HTTPException(status_code=404, detail=f"Agent '{agent_id}' not found.")
+    if existing.is_builtin:
+        raise HTTPException(
+            status_code=400,
+            detail="Built-in agents cannot be deleted — the supervisor routes work to them.",
+        )
+    store.delete_agent_record(agent_id)
+
+
+@app.post("/api/agents/{agent_id}/test", response_model=AgentTestResponse)
+async def test_agent(agent_id: str, request: AgentTestRequest, store: StoreDep) -> AgentTestResponse:
+    """Run an agent against a sample input (offline). 404 if the agent does not exist."""
+    logger.info("POST /api/agents/%s/test", agent_id)
+    if store.get_agent_record(agent_id) is None:
+        raise HTTPException(status_code=404, detail=f"Agent '{agent_id}' not found.")
+    return AgentTestResponse(**run_agent_offline(agent_id, request.sample_input))
 
 
 # ── Static file mount — SDLC Diagram Viewer ───────────────────────────────────

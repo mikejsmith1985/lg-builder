@@ -153,3 +153,44 @@ async def test_agent_emits_error_frame_when_stream_fails():
     agent = ConfiguratorAgent(_ExplodingClient(), guide_text="Test manual.")
     frames = [frame async for frame in agent.respond([], "hi", _temp_store())]
     assert any('"type": "error"' in frame and "boom" in frame for frame in frames)
+
+
+# ── Agent-authoring tools ──────────────────────────────────────────────────────
+
+
+def test_list_agents_tool_returns_builtin_workforce():
+    """GIVEN a seeded store WHEN listing agents via the tool THEN the built-in workforce is returned."""
+    from configurator_tools import TOOL_LIST_AGENTS
+
+    store = _temp_store()
+    result = json.loads(execute_configurator_tool(TOOL_LIST_AGENTS, {}, store))
+    agent_ids = {entry["agent_id"] for entry in result}
+    assert "worker_validator" in agent_ids and "watcher_servicenow_poller" in agent_ids
+
+
+def test_create_agent_tool_adds_a_custom_agent():
+    """GIVEN a description WHEN creating an agent via the tool THEN it is added to the registry."""
+    from configurator_tools import TOOL_CREATE_AGENT
+
+    store = _temp_store()
+    result = json.loads(
+        execute_configurator_tool(
+            TOOL_CREATE_AGENT,
+            {"name": "Release Notes Writer", "kind": "worker", "description": "Use me to draft release notes."},
+            store,
+        )
+    )
+    created_id = result["created_agent_id"]
+    fetched = store.get_agent_record(created_id)
+    assert fetched is not None and fetched.name == "Release Notes Writer" and fetched.is_builtin is False
+
+
+def test_create_agent_tool_rejects_bad_kind():
+    """GIVEN an invalid kind WHEN creating an agent via the tool THEN a recoverable message returns."""
+    from configurator_tools import TOOL_CREATE_AGENT
+
+    store = _temp_store()
+    result = execute_configurator_tool(
+        TOOL_CREATE_AGENT, {"name": "X", "kind": "boss", "description": "d"}, store
+    )
+    assert "Invalid kind" in result

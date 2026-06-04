@@ -525,3 +525,49 @@ export interface Playbook {
   isBuiltin: boolean;
   createdAt: string;
 }
+
+// ── Agent registry (Agent Builder) ───────────────────────────────────────────
+
+/** An agent's inputs and outputs as field-name lists. */
+export interface AgentIoContract {
+  inputs: string[];
+  outputs: string[];
+}
+
+/** A single-purpose agent the Supervisor routes work to (watcher = always-on, worker = summoned). */
+export interface AgentRecord {
+  agentId: string;
+  name: string;
+  kind: 'watcher' | 'worker';
+  /** The "use me when…" text the supervisor routes on. */
+  description: string;
+  systemPrompt: string;
+  /** Model id; empty means inherit the configured runtime model. */
+  model: string;
+  connectors: string[];
+  ioContract: AgentIoContract;
+  rails: Record<string, unknown>;
+  isBuiltin: boolean;
+  createdAt: string;
+}
+
+/** Inbound shape for creating/editing an agent (agentId optional on create). */
+export interface AgentRecordInput {
+  agentId?: string;
+  name: string;
+  kind: 'watcher' | 'worker';
+  description: string;
+  systemPrompt: string;
+  model: string;
+  connectors: string[];
+  ioContract: AgentIoContract;
+  rails: Record<string, unknown>;
+}
+
+/** Result of an offline agent test run. */
+export interface AgentTestResult {
+  ran: boolean;
+  summary: string;
+  output: Record<string, unknown> | null;
+  reason: string | null;
+}

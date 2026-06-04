@@ -1322,3 +1322,68 @@ class PlaybookResponse(BaseModel):
     graph_spec: PlaybookGraphResponse = Field(default_factory=PlaybookGraphResponse)
     is_builtin: bool = True
     created_at: str
+
+
+# ── Agent registry (Agent Builder) request / response models ───────────────────
+
+AgentKindLiteral = Literal["watcher", "worker"]
+
+
+class AgentIoContractModel(BaseModel):
+    """An agent's inputs and outputs as lightweight field-name lists."""
+
+    inputs: list[str] = Field(default_factory=list)
+    outputs: list[str] = Field(default_factory=list)
+
+
+class AgentRecordRequest(BaseModel):
+    """Inbound payload to create or edit an agent record (the Agent Builder write surface)."""
+
+    model_config = ConfigDict(protected_namespaces=())  # allow a plain 'model' field name
+
+    agent_id: str | None = Field(
+        None, description="Stable id; generated server-side for new custom agents when omitted."
+    )
+    name: str = Field(..., min_length=1, description="Human-friendly agent name shown on the card.")
+    kind: AgentKindLiteral = Field(..., description="watcher (always-on) or worker (summoned).")
+    description: str = Field(
+        ..., min_length=1, description="The 'use me when…' text the supervisor routes on."
+    )
+    system_prompt: str = Field("", description="Prompt for LLM-backed agents; empty for deterministic ones.")
+    model: str = Field("", description="Model id; empty means inherit the configured runtime model.")
+    connectors: list[str] = Field(default_factory=list, description="Connectors/tools the agent may use.")
+    io_contract: AgentIoContractModel = Field(default_factory=AgentIoContractModel)
+    rails: dict[str, Any] = Field(default_factory=dict, description="Per-agent configuration / guardrails.")
+
+
+class AgentRecordResponse(BaseModel):
+    """An agent record returned to the Agent Builder (card view + raw view derive from this)."""
+
+    model_config = ConfigDict(protected_namespaces=())
+
+    agent_id: str
+    name: str
+    kind: str
+    description: str
+    system_prompt: str = ""
+    model: str = ""
+    connectors: list[str] = Field(default_factory=list)
+    io_contract: AgentIoContractModel = Field(default_factory=AgentIoContractModel)
+    rails: dict[str, Any] = Field(default_factory=dict)
+    is_builtin: bool = True
+    created_at: str
+
+
+class AgentTestRequest(BaseModel):
+    """A sample input to run an agent against (offline test)."""
+
+    sample_input: dict[str, Any] = Field(default_factory=dict)
+
+
+class AgentTestResponse(BaseModel):
+    """The result of an offline agent test run."""
+
+    ran: bool = Field(..., description="True when the agent had an offline path and produced output.")
+    summary: str = Field("", description="One-line human summary of the run.")
+    output: dict[str, Any] | None = Field(None, description="The agent's structured output, when it ran.")
+    reason: str | None = Field(None, description="Why the agent could not be run offline, when ran is False.")

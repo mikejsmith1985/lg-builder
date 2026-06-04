@@ -349,6 +349,19 @@ gate) and the two branches (Ready → Jira; Not ready → gap questions → Prod
 pause). Today the library holds **Playbook #1**, the live SDLC flow. You view playbooks
 here; authoring them in plain English arrives with the agent &amp; playbook builders.
 
+### Agent Builder (`/agents`)
+
+The workforce. Agents are the single-purpose units the Supervisor routes work to —
+**watchers** (always-on event sources like the ServiceNow poller) and **workers**
+(summoned on demand, like the Definition-of-Ready validator). This one screen serves both
+audiences: a business **card** view (name, what it does, connectors, inputs/outputs) and a
+**Raw** toggle showing the exact underlying record. You can **create** and **edit** your
+own agents, **delete** custom ones (built-ins are protected — the Supervisor relies on
+them), and **Test** an agent on a sample input. Offline testing currently covers the
+Definition-of-Ready validator and the gap-question generator (no credentials needed);
+connector-backed agents become testable when their live execution lands. Flowbot can also
+create agents for you in plain English ("add a worker that drafts release notes").
+
 ### User Guide (`/guide`)
 
 This manual, rendered in-app. Always reflects the current deployed version.

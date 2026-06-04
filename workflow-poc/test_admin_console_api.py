@@ -2044,3 +2044,89 @@ def test_get_playbook_by_id_and_404(test_client_and_store):
 
     missing = api_client.get("/api/playbooks/does_not_exist")
     assert missing.status_code == 404
+
+
+# ── Agent registry (Agent Builder) endpoints ──────────────────────────────────
+
+
+def test_list_agents_returns_builtin_workers_and_watchers(test_client_and_store):
+    """GIVEN a seeded store WHEN listing agents THEN the seven built-in agents are returned."""
+    api_client, _store = test_client_and_store
+    response = api_client.get("/api/agents")
+    assert response.status_code == 200
+    agents = response.json()
+    agent_ids = {a["agent_id"] for a in agents}
+    assert {"worker_intake", "worker_validator", "worker_gap", "worker_jira"} <= agent_ids
+    assert {"watcher_servicenow_poller", "watcher_github_pr", "watcher_discord_listener"} <= agent_ids
+
+
+def test_create_edit_and_delete_custom_agent(test_client_and_store):
+    """GIVEN the API WHEN creating, editing, and deleting a custom agent THEN each step persists."""
+    api_client, _store = test_client_and_store
+
+    created = api_client.post(
+        "/api/agents",
+        json={
+            "name": "Triage Worker",
+            "kind": "worker",
+            "description": "Use me to triage low-priority requests.",
+            "connectors": ["servicenow"],
+            "io_contract": {"inputs": ["ticket_id"], "outputs": ["triage_label"]},
+        },
+    )
+    assert created.status_code == 201
+    body = created.json()
+    agent_id = body["agent_id"]
+    assert body["is_builtin"] is False and body["kind"] == "worker"
+
+    # Edit it.
+    edited = api_client.put(
+        f"/api/agents/{agent_id}",
+        json={"name": "Triage Worker v2", "kind": "worker", "description": "Updated routing text."},
+    )
+    assert edited.status_code == 200
+    assert edited.json()["name"] == "Triage Worker v2"
+
+    # Delete it.
+    assert api_client.delete(f"/api/agents/{agent_id}").status_code == 204
+    assert api_client.get(f"/api/agents/{agent_id}").status_code == 404
+
+
+def test_create_agent_rejects_invalid_kind(test_client_and_store):
+    """GIVEN an unknown kind WHEN creating an agent THEN the API rejects it (422)."""
+    api_client, _store = test_client_and_store
+    response = api_client.post(
+        "/api/agents",
+        json={"name": "Bad", "kind": "supervisor", "description": "nope"},
+    )
+    assert response.status_code == 422
+
+
+def test_builtin_agents_cannot_be_deleted(test_client_and_store):
+    """GIVEN a built-in agent WHEN deleting it THEN the API protects it (400)."""
+    api_client, _store = test_client_and_store
+    response = api_client.delete("/api/agents/worker_intake")
+    assert response.status_code == 400
+    assert api_client.get("/api/agents/worker_intake").status_code == 200
+
+
+def test_test_validator_agent_runs_offline(test_client_and_store):
+    """GIVEN the DoR validator WHEN tested on a sample ticket THEN it returns a real verdict offline."""
+    api_client, _store = test_client_and_store
+    response = api_client.post(
+        "/api/agents/worker_validator/test",
+        json={"sample_input": {"title": "Add export button", "description": "Users want CSV export."}},
+    )
+    assert response.status_code == 200
+    body = response.json()
+    assert body["ran"] is True
+    assert "is_ready" in (body["output"] or {})
+
+
+def test_test_connector_agent_reports_not_offline_testable(test_client_and_store):
+    """GIVEN a connector-backed agent WHEN tested THEN it honestly reports no offline path."""
+    api_client, _store = test_client_and_store
+    response = api_client.post("/api/agents/worker_jira/test", json={"sample_input": {}})
+    assert response.status_code == 200
+    body = response.json()
+    assert body["ran"] is False and body["reason"]

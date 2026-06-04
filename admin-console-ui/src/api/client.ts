@@ -46,6 +46,9 @@ import type {
   Playbook,
   PlaybookNode,
   PlaybookEdge,
+  AgentRecord,
+  AgentRecordInput,
+  AgentTestResult,
 } from '../types';
 
 // ── Constants ──────────────────────────────────────────────────────────────
@@ -1426,4 +1429,98 @@ function mapPlaybookFromApi(raw: Record<string, unknown>): Playbook {
 export async function getPlaybooks(): Promise<Playbook[]> {
   const response = await httpClient.get<Record<string, unknown>[]>('/playbooks');
   return response.data.map(mapPlaybookFromApi);
+}
+
+// ── Agent registry (Agent Builder) ────────────────────────────────────────────
+
+/** Maps an agent record from the API's snake_case shape to our camelCase interface. */
+function mapAgentFromApi(raw: Record<string, unknown>): AgentRecord {
+  const io = (raw['io_contract'] as Record<string, unknown>) ?? {};
+  return {
+    agentId: String(raw['agent_id'] ?? ''),
+    name: String(raw['name'] ?? ''),
+    kind: (raw['kind'] as AgentRecord['kind']) ?? 'worker',
+    description: String(raw['description'] ?? ''),
+    systemPrompt: String(raw['system_prompt'] ?? ''),
+    model: String(raw['model'] ?? ''),
+    connectors: Array.isArray(raw['connectors']) ? (raw['connectors'] as string[]) : [],
+    ioContract: {
+      inputs: Array.isArray(io['inputs']) ? (io['inputs'] as string[]) : [],
+      outputs: Array.isArray(io['outputs']) ? (io['outputs'] as string[]) : [],
+    },
+    rails: (raw['rails'] as Record<string, unknown>) ?? {},
+    isBuiltin: Boolean(raw['is_builtin'] ?? true),
+    createdAt: String(raw['created_at'] ?? ''),
+  };
+}
+
+/** Maps an agent input from our camelCase interface to the API's snake_case request body. */
+function mapAgentToApi(input: AgentRecordInput): Record<string, unknown> {
+  return {
+    ...(input.agentId ? { agent_id: input.agentId } : {}),
+    name: input.name,
+    kind: input.kind,
+    description: input.description,
+    system_prompt: input.systemPrompt,
+    model: input.model,
+    connectors: input.connectors,
+    io_contract: { inputs: input.ioContract.inputs, outputs: input.ioContract.outputs },
+    rails: input.rails,
+  };
+}
+
+/** Lists the registered agents (built-in first) for the Agent Builder. */
+export async function getAgents(): Promise<AgentRecord[]> {
+  const response = await httpClient.get<Record<string, unknown>[]>('/agents');
+  return response.data.map(mapAgentFromApi);
+}
+
+/** Creates a new custom agent and returns the stored record. */
+export async function createAgent(input: AgentRecordInput): Promise<AgentRecord> {
+  try {
+    const response = await httpClient.post<Record<string, unknown>>('/agents', mapAgentToApi(input));
+    return mapAgentFromApi(response.data);
+  } catch (error) {
+    throw new Error(buildUserFriendlyErrorMessage(error));
+  }
+}
+
+/** Edits an existing agent and returns the updated record. */
+export async function updateAgent(agentId: string, input: AgentRecordInput): Promise<AgentRecord> {
+  try {
+    const response = await httpClient.put<Record<string, unknown>>(
+      `/agents/${encodeURIComponent(agentId)}`,
+      mapAgentToApi(input),
+    );
+    return mapAgentFromApi(response.data);
+  } catch (error) {
+    throw new Error(buildUserFriendlyErrorMessage(error));
+  }
+}
+
+/** Deletes a custom agent (built-in agents are protected by the backend). */
+export async function deleteAgent(agentId: string): Promise<void> {
+  try {
+    await httpClient.delete(`/agents/${encodeURIComponent(agentId)}`);
+  } catch (error) {
+    throw new Error(buildUserFriendlyErrorMessage(error));
+  }
+}
+
+/** Runs an agent against a sample input (offline) and returns the result. */
+export async function testAgent(
+  agentId: string,
+  sampleInput: Record<string, unknown>,
+): Promise<AgentTestResult> {
+  const response = await httpClient.post<Record<string, unknown>>(
+    `/agents/${encodeURIComponent(agentId)}/test`,
+    { sample_input: sampleInput },
+  );
+  const data = response.data;
+  return {
+    ran: Boolean(data['ran']),
+    summary: String(data['summary'] ?? ''),
+    output: (data['output'] as Record<string, unknown> | null) ?? null,
+    reason: data['reason'] != null ? String(data['reason']) : null,
+  };
 }
