@@ -20,7 +20,7 @@ from schemas import ProductionState, WorkflowStatus
 class _OrphanOrchestrator:
     """Fake orchestrator with no persisted state — resume/start must never be called."""
 
-    def has_persisted_state(self, run_id: str) -> bool:
+    async def has_persisted_state(self, run_id: str) -> bool:
         return False
 
     async def resume_workflow(self, **_kwargs):  # pragma: no cover - must not be reached
@@ -68,7 +68,7 @@ async def test_healthy_production_run_with_state_is_resumed_not_failed():
         def __init__(self) -> None:
             self.resumed = False
 
-        def has_persisted_state(self, run_id: str) -> bool:
+        async def has_persisted_state(self, run_id: str) -> bool:
             return True
 
         async def resume_workflow(self, **_kwargs):

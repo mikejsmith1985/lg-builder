@@ -24,6 +24,7 @@ import argparse
 import asyncio
 import logging
 import os
+from contextlib import AsyncExitStack
 from datetime import datetime, timezone
 from typing import Any, Optional
 
@@ -35,8 +36,9 @@ from admin_console_notifications import ConsoleNotifier
 from admin_console_store import AdminConsoleStore
 from build_agent_services import create_build_agent_service
 from checkpoint_maintenance import resolve_retention_days, run_checkpoint_maintenance
+from checkpointer_factory import build_checkpointer
 from hitl_coordinator import HITLCoordinator
-from langgraph_orchestrator import FileStateCheckpointer
+from langgraph.checkpoint.base import BaseCheckpointSaver
 from monitoring_providers import create_monitoring_provider_from_config
 from observability import WorkflowObservabilityTracer
 from production_workflow_orchestrator import ProductionWorkflowOrchestrator
@@ -51,6 +53,10 @@ logger = logging.getLogger(__name__)
 DEFAULT_POLL_INTERVAL_SECONDS = 15.0
 DEFAULT_CHECKPOINT_DIR = ".production_workflow_state"
 CHECKPOINT_DIR_ENV_NAME = "PRODUCTION_WORKFLOW_CHECKPOINT_DIR"
+# Dedicated SQLite file for the production graph's LangGraph-native checkpointer (durable workflow
+# state), kept distinct from the intake/build checkpoint databases so each runner's persistence is
+# independent.
+LANGGRAPH_CHECKPOINT_DATABASE_FILE_NAME = "langgraph_production_checkpoints.sqlite3"
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
 
@@ -176,15 +182,19 @@ def build_production_orchestrator_from_store(
     store: AdminConsoleStore,
     checkpoint_dir: str,
     observability_tracer: Optional[Any] = None,
+    workflow_checkpointer: Optional[BaseCheckpointSaver] = None,
 ) -> ProductionWorkflowOrchestrator:
     """Create a ProductionWorkflowOrchestrator backed by store-loaded configuration.
 
     Gap 2: wires HITLCoordinator with the store-configured notification adapter.
     Gap 3: accepts an observability_tracer for Langfuse tracing.
+
+    The LangGraph-native ``workflow_checkpointer`` (durable workflow state) is created ONCE at
+    runner startup and threaded in here, so the Gap-7 config-reload rebuild reuses the same saver
+    rather than constructing a fresh one — which would orphan in-flight suspended runs.
     """
     production_config = store.get_production_workflow_config()
     build_config = store.get_build_workflow_config()
-    state_checkpointer = FileStateCheckpointer(checkpoint_directory=checkpoint_dir)
 
     hitl_coordinator = HITLCoordinator(
         checkpoint_directory=checkpoint_dir,
@@ -208,7 +218,6 @@ def build_production_orchestrator_from_store(
     return ProductionWorkflowOrchestrator(
         production_verify_service=production_verify_service,
         monitoring_scan_service=monitoring_scan_service,
-        state_checkpointer=state_checkpointer,
         hitl_coordinator=hitl_coordinator,
         admin_console_store=store,
         observability_tracer=observability_tracer,
@@ -220,6 +229,7 @@ def build_production_orchestrator_from_store(
         # and defects are detected, the orchestrator calls this once per defect to
         # create a new build run for investigation.
         intake_workflow_trigger=_build_intake_trigger(store),
+        workflow_checkpointer=workflow_checkpointer,
     )
 
 
@@ -251,7 +261,7 @@ async def run_single_production_poll(
             # Orphaned run: a resume is queued but the run's LangGraph state was lost (e.g. an
             # ephemeral-storage restart). Resuming would raise on every poll cycle, so fail the
             # run and drop the pending resume instead of erroring forever.
-            if not orchestrator.has_persisted_state(run_id):
+            if not await orchestrator.has_persisted_state(run_id):
                 logger.warning(
                     "[%s] production run=%s orphaned (no persisted state) — marking ERROR",
                     _now_str(), run_id,
@@ -354,10 +364,22 @@ async def run_production_workflow_runner(
     # Gap 3: create observability tracer once.
     observability_tracer = WorkflowObservabilityTracer.from_environment()
 
+    # LangGraph-native durable checkpointer — the single source of truth for production workflow
+    # state. Held open for the whole runner lifetime via an async exit stack (the saver owns a live
+    # aiosqlite connection) and threaded into every orchestrator build so state persists per
+    # super-step under thread_id == production_run_id, surviving a config-reload rebuild and a restart.
+    runner_resource_stack = AsyncExitStack()
+    langgraph_checkpoint_database_path = os.path.join(
+        resolved_checkpoint_dir, LANGGRAPH_CHECKPOINT_DATABASE_FILE_NAME
+    )
+    workflow_checkpointer = await runner_resource_stack.enter_async_context(
+        build_checkpointer(database_path=langgraph_checkpoint_database_path)
+    )
+
     # Gap 7: track config for change detection.
     current_production_config = active_store.get_production_workflow_config()
     orchestrator = build_production_orchestrator_from_store(
-        active_store, resolved_checkpoint_dir, observability_tracer
+        active_store, resolved_checkpoint_dir, observability_tracer, workflow_checkpointer
     )
 
     # Gap 4 / 6: SLA and maintenance cadence.
@@ -399,7 +421,7 @@ async def run_production_workflow_runner(
                 logger.info("ProductionWorkflowConfig changed — rebuilding orchestrator.")
                 current_production_config = new_production_config
                 orchestrator = build_production_orchestrator_from_store(
-                    active_store, resolved_checkpoint_dir, observability_tracer
+                    active_store, resolved_checkpoint_dir, observability_tracer, workflow_checkpointer
                 )
 
             # Gap 4: tier-1 SLA escalation.
@@ -495,6 +517,9 @@ async def run_production_workflow_runner(
             await asyncio.sleep(poll_interval_seconds)
     except KeyboardInterrupt:
         print("Production workflow runner stopped gracefully.")
+    finally:
+        # Close the LangGraph checkpointer's database connection on shutdown.
+        await runner_resource_stack.aclose()
 
 
 # ── CLI entry point ───────────────────────────────────────────────────────────

@@ -3,13 +3,15 @@ AI-Augmented Production Verification & Monitoring Workflow Orchestrator.
 
 Manages the post-deployment lifecycle from human production verification through
 automated defect scanning, enhancement signal capture, and optional intake
-auto-spawning for detected defects.  Follows the same LangGraph re-invoke pattern
-as BuildWorkflowOrchestrator: the compiled graph is driven to completion on each
-call and HITL pauses are communicated via `is_interrupted` in the graph state.
+auto-spawning for detected defects.  Uses LangGraph-native state management (the
+same pattern as the intake and build orchestrators): the graph is compiled WITH a
+checkpointer, every run is scoped by ``thread_id == production_run_id``, the single
+HITL pause suspends the graph via the dynamic ``interrupt()`` primitive, and a
+paused run resumes with ``Command(resume=…)`` from the exact interrupt.
 
 Workflow graph:
-  production_verification ──(interrupted)──→ END
-                ↓ (resume: "production_verified")
+  production_verification ──interrupt()──▶ (suspended: VERIFYING_PRODUCTION)
+                ↓ resume = "verified" | "issue_found"
           monitoring_scan
                 ↓
         analytics_signal
@@ -27,8 +29,12 @@ import logging
 from typing import Any, Callable, Optional, TypedDict
 from uuid import uuid4
 
+from langgraph.checkpoint.base import BaseCheckpointSaver
+from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph import END, StateGraph
+from langgraph.types import Command, interrupt
 
+from checkpointer_factory import build_workflow_serde
 from admin_console_models import (
     LOG_EVENT_DEFECT_DETECTED,
     LOG_EVENT_ENHANCEMENT_FLAGGED,
@@ -51,17 +57,15 @@ logger = logging.getLogger(__name__)
 class ProductionGraphState(TypedDict, total=False):
     """State payload exchanged between nodes in the compiled production workflow graph.
 
-    All keys are optional (total=False) so partial updates merge cleanly across
-    re-invocations of the compiled graph.
+    Workflow-state persistence and the HITL pause are owned by LangGraph: state is checkpointed per
+    super-step under ``thread_id == production_run_id`` and the pause uses the dynamic ``interrupt()``
+    primitive. There are therefore no hand-rolled pause/resume flags here — the framework tracks
+    whether a thread is suspended (``aget_state(...).next``) and resumes it with ``Command(resume)``.
     """
 
     run_id: str
     production_state: ProductionState
     route_name: str  # "complete_path" | "error_path"
-    is_interrupted: bool
-    interruption_checkpoint_id: Optional[str]
-    resume_response: Optional[str]
-    resume_context: Optional[str]  # "production_verified"
 
 
 # ── Result dataclass ──────────────────────────────────────────────────────────
@@ -82,9 +86,11 @@ class ProductionWorkflowExecutionResult:
 
 
 def _route_after_production_verification(state: ProductionGraphState) -> str:
-    """Route to END when paused at verification, to error on upstream failure, or advance to monitoring."""
-    if state.get("is_interrupted"):
-        return END
+    """Route to error on a failed verification, or advance to monitoring once verified.
+
+    Evaluated only after the verification ``interrupt()`` has been resumed (the framework suspends
+    the graph in place at the pause, so this edge is not reached while waiting for the human).
+    """
     production_state = state.get("production_state")
     is_error_state = (
         production_state is not None
@@ -111,7 +117,11 @@ class ProductionWorkflowOrchestrator:
         self,
         production_verify_service: Any,
         monitoring_scan_service: Any,
-        state_checkpointer: Any,
+        # Deprecated and unused: workflow-state persistence is owned entirely by the LangGraph
+        # checkpointer now. Accepted (and ignored) only so existing call sites keep constructing
+        # until it is removed in the final Phase 6 cleanup together with the
+        # FileStateCheckpointer/SQLiteStateCheckpointer classes.
+        state_checkpointer: Optional[Any] = None,
         hitl_coordinator: Optional[Any] = None,
         admin_console_store: Optional[Any] = None,
         observability_tracer: Optional[Any] = None,
@@ -119,6 +129,7 @@ class ProductionWorkflowOrchestrator:
         intake_workflow_trigger: Optional[Callable] = None,
         jira_client: Optional[Any] = None,
         sleep_function: Optional[Callable] = None,
+        workflow_checkpointer: Optional[BaseCheckpointSaver] = None,
     ) -> None:
         """Initialise the orchestrator and compile the LangGraph workflow.
 
@@ -127,8 +138,8 @@ class ProductionWorkflowOrchestrator:
                 that validates and records a human production-verification decision.
             monitoring_scan_service: Service with an async `process_request` method
                 that delegates a defect scan to the configured MonitoringProvider.
-            state_checkpointer: External checkpointer that implements `save_state`
-                and `load_state` (e.g. FileStateCheckpointer).
+            state_checkpointer: Deprecated and ignored — LangGraph owns workflow-state
+                persistence via the checkpointer now (kept only for call-site compatibility).
             hitl_coordinator: Optional HITL coordinator for creating checkpoints.
             admin_console_store: Optional store for recording stop events and
                 upserting production runs for the live admin console timeline.
@@ -142,7 +153,6 @@ class ProductionWorkflowOrchestrator:
         """
         self._production_verify_service = production_verify_service
         self._monitoring_scan_service = monitoring_scan_service
-        self._state_checkpointer = state_checkpointer
         self._hitl_coordinator = hitl_coordinator
         self._admin_console_store = admin_console_store
         self._observability_tracer = observability_tracer
@@ -153,6 +163,11 @@ class ProductionWorkflowOrchestrator:
         self._jira_client = jira_client
         # Injectable so tests can drive the monitoring-scan retry loop without real waits.
         self._sleep_function = sleep_function or asyncio.sleep
+        # LangGraph owns workflow-state persistence. A checkpointer is always present: production
+        # passes a durable one (SQLite/Postgres via build_checkpointer); when none is supplied we
+        # default to an in-memory saver so the graph is always compiled with one and every run is
+        # thread_id-scoped, suspended at interrupt(), and resumed natively.
+        self._workflow_checkpointer = workflow_checkpointer or InMemorySaver(serde=build_workflow_serde())
         self._compiled_graph = self._build_graph()
 
     # ── Graph compilation ─────────────────────────────────────────────────────
@@ -169,17 +184,21 @@ class ProductionWorkflowOrchestrator:
 
         graph.set_entry_point("production_verification")
 
+        # No END branch on the pause path: native interrupt() suspends the graph in place, so this
+        # conditional edge is only evaluated after the verifier resumes the run.
         graph.add_conditional_edges(
             "production_verification",
             _route_after_production_verification,
-            {END: END, "monitoring_scan": "monitoring_scan", "error": "error"},
+            {"monitoring_scan": "monitoring_scan", "error": "error"},
         )
         graph.add_edge("monitoring_scan", "analytics_signal")
         graph.add_edge("analytics_signal", "workflow_complete")
         graph.add_edge("workflow_complete", END)
         graph.add_edge("error", END)
 
-        return graph.compile()
+        # Always compile with the checkpointer (one is guaranteed by __init__): state is persisted
+        # automatically per super-step under the run's thread_id, enabling native pause/resume.
+        return graph.compile(checkpointer=self._workflow_checkpointer)
 
     # ── Public API ────────────────────────────────────────────────────────────
 
@@ -230,10 +249,6 @@ class ProductionWorkflowOrchestrator:
             "run_id": run_id,
             "production_state": production_state,
             "route_name": "error_path",
-            "is_interrupted": False,
-            "interruption_checkpoint_id": None,
-            "resume_response": None,
-            "resume_context": None,
         }
 
         self._emit_trace_event(
@@ -244,8 +259,10 @@ class ProductionWorkflowOrchestrator:
         )
 
         try:
-            final_state = await self._compiled_graph.ainvoke(initial_state)
-            return self._build_result_from_state(final_state)
+            final_state = await self._compiled_graph.ainvoke(
+                initial_state, config=self._build_thread_config(run_id)
+            )
+            return self._finalize_invocation(run_id, final_state)
         except Exception as orchestration_error:
             logger.exception(
                 "Unhandled error in production workflow run_id=%s: %s",
@@ -256,7 +273,6 @@ class ProductionWorkflowOrchestrator:
             production_state.error_phase = "ORCHESTRATION"
             production_state.error_message = str(orchestration_error)
             production_state.updated_timestamp = self._create_timestamp()
-            self._persist_production_state(run_id, production_state)
             return ProductionWorkflowExecutionResult(
                 run_id=run_id,
                 route_name="error_path",
@@ -265,14 +281,16 @@ class ProductionWorkflowOrchestrator:
                 production_state=production_state,
             )
 
-    def has_persisted_state(self, run_id: str) -> bool:
-        """Return True if resumable LangGraph state exists for the run.
+    async def has_persisted_state(self, run_id: str) -> bool:
+        """Return True if resumable LangGraph state exists for the run's thread.
 
-        Lets the runner detect an orphaned run — one whose resume is queued but whose
-        state was lost (e.g. after an ephemeral-storage restart) — and fail it gracefully
-        instead of calling resume_workflow and raising on every poll cycle.
+        Reads the LangGraph checkpointer (thread_id == production_run_id). Lets the runner detect an
+        orphaned run — one whose resume is queued but whose state was lost (e.g. after an
+        ephemeral-storage restart) — and fail it gracefully instead of calling resume_workflow and
+        raising on every poll cycle.
         """
-        return self._state_checkpointer.load_state(run_id) is not None
+        snapshot = await self._compiled_graph.aget_state(self._build_thread_config(run_id))
+        return snapshot is not None and bool(snapshot.values)
 
     async def resume_workflow(
         self,
@@ -280,31 +298,23 @@ class ProductionWorkflowOrchestrator:
         responder_input: str,
         resume_context: str,
     ) -> ProductionWorkflowExecutionResult:
-        """Resume a paused production workflow with the human verifier's response.
+        """Resume a suspended production workflow from its interrupt with the verifier's response.
 
-        Loads the persisted `ProductionState` for the given `run_id`, injects the
-        responder input and context, re-invokes the compiled graph from its entry
-        point, and returns the updated result.
+        The graph thread (thread_id == production_run_id) is paused at the verification node; passing
+        ``Command(resume=responder_input)`` returns that input from the suspended ``interrupt()`` and
+        continues execution from that exact point — validating/recording the decision in-graph and
+        advancing through monitoring rather than replaying from the top.
 
         Args:
             run_id: The workflow run identifier returned by `run_workflow`.
             responder_input: The raw human input — "verified" or "issue_found".
-            resume_context: Semantic tag for the response type; must be
-                "production_verified" for the single HITL checkpoint.
+            resume_context: Semantic tag for the response type ("production_verified"). Informational
+                only now: the suspended interrupt determines where the value lands.
 
         Returns:
             A `ProductionWorkflowExecutionResult` with the updated run outcome.
-
-        Raises:
-            ValueError: If no persisted state exists for `run_id`.
         """
-        persisted_payload = self._state_checkpointer.load_state(run_id)
-        if persisted_payload is None:
-            raise ValueError(
-                f"No persisted production workflow state found for run_id '{run_id}'."
-            )
-
-        production_state = ProductionState.model_validate(persisted_payload)
+        thread_config = self._build_thread_config(run_id)
         self._emit_trace_event(
             run_id,
             "PRODUCTION_WORKFLOW_RESUMED",
@@ -312,30 +322,30 @@ class ProductionWorkflowOrchestrator:
             {"resume_context": resume_context, "response_length": len(responder_input)},
         )
 
-        resume_state: ProductionGraphState = {
-            "run_id": run_id,
-            "production_state": production_state,
-            "route_name": "error_path",
-            "is_interrupted": False,
-            "interruption_checkpoint_id": None,
-            "resume_response": responder_input,
-            "resume_context": resume_context,
-        }
-
         try:
-            final_state = await self._compiled_graph.ainvoke(resume_state)
-            return self._build_result_from_state(final_state)
+            final_state = await self._compiled_graph.ainvoke(
+                Command(resume=responder_input), config=thread_config
+            )
+            return self._finalize_invocation(run_id, final_state)
         except Exception as orchestration_error:
             logger.exception(
                 "Unhandled error in production workflow resume run_id=%s: %s",
                 run_id,
                 orchestration_error,
             )
+            # Recover the latest known state from the checkpointer so the error result is meaningful.
+            error_snapshot = await self._compiled_graph.aget_state(thread_config)
+            production_state = (
+                error_snapshot.values.get("production_state")
+                if error_snapshot is not None and error_snapshot.values
+                else None
+            )
+            if production_state is None:
+                raise
             production_state.workflow_status = WorkflowStatus.ERROR
             production_state.error_phase = "ORCHESTRATION"
             production_state.error_message = str(orchestration_error)
             production_state.updated_timestamp = self._create_timestamp()
-            self._persist_production_state(run_id, production_state)
             return ProductionWorkflowExecutionResult(
                 run_id=run_id,
                 route_name="error_path",
@@ -344,120 +354,148 @@ class ProductionWorkflowOrchestrator:
                 production_state=production_state,
             )
 
-    # ── Graph nodes ───────────────────────────────────────────────────────────
+    # ── Invocation finalization ─────────────────────────────────────────────────
 
-    async def _run_graph_production_verification_node(
-        self, state: ProductionGraphState
-    ) -> dict:
-        """Pause the workflow for a human production verifier, or record their decision on resume.
+    def _finalize_invocation(
+        self, run_id: str, final_state: ProductionGraphState
+    ) -> ProductionWorkflowExecutionResult:
+        """Turn a finished/suspended graph invocation into a ProductionWorkflowExecutionResult.
 
-        Behaviour depends on `resume_context`:
-        - None → First entry after deployment.  Sets `VERIFYING_PRODUCTION` status
-          and interrupts (pauses) the graph so the admin console can surface the
-          HITL checkpoint to a human operator.
-        - "production_verified" → Verifier has responded.  Calls the verify service
-          to validate and record the decision, then clears the interrupt so the
-          graph advances to monitoring.
+        Two terminal shapes, for both run and resume:
+        - **Interrupt** — the graph suspended at the verification ``interrupt()`` (a ``__interrupt__``
+          marker is present). The Review-Queue checkpoint, audit/trace, and admin-store upsert are
+          created here, exactly once per suspension (placing them in the pause node would re-fire
+          them, because the node re-runs its pre-interrupt body on resume). LangGraph has already
+          persisted the suspended workflow state under the run's thread_id.
+        - **Completion / failure** — the workflow_complete and error nodes own their own persistence;
+          the final state is already saved by the checkpointer, so this only shapes the result.
         """
-        production_state = state["production_state"]
-        resume_context = state.get("resume_context")
-
-        if resume_context == "production_verified":
-            raw_decision = (state.get("resume_response") or "").strip().lower()
-
-            try:
-                verify_response = await self._production_verify_service.process_request({
-                    "production_run_id": state["run_id"],
-                    "jira_issue_id": production_state.jira_issue_id,
-                    "decision": raw_decision,
-                    "verifier_name": production_state.verifier_name or "",
-                    "notes": production_state.verification_notes or "",
-                })
-            except Exception as verify_error:
-                logger.error(
-                    "Production verify service raised an exception for run_id=%s: %s",
-                    state.get("run_id"),
-                    verify_error,
-                )
-                verify_response = {"success": False, "error_message": str(verify_error)}
-
-            is_verification_successful = verify_response.get("success", False)
-
-            if not is_verification_successful:
-                # Invalid or unexpected decision — route to error rather than stalling.
-                error_message = verify_response.get("error_message", "Verification service returned failure.")
-                production_state.workflow_status = WorkflowStatus.ERROR
-                production_state.error_phase = "production_verification"
-                production_state.error_message = error_message
-                production_state.updated_timestamp = self._create_timestamp()
-                self._append_audit_entry(production_state, "VERIFICATION_FAILED", error_message)
-                return {
-                    "production_state": production_state,
-                    "route_name": "error_path",
-                    "is_interrupted": False,
-                }
-
-            decision = verify_response.get("decision", raw_decision)
-            production_state.verification_decision = decision
-            production_state.verification_timestamp = self._create_timestamp()
-            production_state.updated_timestamp = self._create_timestamp()
-            self._append_audit_entry(
-                production_state,
-                "PRODUCTION_VERIFIED",
-                f"Verification decision: {decision}",
+        production_state = final_state["production_state"]
+        if final_state.get("__interrupt__"):
+            checkpoint_id = self._on_suspension(run_id, production_state)
+            return ProductionWorkflowExecutionResult(
+                run_id=run_id,
+                route_name=final_state.get("route_name", "error_path"),
+                is_interrupted=True,
+                checkpoint_id=checkpoint_id,
+                production_state=production_state,
             )
-            self._emit_trace_event(
-                state["run_id"],
-                "PRODUCTION_VERIFIED",
-                "PRODUCTION_VERIFICATION",
-                {"decision": decision},
-            )
-            self._record_log(
-                production_state.jira_issue_id,
-                LOG_LEVEL_SUCCESS if decision == "verified" else LOG_LEVEL_WARNING,
-                LOG_EVENT_PRODUCTION_VERIFIED,
-                f"Production verification decision: {decision}",
-            )
-            return {
-                "production_state": production_state,
-                "is_interrupted": False,
-                "resume_context": None,
-                "resume_response": None,
-            }
+        return ProductionWorkflowExecutionResult(
+            run_id=run_id,
+            route_name=final_state.get("route_name", "error_path"),
+            is_interrupted=False,
+            checkpoint_id=None,
+            production_state=production_state,
+        )
 
-        # First entry — pause for human production verifier.
+    def _on_suspension(self, run_id: str, production_state: ProductionState) -> str:
+        """Create the Review-Queue checkpoint + operator surfaces for a paused production run.
+
+        Called once per suspension by ``_finalize_invocation``. The suspended workflow state itself
+        is already persisted by the LangGraph checkpointer under the run's thread_id; this only
+        creates the operator-facing checkpoint, audit/trace entries, and admin-store upsert.
+        """
         checkpoint_id = self._create_checkpoint(
             production_state=production_state,
             task_name="production_waiting_verify",
-            run_id=state["run_id"],
+            run_id=run_id,
         )
-        production_state.workflow_status = WorkflowStatus.VERIFYING_PRODUCTION
-        production_state.updated_timestamp = self._create_timestamp()
         self._append_audit_entry(
             production_state,
             "WAITING_PRODUCTION_VERIFY",
             f"Workflow paused awaiting human production verification. Checkpoint: {checkpoint_id}",
         )
         self._emit_trace_event(
-            state["run_id"],
+            run_id,
             "WORKFLOW_PAUSED_WAITING_PRODUCTION_VERIFY",
             "PRODUCTION_VERIFICATION",
             {"checkpoint_id": checkpoint_id, "jira_issue_id": production_state.jira_issue_id},
         )
-        self._persist_production_state(state["run_id"], production_state)
         if self._admin_console_store is not None:
             try:
                 self._admin_console_store.upsert_production_run(production_state)
             except Exception as store_error:
                 logger.warning("upsert_production_run failed at verify pause: %s", store_error)
+        return checkpoint_id
 
-        return {
-            "production_state": production_state,
-            "is_interrupted": True,
-            "interruption_checkpoint_id": checkpoint_id,
-            "resume_context": None,
-            "resume_response": None,
-        }
+    # ── Graph nodes ───────────────────────────────────────────────────────────
+
+    async def _run_graph_production_verification_node(
+        self, state: ProductionGraphState
+    ) -> dict:
+        """Pause for a human production verifier via native ``interrupt()``, then record the decision.
+
+        Sets ``VERIFYING_PRODUCTION`` and suspends the graph at ``interrupt()`` (the caller creates
+        the Review-Queue checkpoint once per suspension). On resume the verifier's decision is
+        returned from ``interrupt()``; the verify service validates and records it, then the graph
+        advances to monitoring — or routes to error if verification fails.
+        """
+        production_state = state["production_state"]
+
+        # Pause for the human verifier (set the status the caller reads to build the checkpoint).
+        production_state.workflow_status = WorkflowStatus.VERIFYING_PRODUCTION
+        production_state.updated_timestamp = self._create_timestamp()
+        verifier_response = interrupt(
+            {
+                "task": "production_waiting_verify",
+                "jira_issue_id": production_state.jira_issue_id,
+                "build_run_id": production_state.build_run_id,
+                "options": ["verified", "issue_found"],
+            }
+        )
+
+        # Reached only on resume — validate and record the verifier's decision.
+        raw_decision = (verifier_response or "").strip().lower()
+        try:
+            verify_response = await self._production_verify_service.process_request({
+                "production_run_id": state["run_id"],
+                "jira_issue_id": production_state.jira_issue_id,
+                "decision": raw_decision,
+                "verifier_name": production_state.verifier_name or "",
+                "notes": production_state.verification_notes or "",
+            })
+        except Exception as verify_error:
+            logger.error(
+                "Production verify service raised an exception for run_id=%s: %s",
+                state.get("run_id"),
+                verify_error,
+            )
+            verify_response = {"success": False, "error_message": str(verify_error)}
+
+        is_verification_successful = verify_response.get("success", False)
+
+        if not is_verification_successful:
+            # Invalid or unexpected decision — route to error rather than stalling.
+            error_message = verify_response.get("error_message", "Verification service returned failure.")
+            production_state.workflow_status = WorkflowStatus.ERROR
+            production_state.error_phase = "production_verification"
+            production_state.error_message = error_message
+            production_state.updated_timestamp = self._create_timestamp()
+            self._append_audit_entry(production_state, "VERIFICATION_FAILED", error_message)
+            return {"production_state": production_state, "route_name": "error_path"}
+
+        decision = verify_response.get("decision", raw_decision)
+        production_state.verification_decision = decision
+        production_state.verification_timestamp = self._create_timestamp()
+        production_state.updated_timestamp = self._create_timestamp()
+        self._append_audit_entry(
+            production_state,
+            "PRODUCTION_VERIFIED",
+            f"Verification decision: {decision}",
+        )
+        self._emit_trace_event(
+            state["run_id"],
+            "PRODUCTION_VERIFIED",
+            "PRODUCTION_VERIFICATION",
+            {"decision": decision},
+        )
+        self._record_log(
+            production_state.jira_issue_id,
+            LOG_LEVEL_SUCCESS if decision == "verified" else LOG_LEVEL_WARNING,
+            LOG_EVENT_PRODUCTION_VERIFIED,
+            f"Production verification decision: {decision}",
+        )
+        return {"production_state": production_state}
 
     def _monitoring_retry_settings(self) -> tuple[int, float]:
         """Return (max_attempts, retry_delay_seconds) for the monitoring scan.
@@ -729,7 +767,6 @@ class ProductionWorkflowOrchestrator:
                 "spawned_intake_count": len(production_state.spawned_intake_run_ids),
             },
         )
-        self._persist_production_state(state["run_id"], production_state)
         if self._admin_console_store is not None:
             try:
                 self._admin_console_store.upsert_production_run(production_state)
@@ -782,7 +819,6 @@ class ProductionWorkflowOrchestrator:
                     store_error,
                 )
 
-        self._persist_production_state(state["run_id"], production_state)
         if self._admin_console_store is not None:
             try:
                 self._admin_console_store.upsert_production_run(production_state)
@@ -863,32 +899,13 @@ class ProductionWorkflowOrchestrator:
             )
             return f"checkpoint_{uuid4().hex[:12]}"
 
-    def _persist_production_state(
-        self, run_id: str, production_state: ProductionState
-    ) -> None:
-        """Persist `ProductionState` to the external checkpointer — always non-fatal."""
-        try:
-            production_state.updated_timestamp = self._create_timestamp()
-            self._state_checkpointer.save_state(run_id, production_state.model_dump())
-        except Exception as persist_error:
-            logger.warning(
-                "Failed to persist production state for run_id=%s: %s",
-                run_id,
-                persist_error,
-            )
+    def _build_thread_config(self, run_id: str) -> dict[str, Any]:
+        """Scope a graph invocation to one run's checkpointer thread (thread_id == production_run_id).
 
-    def _build_result_from_state(
-        self, final_state: dict
-    ) -> ProductionWorkflowExecutionResult:
-        """Construct a `ProductionWorkflowExecutionResult` from the final LangGraph state."""
-        production_state = final_state["production_state"]
-        return ProductionWorkflowExecutionResult(
-            run_id=final_state.get("run_id", ""),
-            route_name=final_state.get("route_name", "error_path"),
-            is_interrupted=final_state.get("is_interrupted", False),
-            checkpoint_id=final_state.get("interruption_checkpoint_id"),
-            production_state=production_state,
-        )
+        Passed to every ``ainvoke`` so the LangGraph checkpointer persists and correlates the
+        production state under the run identifier, enabling native suspend/resume.
+        """
+        return {"configurable": {"thread_id": run_id}}
 
     def _append_audit_entry(
         self,
