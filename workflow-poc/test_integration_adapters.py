@@ -327,3 +327,36 @@ def test_local_subprocess_mcp_tool_invoker_raises_clear_error_for_non_json_outpu
     tool_invoker = LocalSubprocessMcpToolInvoker(runner_script_path=tmp_path / "mcp_tool_runner.py")
     with pytest.raises(IntegrationModeError, match="returned non-JSON output"):
         tool_invoker.call_tool("jira", "jira_create_issue", {"summary": "Test"})
+
+
+def test_rest_jira_adapter_accepts_and_forwards_field_configs():
+    """GIVEN field_configs (always passed by the workflow service) THEN the REST adapter accepts it.
+
+    Regression for a latent bug surfaced by the live write drive: JiraAgentService called
+    create_issue_from_workflow(..., field_configs=...) but the RestJiraAdapter wrapper neither
+    accepted nor forwarded that argument, raising a TypeError and breaking live Jira creation.
+    """
+    from jira_integration import JiraFieldMapper
+    from integration_adapters import RestJiraAdapter
+
+    class StubJiraApiClient:
+        def __init__(self):
+            self.base_url = "https://test.atlassian.net"
+            self.create_issue_called_with = None
+
+        def create_issue(self, issue_fields):
+            self.create_issue_called_with = issue_fields
+            return {"id": "10002", "key": "TEST-2"}
+
+    stub_client = StubJiraApiClient()
+    adapter = RestJiraAdapter(api_client=stub_client, field_mapper=JiraFieldMapper(), default_project_key="TEST")
+
+    # The call shape JiraAgentService uses — field_configs as a keyword — must not raise.
+    result = adapter.create_issue_from_workflow(
+        {"summary": "Story", "markdown_body": "# Body"},
+        {"category": "test", "priority": "Medium"},
+        project_key="TEST",
+        field_configs=[{"field_id": "customfield_10010", "source": "acceptance_criteria"}],
+    )
+    assert result["jira_issue_id"] == "TEST-2"
+    assert stub_client.create_issue_called_with is not None

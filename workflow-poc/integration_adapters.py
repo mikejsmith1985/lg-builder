@@ -154,6 +154,7 @@ class JiraIntegrationProtocol(Protocol):
         jira_content: dict[str, Any],
         normalized_ticket: dict[str, Any],
         project_key: Optional[str] = None,
+        field_configs: Optional[list] = None,
     ) -> dict[str, Any]:
         """
         Create a Jira issue from workflow output.
@@ -248,6 +249,7 @@ class RestJiraAdapter:
         jira_content: dict[str, Any],
         normalized_ticket: dict[str, Any],
         project_key: Optional[str] = None,
+        field_configs: Optional[list] = None,
     ) -> dict[str, Any]:
         """Create Jira issue via REST API using existing JiraIssueCreator logic."""
         from jira_integration import JiraIssueCreator
@@ -257,7 +259,11 @@ class RestJiraAdapter:
             field_mapper=self.field_mapper,
             default_project_key=self.default_project_key,
         )
-        return issue_creator.create_issue_from_workflow(jira_content, normalized_ticket, project_key)
+        # Forward the admin-console field configurations so custom Jira fields are populated; the
+        # workflow service always passes this argument, so the adapter must accept and pass it on.
+        return issue_creator.create_issue_from_workflow(
+            jira_content, normalized_ticket, project_key, field_configs=field_configs
+        )
 
     def get_issue(self, issue_id: str) -> dict[str, Any]:
         """Fetch a single Jira issue via the REST API."""
@@ -312,8 +318,14 @@ class McpJiraAdapter:
         jira_content: dict[str, Any],
         normalized_ticket: dict[str, Any],
         project_key: Optional[str] = None,
+        field_configs: Optional[list] = None,
     ) -> dict[str, Any]:
-        """Create a Jira issue by calling the repo-owned Jira MCP server."""
+        """Create a Jira issue by calling the repo-owned Jira MCP server.
+
+        ``field_configs`` is accepted for contract parity with the REST adapter (the workflow service
+        always passes it); the MCP path maps custom fields through its own tool payload, so it is not
+        consumed here.
+        """
         selected_project_key = project_key or self.default_project_key
         mapped_issue_fields = self.field_mapper.map_fields(
             jira_content=jira_content,
