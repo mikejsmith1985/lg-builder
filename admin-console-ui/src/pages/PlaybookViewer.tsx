@@ -10,6 +10,7 @@ import { getPlaybooks, getAgents, draftPlaybook, createPlaybook, deletePlaybook,
 import type { Playbook, PlaybookNode, AgentRecord, PlaybookDraftInput, PlaybookRun } from '../types';
 import { useOptionalChat, type DraftSignal } from '../contexts/ChatContext';
 import ChatPanel from '../components/chat/ChatPanel';
+import { ArchitectureInfo } from '../components/ArchitectureInfo';
 
 // ── Run trace (monitoring view) ─────────────────────────────────────────────
 
@@ -438,7 +439,7 @@ export default function PlaybookViewer() {
     <div className="space-y-6">
       <div className="flex items-start justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-semibold text-gray-50">Playbooks</h1>
+          <h1 className="text-2xl font-semibold text-gray-50">Playbooks<ArchitectureInfo page="playbooks" /></h1>
           <p className="text-sm text-gray-400 mt-1">
             The registered, gated flows the Supervisor routes work to. Compose a new one from worker
             agents, preview the generated graph, then approve it into the library.

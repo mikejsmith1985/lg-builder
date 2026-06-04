@@ -10,6 +10,7 @@ import {
 } from '../api/client';
 import type { NotificationChannel, NotificationPlatform } from '../types';
 import { InfoTip } from '../components/Tooltip';
+import { ArchitectureInfo } from '../components/ArchitectureInfo';
 
 // ── Constants ───────────────────────────────────────────────────────────────
 
@@ -486,7 +487,7 @@ export default function NotificationRoutes() {
     <div className="space-y-6 max-w-4xl">
       <div className="flex items-start justify-between gap-4 flex-wrap">
         <div>
-          <h1 className="text-2xl font-semibold text-gray-50">Notification Channels</h1>
+          <h1 className="text-2xl font-semibold text-gray-50">Notification Channels<ArchitectureInfo page="routes" /></h1>
           <p className="text-sm text-gray-400 mt-1">
             Send webhook alerts to Discord, Teams, Slack, or Webex when workflows stop, complete, or error
           </p>

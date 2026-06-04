@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { getPipelineWorkItems } from '../api/client';
 import type { PipelineEvent, PipelineWorkItem, PipelineWorkItemStatus } from '../types';
+import { ArchitectureInfo } from '../components/ArchitectureInfo';
 
 // ── Constants ──────────────────────────────────────────────────────────────
 
@@ -297,7 +298,7 @@ export default function Pipeline() {
   return (
     <div className="max-w-6xl mx-auto space-y-6">
       <div>
-        <h1 className="text-xl font-semibold text-gray-900 dark:text-gray-100">Pipeline</h1>
+        <h1 className="text-xl font-semibold text-gray-900 dark:text-gray-100">Pipeline<ArchitectureInfo page="pipeline" /></h1>
         <p className="text-sm text-gray-500 dark:text-gray-400 mt-0.5">
           End-to-end view of every request from ServiceNow ticket to production
         </p>
