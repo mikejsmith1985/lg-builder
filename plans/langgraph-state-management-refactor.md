@@ -259,3 +259,44 @@ For completeness, the upgrade path if the team ever wants managed convenience ov
 
 These are surfaced per-page in the in-app **Architecture** overview (a "Paid upgrades (optional)" line),
 so an operator can see the enhancement path without it implying anything is required.
+
+---
+
+## 10. Deliberately out of scope — and why (doesn't simplify)
+
+"Full leverage of the framework" means **let LangGraph own the code we shouldn't be writing**
+(workflow state, HITL pause/resume, retries) — **not** "use every LangGraph feature." The pivot's
+value is concentrated in one seam; several framework features would *add* complexity, cost, or
+coupling at our scale and under the free/self-hosted constraint (§9). They are listed here so a
+future session (or reviewer) does not pull them in "because they're native" and quietly
+re-complicate the system.
+
+### In scope (genuinely removes code)
+- **Checkpointer + `interrupt()`/`Command(resume)`** — deletes the custom `SQLiteStateCheckpointer`,
+  the manual `is_interrupted` flags, the disk JSON, and the skip-flag resume. (§4–§6)
+- **Per-node `RetryPolicy` + durable resume** — replaces hand-rolled retry loops; a crash resumes
+  from the last step. (Phase 1/4)
+
+### Partial — only where it actually pays
+- **Queue → interrupted threads.** The paused *state* leaves the queue table (the checkpointer owns
+  it), but the DB does **not** disappear on the library-only/free path: there is no first-class
+  "list interrupted threads by status" without LangGraph Server. We keep a **thin overlay/index**
+  (SLA, escalation, audit, keyed by `thread_id`). It shrinks; it does not vanish. Do not try to
+  delete it. ("No DB for the queue" only fully holds if you adopt and operate LangGraph Server.)
+- **State reducers** — only where there is real accumulation (e.g. `po_responses`, gap questions
+  across rounds). Adding reducers to state we replace wholesale is ceremony. Surgical, or skip.
+
+### Out of scope — does NOT simplify under our constraints
+| Item | Why it adds complexity / cost / coupling instead of removing it |
+|---|---|
+| **LangGraph Server/Platform to replace the runner** | *Looks* like the biggest win (delete `continuous_live_runner`) but **moves complexity to infra** (managed server + Postgres + a deployment-topology change) **and adds licensing/caps**. We already self-host a working, free runner. Revisit only via a separate ADR, never as part of this refactor. |
+| **Streaming (`astream`) instead of polling** | A *feature*, not a simplification. Polling is `setInterval + GET`; streaming adds SSE/websocket plumbing, reconnects, backpressure. For an operator watching a few runs, polling is simpler and sufficient. Add only if the UX genuinely demands live updates. |
+| **Subgraphs to merge intake / build / production** | Three independent graphs + explicit hand-off are easy to reason about and deploy separately. Composing them couples the phases and adds state-mapping complexity. Only if atomic shared state across phases is ever required (it is not today). |
+| **Rewriting the Supervisor to `Command(goto)`** | Lateral move. The deterministic Supervisor + conditional edges is clear and **test-pinned to parity**; rewriting risks that parity for no code reduction. The routing *logic* is legitimately ours — keep it. |
+| **LangSmith instead of Langfuse** | A SaaS swap *with cost*; we deliberately run self-hosted Langfuse (free). Not a simplification. |
+| **LangGraph `Store` for config / user data** | The admin store is a deliberate relational store with migrations + an API. Moving config into the framework's KV Store loses that structure — lateral at best. |
+
+### The rule of thumb
+Adopt a LangGraph capability only when it **deletes code we shouldn't own** (state, HITL, retries).
+If it instead trades our-code-complexity for **infra-complexity, cost, or coupling**, it is out of
+scope — more LangGraph is not automatically simpler.
