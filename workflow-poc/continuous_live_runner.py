@@ -7,7 +7,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import base64
-from contextlib import closing
+from contextlib import AsyncExitStack, closing
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import json
@@ -31,6 +31,7 @@ from sim_hitl_e2e import build_sim_hitl_poll_query
 from agent_service import AgentServiceConfig, AgentType
 from agent_services import GapAgentService, IntakeAgentService, JiraAgentService, ValidatorAgentService
 from checkpoint_maintenance import resolve_retention_days, run_checkpoint_maintenance
+from checkpointer_factory import build_checkpointer
 from sla_enforcement import (
     enforce_pending_checkpoint_sla,
     escalate_pending_checkpoints,
@@ -137,6 +138,10 @@ HITL_CHECKPOINTS_DIRECTORY_ENV_NAME = "HITL_CHECKPOINTS_DIR"
 # the cloud deployment uses an ephemeral database where UI-configured channels do not persist.
 DISCORD_WEBHOOK_URL_ENV_NAME = "DISCORD_WEBHOOK_URL"
 WORKFLOW_STATE_DATABASE_FILE_NAME = "workflow_state.sqlite3"
+# Separate database file for the LangGraph-native checkpointer (durable workflow graph state),
+# kept distinct from the custom workflow_state DB so the two persistence paths never collide
+# while both run in parallel (belt-and-suspenders) during the state-management refactor.
+LANGGRAPH_CHECKPOINT_DATABASE_FILE_NAME = "langgraph_checkpoints.sqlite3"
 PROCESSED_TICKETS_TABLE_NAME = "processed_tickets"
 ACTIVE_WORKFLOW_RUNS_TABLE_NAME = "active_workflow_runs"
 DEFAULT_HUMAN_DECISION_WAIT_SECONDS = 0.0
@@ -1425,6 +1430,18 @@ async def run_continuous_live_runner(
         {ACTION_CONNECTOR_GITHUB: github_action_adapter} if github_action_adapter is not None else {}
     )
 
+    # LangGraph-native durable checkpointer (Phase 2). Held open for the whole runner lifetime via
+    # an async exit stack — the saver owns a live aiosqlite connection — and compiled into the
+    # intake graph so workflow state persists per super-step under thread_id == run_id. The custom
+    # SQLiteStateCheckpointer stays in parallel (belt-and-suspenders) until a later phase retires it.
+    runner_resource_stack = AsyncExitStack()
+    langgraph_checkpoint_database_path = os.path.join(
+        resolved_checkpoint_directory, LANGGRAPH_CHECKPOINT_DATABASE_FILE_NAME
+    )
+    workflow_checkpointer = await runner_resource_stack.enter_async_context(
+        build_checkpointer(database_path=langgraph_checkpoint_database_path)
+    )
+
     workflow_orchestrator = LangGraphWorkflowOrchestrator(
         intake_service=_create_live_service(AgentType.INTAKE, "Intake Agent"),
         validator_service=_create_live_service(AgentType.VALIDATOR, "Validator Agent", langfuse_client=shared_langfuse_client),
@@ -1432,6 +1449,7 @@ async def run_continuous_live_runner(
         jira_service=_create_live_service(AgentType.JIRA, "Jira Agent"),
         observability_tracer=shared_observability_tracer,
         state_checkpointer=SQLiteStateCheckpointer(database_path=workflow_state_database_path),
+        workflow_checkpointer=workflow_checkpointer,
         hitl_coordinator=HITLCoordinator(
             checkpoint_directory=resolved_checkpoint_directory,
             notification_adapter=_build_hitl_notification_adapter(resolved_checkpoint_directory),
@@ -1630,6 +1648,9 @@ async def run_continuous_live_runner(
             await asyncio.sleep(effective_poll_interval)
     except KeyboardInterrupt:
         print("Continuous live runner stopped gracefully.")
+    finally:
+        # Close the LangGraph checkpointer's database connection on shutdown.
+        await runner_resource_stack.aclose()
 
 
 if __name__ == "__main__":

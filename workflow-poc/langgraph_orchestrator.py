@@ -20,6 +20,7 @@ from uuid import uuid4
 logger = logging.getLogger(__name__)
 
 from intake_logic import ServiceNowApiError
+from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.graph import END, StateGraph
 from hitl_coordinator import HITLCoordinator
 from observability import WorkflowObservabilityTracer, set_current_workflow_trace_id
@@ -214,6 +215,7 @@ class LangGraphWorkflowOrchestrator:
         workflow_blueprint: Optional[WorkflowBlueprintConfig] = None,
         admin_console_store: Optional[Any] = None,
         connector_action_adapters: Optional[dict[str, ConnectorActionAdapter]] = None,
+        workflow_checkpointer: Optional[BaseCheckpointSaver] = None,
     ):
         self.intake_service = intake_service
         self.validator_service = validator_service
@@ -234,6 +236,11 @@ class LangGraphWorkflowOrchestrator:
         self.connector_action_adapters: dict[str, ConnectorActionAdapter] = dict(
             connector_action_adapters or {}
         )
+        # Optional LangGraph-native checkpointer. When provided, the graph is compiled with it and
+        # every run is scoped to thread_id == run_id, so workflow state persists natively per
+        # super-step (durable execution). When absent, the graph compiles exactly as before — this
+        # keeps the refactor incremental and the no-checkpointer path byte-for-byte unchanged.
+        self.workflow_checkpointer = workflow_checkpointer
         self.compiled_workflow_graph = self._create_compiled_workflow_graph()
 
     def _record_log(
@@ -288,7 +295,9 @@ class LangGraphWorkflowOrchestrator:
                 "intake_raw_ticket_payload": intake_raw_ticket_payload,
                 "should_skip_intake": False,
             }
-            final_graph_state = await self.compiled_workflow_graph.ainvoke(initial_graph_state)
+            final_graph_state = await self.compiled_workflow_graph.ainvoke(
+                initial_graph_state, config=self._build_thread_config(run_id)
+            )
             finalized_ticket_state = final_graph_state["ticket_state"]
             finalized_route_name = final_graph_state.get("route_name", "error_path")
             was_interrupted = final_graph_state.get("is_interrupted", False)
@@ -401,7 +410,9 @@ class LangGraphWorkflowOrchestrator:
                 "intake_raw_ticket_payload": None,
                 "should_skip_intake": True,
             }
-            final_graph_state = await self.compiled_workflow_graph.ainvoke(resume_graph_state)
+            final_graph_state = await self.compiled_workflow_graph.ainvoke(
+                resume_graph_state, config=self._build_thread_config(run_id)
+            )
             finalized_ticket_state = final_graph_state["ticket_state"]
             finalized_route_name = final_graph_state.get("route_name", "error_path")
             was_interrupted = final_graph_state.get("is_interrupted", False)
@@ -531,6 +542,10 @@ class LangGraphWorkflowOrchestrator:
         workflow_graph.add_edge(ACTION_STEPS_NODE_NAME, END)
         workflow_graph.add_edge("error_node", END)
         workflow_graph.add_edge("blocked_node", END)
+        # Compile WITH the LangGraph checkpointer when one is wired, so state is persisted
+        # automatically per super-step under the run's thread_id. Without one, compile as before.
+        if self.workflow_checkpointer is not None:
+            return workflow_graph.compile(checkpointer=self.workflow_checkpointer)
         return workflow_graph.compile()
 
     def _add_linear_path_edges(self, workflow_graph: StateGraph, path_node_names: list[str]) -> None:
@@ -1049,6 +1064,15 @@ class LangGraphWorkflowOrchestrator:
             "caller_id": {"display_value": "Workflow Requester"},
             "u_requester_role": "Product Owner",
         }
+
+    def _build_thread_config(self, run_id: str) -> dict[str, Any]:
+        """Scope a graph invocation to one run's checkpointer thread (thread_id == run_id).
+
+        Passed to every ``ainvoke`` so the LangGraph checkpointer persists and correlates state
+        under the run identifier. Harmless when no checkpointer is compiled — LangGraph simply
+        ignores the thread_id — so the same call path serves both the wired and unwired graphs.
+        """
+        return {"configurable": {"thread_id": run_id}}
 
     def _create_run_id(self) -> str:
         return f"run_{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S_%f')}_{uuid4().hex[:8]}"
