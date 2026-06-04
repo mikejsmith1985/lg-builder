@@ -199,3 +199,63 @@ the project's one-PR-per-phase, merge-to-main model.
 - All config (§3c) persists unchanged.
 - The custom `workflow_state` table and the manual interrupt flags are gone; the storage backend
   is swappable via the saver factory.
+
+---
+
+## 9. Licensing & cost — staying free and self-hostable
+
+**Requirement: build, test, AND run in production for $0 in LangChain/LangGraph licensing, at a
+scale that supports a Fortune-50 workload.** This is achievable because the part of the stack the
+plan depends on is MIT-licensed and unmetered — scale comes from *our* infrastructure choices, not
+from a license tier.
+
+### What's free vs. what costs
+
+| Component | What it is | License / cost |
+|---|---|---|
+| **`langgraph` library** | StateGraph, `interrupt()`/`Command`, checkpointers, reducers, subgraphs, retry policies, `astream`, `Store` | **MIT — free, self-hosted, no usage caps, no key required.** Covers 100% of this plan (state, HITL, streaming, retries, queue-as-interrupted-threads). |
+| **Checkpointers** (`langgraph-checkpoint-sqlite` / `-postgres`) | Durable state persistence | **OSS — free.** We host the SQLite/Postgres. |
+| **LangGraph Server / Platform** | Managed run server (Runs/Threads/Cron/webhooks APIs), Studio | **Has cost.** A free "self-hosted lite" tier exists but is usage-capped and needs a LangSmith key; production self-host / cloud is paid/enterprise. **Not used** — we keep our own runner. |
+| **LangSmith** | Hosted tracing / evals / dashboards | **Freemium.** Free dev tier (capped); paid beyond; self-hosted is enterprise. Not required. |
+| **Langfuse** (our current observability) | Tracing / dashboards | **OSS, self-hostable — free.** Already in use; keep it. |
+
+### The "free at Fortune-50 scale" stack
+
+```
+OSS langgraph (MIT)
+  + Postgres checkpointer (we host the Postgres)           ← durability + concurrency at scale
+  + our own runner / API workers (scaled horizontally)     ← already built; no license
+  + Langfuse, self-hosted (OSS)                            ← observability, already chosen
+```
+
+LangGraph the library imposes **no node limit, no throughput tier, no license check** — scale is an
+infra decision (Postgres checkpointer + more workers + optionally our own queue). The paid tiers buy
+*convenience* (a managed run server, the Studio UI, hosted tracing), never capability or scale.
+
+### Rules to stay free and unlocked
+- **Do not adopt LangGraph Server/Platform for the runner** — it's the only piece with caps/licensing
+  and we already self-host an equivalent. Treat it as an optional future convenience with its own cost
+  decision (separate ADR).
+- **Code against the library APIs** (`interrupt`, `Command`, checkpointer interfaces), never
+  Platform-only endpoints, so anything can be self-hosted and there's no lock-in.
+- **Keep Langfuse self-hosted** rather than LangSmith, to avoid the one recurring SaaS cost.
+
+### Costs that are real (and unrelated to LangGraph licensing)
+- **LLM API tokens** (Anthropic/OpenAI) — the actual ongoing spend; already handled by per-user BYO keys.
+- **Infra** — Postgres + container compute; the cloud bill, scales with load, no licensing.
+
+> Caveat: commercial-tier terms (Server self-host caps, LangSmith free limits) change over time and are
+> past the author's knowledge cutoff — verify the current LangChain pricing page before relying on any
+> specific number. The load-bearing fact this plan depends on — the **library is MIT and unmetered** — is
+> stable.
+
+### Where paid services *could* enhance the experience (optional, not required)
+For completeness, the upgrade path if the team ever wants managed convenience over self-hosting:
+- **Managed run server (LangGraph Platform/Server)** → hosted HITL run-queue, Runs/Threads APIs,
+  webhooks, replay/time-travel, HA durability — could replace the custom runner + queue index.
+- **LangSmith** → hosted trace timelines, eval/regression suites for agent quality, prompt management.
+- **Langfuse Cloud / LLM-gateway / enterprise model plans** → managed hosting, higher rate limits, SLAs,
+  zero-retention guarantees.
+
+These are surfaced per-page in the in-app **Architecture** overview (a "Paid upgrades (optional)" line),
+so an operator can see the enhancement path without it implying anything is required.

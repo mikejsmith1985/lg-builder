@@ -23,6 +23,8 @@ export interface ArchitectureFacts {
   livesIn: string;
   /** Who/what governs or controls it (config, toggle, rules, code). */
   governedBy: string;
+  /** Optional paid/managed services that could enhance this page — never required (free path works). */
+  paidEnhancements: string;
 }
 
 export type ArchitecturePageKey =
@@ -45,6 +47,7 @@ export const ARCHITECTURE_FACTS: Record<ArchitecturePageKey, ArchitectureFacts> 
     lgBuilder: 'Our code: the API aggregates the counts (pending approvals, active channels, configured rules) and this React page renders them.',
     livesIn: 'Derived live from the admin-console SQLite DB (full_config + workflow_stop_events). It has no table of its own.',
     governedBy: 'Nothing to configure here — it reflects whatever the other pages have set.',
+    paidEnhancements: 'Optional: a managed observability tier (LangSmith, or Langfuse Cloud) adds hosted dashboards + alerting on these metrics. The free self-hosted path covers it today.',
   },
   pipeline: {
     summary: 'Per-ticket, end-to-end status from a ServiceNow ticket through to production.',
@@ -53,6 +56,7 @@ export const ARCHITECTURE_FACTS: Record<ArchitecturePageKey, ArchitectureFacts> 
     lgBuilder: 'Our code: the three phase runners (intake / build / production), the execution-log writer, and this read-only timeline UI.',
     livesIn: 'SQLite: workflow_execution_log, build_workflow_runs, production_workflow_runs (admin DB); live intake state in workflow_state.sqlite3 via our SQLiteStateCheckpointer.',
     governedBy: 'The three phase runners plus the workflow blueprint and runtime config.',
+    paidEnhancements: 'Optional: LangGraph Platform/Server adds hosted run history, replay/time-travel, and webhooks; LangSmith gives a hosted per-run trace timeline. Free path: live astream + this view.',
   },
   config: {
     summary: 'Connections to external systems, the Definition-of-Ready rules, watchers, and live test scenarios.',
@@ -61,6 +65,7 @@ export const ARCHITECTURE_FACTS: Record<ArchitecturePageKey, ArchitectureFacts> 
     lgBuilder: 'Our code: the connector adapters (ServiceNow / Jira / GitHub), the watcher definitions, the DoR rule set, and the live-test harness.',
     livesIn: 'SQLite full_config (servicenow_json / jira_json / github_json / validation_json) and agent_records for watchers, in the admin DB.',
     governedBy: 'You, here. Saved credentials are preserved across partial saves.',
+    paidEnhancements: 'None needed — connectors are self-hosted and free. (Enterprise iPaaS/connector platforms exist but are external to LangGraph and not required.)',
   },
   routes: {
     summary: 'Where the system posts alerts (Discord / Teams / Slack / Webex) when a workflow stops, completes, or errors.',
@@ -69,6 +74,7 @@ export const ARCHITECTURE_FACTS: Record<ArchitecturePageKey, ArchitectureFacts> 
     lgBuilder: 'Our code: a MultiChannelNotifier fans each event out to every enabled channel, with a webhook adapter per platform.',
     livesIn: 'SQLite full_config (notification_channels) in the admin DB. Discord webhooks are plain outbound URLs bound to one channel.',
     governedBy: 'Per-channel toggles (notify on stop / complete / error). The escalation channel is escalation-only (SLA-breach), separate from the HITL post.',
+    paidEnhancements: 'None needed — webhooks are free. (A managed incident/alerting tool like PagerDuty could front escalations, but it is optional and external.)',
   },
   reviewQueue: {
     summary: 'The human-in-the-loop queue: workflows paused, waiting for a person to approve or answer.',
@@ -77,6 +83,7 @@ export const ARCHITECTURE_FACTS: Record<ArchitecturePageKey, ArchitectureFacts> 
     lgBuilder: 'Our code: the HITL coordinator creates the checkpoint, persists it, lists it here, and resumes the graph on your decision.',
     livesIn: 'SQLite workflow_stop_events (+ workflow_stop_responses) in the admin DB; a disk-backed checkpoint JSON for recovery; the paused graph state in workflow_state.sqlite3.',
     governedBy: 'is_not_ready_path_enabled gates whether pauses happen; conversation_policy sets the SLA, auto-reject, and SimHITL behavior.',
+    paidEnhancements: 'Optional: LangGraph Platform/Server offers a managed HITL run-queue (Threads/Runs APIs, webhooks, HA durability) that could replace the self-hosted runner + queue index. Free path: OSS interrupt() + Postgres checkpointer scales fine.',
   },
   runtime: {
     summary: 'How the workflow behaves at run time: the SimHITL toggle, SLA timers, and the AI provider / model / key.',
@@ -85,6 +92,7 @@ export const ARCHITECTURE_FACTS: Record<ArchitecturePageKey, ArchitectureFacts> 
     lgBuilder: 'Our code: the runner re-reads these each cycle and hot-reloads the LLM-backed agents; the SLA enforcement loop.',
     livesIn: 'SQLite full_config (runtime_json: conversation_policy + ai_runtime) in the admin DB. The key is stored obfuscated (RAW_KEY:…).',
     governedBy: 'You, here (or Flowbot). The console is the source of truth — the runner follows it, including the integration mode.',
+    paidEnhancements: 'Optional: a managed LLM gateway / enterprise model plan adds higher rate limits, SLAs, and zero-retention guarantees; LangSmith adds hosted prompt + eval management. Free path: per-user BYO keys.',
   },
   observability: {
     summary: 'HITL review metrics and the LLM trace connection (Langfuse / App Insights / LangSmith).',
@@ -93,6 +101,7 @@ export const ARCHITECTURE_FACTS: Record<ArchitecturePageKey, ArchitectureFacts> 
     lgBuilder: 'Our code: the trace sinks emit to the configured provider; the execution log feeds the on-page metrics.',
     livesIn: 'Traces live in the EXTERNAL provider (Langfuse / App Insights) — not our DB. The metrics derive from SQLite workflow_execution_log.',
     governedBy: 'WORKFLOW_OBSERVABILITY_PROVIDER plus the provider keys.',
+    paidEnhancements: 'This is the clearest paid-vs-free fork: LangSmith (hosted) or Langfuse Cloud are managed tracing/eval/dashboards. We run Langfuse self-hosted today (free) — keep it; a hosted tier only buys managed HA/retention.',
   },
   agents: {
     summary: 'The single-purpose agents (workers + watchers) the Supervisor routes work to.',
@@ -101,6 +110,7 @@ export const ARCHITECTURE_FACTS: Record<ArchitecturePageKey, ArchitectureFacts> 
     lgBuilder: 'Our code: the agent registry (metadata) + the actual implementations (agent_services + the watcher loops) + this builder UI.',
     livesIn: 'SQLite agent_records (record_json) in the admin DB; the built-ins are re-seeded from code on every cold start.',
     governedBy: 'The registry and the is_builtin flag. The Supervisor routes by each agent’s description.',
+    paidEnhancements: 'Optional: LangGraph Studio (Platform) gives a visual agent debugger; LangSmith adds eval/regression suites for agent quality. Free path: this builder + tests.',
   },
   playbooks: {
     summary: 'Registered, gated flows the Supervisor runs (today: Playbook #1, the SDLC flow).',
@@ -109,6 +119,7 @@ export const ARCHITECTURE_FACTS: Record<ArchitecturePageKey, ArchitectureFacts> 
     lgBuilder: 'Our code: the Playbook data model, the Supervisor + SDLC rails, and the graph rendering. Flowbot can author new ones.',
     livesIn: "SQLite playbooks table (record_json) in the admin DB. Playbook #1's executable form is supervisor:SDLC_RAILS (code).",
     governedBy: 'The SupervisorRails constants; source = built-in vs generated.',
+    paidEnhancements: 'Optional: LangGraph Studio (Platform) offers a visual graph editor/debugger for flows; LangSmith for flow-level evals. Free path: this viewer + Flowbot authoring.',
   },
   guide: {
     summary: 'The in-app user manual.',
@@ -117,6 +128,7 @@ export const ARCHITECTURE_FACTS: Record<ArchitecturePageKey, ArchitectureFacts> 
     lgBuilder: 'Our code: a Markdown document rendered in-app, bundled into the backend image so Flowbot shares one source.',
     livesIn: 'A Markdown file in the repo/image (admin-console-guide.md). No database.',
     governedBy: 'Edited in the repository.',
+    paidEnhancements: 'None.',
   },
 };
 
@@ -145,6 +157,7 @@ const ROWS: { key: keyof ArchitectureFacts; label: string; icon: string }[] = [
   { key: 'lgBuilder', label: 'LG-Builder (our code)', icon: '🏗️' },
   { key: 'livesIn', label: 'Where it lives', icon: '🗄️' },
   { key: 'governedBy', label: 'Governed by', icon: '⚖️' },
+  { key: 'paidEnhancements', label: 'Paid upgrades (optional)', icon: '💳' },
 ];
 
 const POPOVER_WIDTH = 352; // px — w-[22rem]

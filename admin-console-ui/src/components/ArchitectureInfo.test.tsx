@@ -26,6 +26,7 @@ describe('ArchitectureInfo', () => {
     expect(screen.getByText('LG-Builder (our code)')).toBeInTheDocument();
     expect(screen.getByText('Where it lives')).toBeInTheDocument();
     expect(screen.getByText('Governed by')).toBeInTheDocument();
+    expect(screen.getByText('Paid upgrades (optional)')).toBeInTheDocument();
     expect(screen.getByText(/workflow_stop_events/)).toBeInTheDocument();
   });
 
@@ -34,7 +35,7 @@ describe('ArchitectureInfo', () => {
     expect(keys.length).toBeGreaterThanOrEqual(10);
     for (const key of keys) {
       const facts = ARCHITECTURE_FACTS[key];
-      for (const field of ['summary', 'langgraph', 'llm', 'lgBuilder', 'livesIn', 'governedBy'] as const) {
+      for (const field of ['summary', 'langgraph', 'llm', 'lgBuilder', 'livesIn', 'governedBy', 'paidEnhancements'] as const) {
         expect(facts[field].trim().length, `${key}.${field} must be non-empty`).toBeGreaterThan(0);
       }
     }
