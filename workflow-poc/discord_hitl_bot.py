@@ -12,8 +12,11 @@ Runs as one of two distinct personas depending on SIM_HITL_BOT_ROLE:
                              SmithBrosWorkflow2 contacts this channel when the SLA for the
                              original PO request was not met.
 
-POC-ONLY:  This bot must NEVER run in production.  SIM_HITL_MODE=true is required
-at startup; the bot will refuse to start without it.
+POC-ONLY tool. Whether it AUTO-ANSWERS is governed live by the admin-console SimHITL toggle
+(Runtime → Simulated HITL), re-read per checkpoint — NOT by a deploy-time env flag. The process
+starts whenever it has bot credentials and stays connected but dormant, answering only while the
+operator has the toggle ON, so an operator can switch between simulated and real-human HITL from
+the console with no redeploy. With no credentials configured it exits cleanly.
 
 The reply dictionaries (_TESTBOT_STAGE_REPLIES, _BOSSBOT_STAGE_REPLIES) are
 defined at module level so unit tests can import and validate them without
@@ -21,7 +24,6 @@ starting the bot runtime.  All startup guards and client.run() are gated under
 __name__ == "__main__" for the same reason.
 
 Required environment variables:
-  SIM_HITL_MODE             must be "true"
   SIM_HITL_BOT_ROLE         "testbot" or "bossbot"
 
   When role = testbot:
@@ -37,8 +39,8 @@ Optional:
                              (default: https://github.com/sim-hitl/pr)
 
 Usage:
-  SIM_HITL_MODE=true SIM_HITL_BOT_ROLE=testbot DBAI_TESTBOT=<token> DISCORD_CHANNEL_ID=<id> python discord_hitl_bot.py
-  SIM_HITL_MODE=true SIM_HITL_BOT_ROLE=bossbot DBAI_BOSSBOT=<token> DISCORD_ESCALATION_CHANNEL_ID=<id> python discord_hitl_bot.py
+  SIM_HITL_BOT_ROLE=testbot DBAI_TESTBOT=<token> DISCORD_CHANNEL_ID=<id> python discord_hitl_bot.py
+  SIM_HITL_BOT_ROLE=bossbot DBAI_BOSSBOT=<token> DISCORD_ESCALATION_CHANNEL_ID=<id> python discord_hitl_bot.py
 """
 
 from __future__ import annotations
@@ -344,7 +346,7 @@ def _build_discord_client(
         print(
             f"[discord-hitl-bot] {bot_display_name} logged in as {client.user} "
             f"— watching channel {watched_channel_id} "
-            f"(role={bot_role}, SIM_HITL_MODE=true){silent_note}"
+            f"(role={bot_role}; auto-answers only while the admin-console SimHITL toggle is ON){silent_note}"
         )
 
     @client.event
@@ -408,16 +410,13 @@ def _build_discord_client(
 if __name__ == "__main__":
     from llm_text_client import build_text_llm_client_from_environment
 
-    # POC guard — must never run in production.
-    _is_sim_mode = os.getenv("SIM_HITL_MODE", "").lower() in ("true", "1", "yes")
-    if not _is_sim_mode:
-        print(
-            "[discord-hitl-bot] ERROR: SIM_HITL_MODE is not set to 'true'.\n"
-            "This bot is POC-only and must be explicitly enabled before it can start.\n"
-            "Set SIM_HITL_MODE=true in your environment and retry."
-        )
-        sys.exit(1)
-
+    # The SimHITL bot's authority is the admin-console toggle (Runtime → Simulated HITL), read live
+    # per checkpoint in is_sim_hitl_response_enabled() — NOT a deploy-time env flag. So the process
+    # starts whenever it has bot credentials (token + channel, validated below) and stays connected
+    # but DORMANT, auto-answering only while the operator has SimHITL switched on. That lets an
+    # operator flip between simulated and real-human HITL from the console with no redeploy — the
+    # toggle is the single source of truth. With no credentials configured the bot exits cleanly
+    # below (supervisor treats that as expected and does not restart-loop it).
     _bot_role = os.getenv("SIM_HITL_BOT_ROLE", "testbot").strip().lower()
     if _bot_role not in ("testbot", "bossbot"):
         print(
