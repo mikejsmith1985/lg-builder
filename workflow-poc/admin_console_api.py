@@ -91,12 +91,14 @@ from admin_console_api_models import (
     WorkflowRequest,
     WorkflowResponse,
 )
+import asyncio
 import uuid
 
 from agent_registry import AgentIoContract, AgentRecord
 from agent_test_runner import run_agent_offline
 from playbook_builder import build_linear_playbook
 from playbook_runner import run_playbook
+from live_playbook_executors import build_live_executors_from_environment, ensure_connector_env_from_store
 from admin_console_models import (
     ActionStep,
     AdminConsoleConfig,
@@ -3634,6 +3636,37 @@ async def run_playbook_endpoint(
     if playbook is None:
         raise HTTPException(status_code=404, detail=f"Playbook '{playbook_id}' not found.")
     run = run_playbook(playbook, request.sample_input, store.list_agent_records())
+    return PlaybookRunResponse(**run.to_dict())
+
+
+@app.post("/api/playbooks/{playbook_id}/run-live", response_model=PlaybookRunResponse)
+async def run_playbook_live(
+    playbook_id: str, request: PlaybookRunRequest, store: StoreDep
+) -> PlaybookRunResponse:
+    """Run a playbook against the REAL connectors (ServiceNow / Jira / the LLM) and return the trace.
+
+    This is the live, side-effecting counterpart to /run: connector steps actually execute (intake
+    reads a real ticket; a Jira step creates a real issue), so the sample_input should carry the real
+    ``ticket_id``. Requires the shared connector credentials to be configured (env / team.env, with
+    the saved console config as a fallback); returns 503 when they are not. The synchronous runner —
+    whose live executors bridge the async services with asyncio.run — is dispatched to a worker thread
+    so it never collides with the API's event loop.
+    """
+    logger.info("POST /api/playbooks/%s/run-live", playbook_id)
+    playbook = store.get_playbook(playbook_id)
+    if playbook is None:
+        raise HTTPException(status_code=404, detail=f"Playbook '{playbook_id}' not found.")
+    # Fall back to the saved console config for any connector env the container doesn't already set.
+    ensure_connector_env_from_store(store)
+    try:
+        executors = build_live_executors_from_environment()
+    except Exception as configuration_error:  # noqa: BLE001 - surface a clear, actionable message
+        raise HTTPException(
+            status_code=503,
+            detail=f"Live connectors are not configured: {configuration_error}",
+        )
+    agents = store.list_agent_records()
+    run = await asyncio.to_thread(run_playbook, playbook, request.sample_input, agents, executors=executors)
     return PlaybookRunResponse(**run.to_dict())
 
 

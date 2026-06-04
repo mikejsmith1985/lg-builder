@@ -6,7 +6,7 @@
 // the library holds Playbook #1 — the live SDLC flow. Authoring playbooks arrives in a later phase.
 
 import { useEffect, useState } from 'react';
-import { getPlaybooks, getAgents, draftPlaybook, createPlaybook, deletePlaybook, runPlaybook } from '../api/client';
+import { getPlaybooks, getAgents, draftPlaybook, createPlaybook, deletePlaybook, runPlaybook, runPlaybookLive } from '../api/client';
 import type { Playbook, PlaybookNode, AgentRecord, PlaybookDraftInput, PlaybookRun } from '../types';
 
 // ── Run trace (monitoring view) ─────────────────────────────────────────────
@@ -339,6 +339,29 @@ export default function PlaybookViewer() {
     }
   }
 
+  async function handleRunLive(playbook: Playbook) {
+    const ticketId = window.prompt('ServiceNow ticket id to drive LIVE (e.g. INC0010088):', '')?.trim();
+    if (!ticketId) return;
+    if (
+      !window.confirm(
+        `Run "${playbook.name}" LIVE on ${ticketId}?\n\nThis reads the real ServiceNow ticket and ` +
+          `may create a real Jira issue / write back. This is not a simulation.`,
+      )
+    ) {
+      return;
+    }
+    setIsRunning(true);
+    setRun(null);
+    setLoadError(null);
+    try {
+      setRun(await runPlaybookLive(playbook.playbookId, { ticket_id: ticketId }));
+    } catch (runError) {
+      setLoadError(runError instanceof Error ? runError.message : 'Live run failed.');
+    } finally {
+      setIsRunning(false);
+    }
+  }
+
   async function handleDelete(playbook: Playbook) {
     if (!window.confirm(`Delete playbook "${playbook.name}"?`)) return;
     setLoadError(null);
@@ -431,6 +454,14 @@ export default function PlaybookViewer() {
                       className="text-sm px-3 py-1.5 rounded-lg border border-emerald-500/40 text-emerald-300 hover:border-emerald-400 disabled:opacity-50"
                     >
                       {isRunning ? 'Running…' : 'Run (offline)'}
+                    </button>
+                    <button
+                      onClick={() => handleRunLive(selected)}
+                      disabled={isRunning}
+                      title="Runs against the real connectors — reads the real ServiceNow ticket and may create a real Jira issue."
+                      className="text-sm px-3 py-1.5 rounded-lg border border-amber-500/50 text-amber-300 hover:border-amber-400 disabled:opacity-50"
+                    >
+                      Run live ⚡
                     </button>
                     {!selected.isBuiltin && (
                       <button

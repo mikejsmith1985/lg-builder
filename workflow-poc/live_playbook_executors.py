@@ -125,6 +125,43 @@ def build_live_executors(
     }
 
 
+_MASKED_CREDENTIAL_VALUES = {"***", "__KEY_STORED__"}
+
+
+def ensure_connector_env_from_store(store: Any) -> None:
+    """Fill any missing connector env vars from the saved admin-console config.
+
+    In the deployed container the shared connector credentials come from team.env, which always wins
+    (``setdefault`` never overwrites). This fallback makes the live run robust when the env is sparse
+    (e.g. a local run) by sourcing the ServiceNow / Jira URLs + credentials the operator already saved
+    in the console. Masked credential sentinels are skipped.
+    """
+    config = store.get_active_config()
+    if config is None:
+        return
+    os.environ.setdefault("INTEGRATION_MODE", "rest")
+
+    service_now = config.servicenow
+    if service_now and service_now.instance_url:
+        for env_name in ("SNOW_DEV_ADMIN_URL", "SERVICENOW_INSTANCE_URL", "SNOW_INSTANCE_URL"):
+            os.environ.setdefault(env_name, service_now.instance_url)
+        if service_now.username:
+            os.environ.setdefault("SNOW_DEV_ADMIN_USERNAME", service_now.username)
+        if service_now.password and service_now.password not in _MASKED_CREDENTIAL_VALUES:
+            os.environ.setdefault("SNOW_DEV_ADMIN_PASSWORD", service_now.password)
+
+    jira = config.jira
+    if jira and jira.base_url:
+        for env_name in ("JIRA_BASE_URL", "JIRA_URL"):
+            os.environ.setdefault(env_name, jira.base_url)
+        if jira.username:
+            os.environ.setdefault("JIRA_USERNAME", jira.username)
+        if jira.api_token and jira.api_token not in _MASKED_CREDENTIAL_VALUES:
+            os.environ.setdefault("JIRA_API_TOKEN", jira.api_token)
+        if jira.project_key:
+            os.environ.setdefault("JIRA_PROJECT_KEY", jira.project_key)
+
+
 def build_live_executors_from_environment() -> dict[str, StepExecutor]:
     """Construct the real services from env-injected credentials and wrap them as executors.
 

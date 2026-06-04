@@ -81,3 +81,44 @@ def test_live_executor_records_a_service_failure_as_an_error_step():
     assert run.completed is False
     assert run.steps[0].status == "error"
     assert "boom" in run.steps[0].summary
+
+
+def test_ensure_connector_env_from_store_fills_missing_without_overriding():
+    """GIVEN a saved config WHEN bridging to env THEN missing connector vars are filled (setdefault)."""
+    import os
+    from live_playbook_executors import ensure_connector_env_from_store
+
+    class _SN:
+        instance_url = "https://demo.service-now.com"
+        username = "snuser"
+        password = "snpass"
+
+    class _Jira:
+        base_url = "https://demo.atlassian.net"
+        username = "jirauser"
+        api_token = "jiratoken"
+        project_key = "DEMO"
+
+    class _Cfg:
+        servicenow = _SN()
+        jira = _Jira()
+
+    class _Store:
+        def get_active_config(self):
+            return _Cfg()
+
+    keys = ["SNOW_DEV_ADMIN_URL", "JIRA_BASE_URL", "JIRA_PROJECT_KEY", "SNOW_DEV_ADMIN_USERNAME"]
+    saved = {k: os.environ.pop(k, None) for k in keys}
+    os.environ["JIRA_BASE_URL"] = "https://already-set.example"  # team.env precedence
+    try:
+        ensure_connector_env_from_store(_Store())
+        assert os.environ["SNOW_DEV_ADMIN_URL"] == "https://demo.service-now.com"
+        assert os.environ["SNOW_DEV_ADMIN_USERNAME"] == "snuser"
+        assert os.environ["JIRA_PROJECT_KEY"] == "DEMO"
+        # setdefault never overrides an env value that is already present.
+        assert os.environ["JIRA_BASE_URL"] == "https://already-set.example"
+    finally:
+        for k in keys:
+            os.environ.pop(k, None)
+            if saved[k] is not None:
+                os.environ[k] = saved[k]

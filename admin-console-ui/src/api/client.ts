@@ -1591,3 +1591,32 @@ export async function runPlaybook(
       : [],
   };
 }
+
+/** Runs a playbook against the REAL connectors (side-effecting) and returns the run trace. */
+export async function runPlaybookLive(
+  playbookId: string,
+  sampleInput: Record<string, unknown>,
+): Promise<PlaybookRun> {
+  try {
+    const response = await httpClient.post<Record<string, unknown>>(
+      `/playbooks/${encodeURIComponent(playbookId)}/run-live`,
+      { sample_input: sampleInput },
+    );
+    const data = response.data;
+    return {
+      playbookId: String(data['playbook_id'] ?? ''),
+      completed: Boolean(data['completed']),
+      steps: Array.isArray(data['steps'])
+        ? (data['steps'] as Record<string, unknown>[]).map((raw) => ({
+            agentId: String(raw['agent_id'] ?? ''),
+            name: String(raw['name'] ?? ''),
+            status: (raw['status'] as PlaybookStepRun['status']) ?? 'skipped',
+            summary: String(raw['summary'] ?? ''),
+            output: (raw['output'] as Record<string, unknown> | null) ?? null,
+          }))
+        : [],
+    };
+  } catch (error) {
+    throw new Error(buildUserFriendlyErrorMessage(error));
+  }
+}

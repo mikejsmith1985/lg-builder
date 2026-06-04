@@ -80,6 +80,14 @@ vi.mock('../api/client', () => {
     createPlaybook: vi.fn().mockResolvedValue({ ...draft, playbookId: 'playbook_saved' }),
     deletePlaybook: vi.fn().mockResolvedValue(undefined),
     runPlaybook: vi.fn().mockResolvedValue(runTrace),
+    runPlaybookLive: vi.fn().mockResolvedValue({
+      playbookId: 'playbook_1_sdlc',
+      completed: true,
+      steps: [
+        { agentId: 'worker_intake', name: 'Intake Normalizer', status: 'ran', summary: 'Normalized INC0010088.', output: null },
+        { agentId: 'worker_jira', name: 'Jira Story Author', status: 'ran', summary: 'Created Jira issue SBRO-99.', output: { jira_issue_id: 'SBRO-99' } },
+      ],
+    }),
   };
 });
 
@@ -147,5 +155,21 @@ describe('PlaybookViewer', () => {
     expect(screen.getByText('skipped')).toBeInTheDocument();
     expect(screen.getByText('2. Definition-of-Ready Validator')).toBeInTheDocument();
     expect(screen.getByText('ran')).toBeInTheDocument();
+  });
+
+  it('runs live after a ticket prompt + confirmation, rendering the live trace', async () => {
+    const client = await import('../api/client');
+    vi.spyOn(window, 'prompt').mockReturnValue('INC0010088');
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+
+    render(<PlaybookViewer />);
+    await screen.findByText(PLAYBOOK_TRIGGER);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Run live ⚡' }));
+
+    await waitFor(() => expect(client.runPlaybookLive).toHaveBeenCalledWith('playbook_1_sdlc', { ticket_id: 'INC0010088' }));
+    await screen.findByText(/Run trace/);
+    expect(screen.getByText('2. Jira Story Author')).toBeInTheDocument();
+    expect(screen.getByText('Created Jira issue SBRO-99.')).toBeInTheDocument();
   });
 });

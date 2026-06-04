@@ -2247,3 +2247,55 @@ def test_test_gap_agent_runs_offline(test_client_and_store):
     body = response.json()
     assert body["ran"] is True
     assert "questions" in (body["output"] or {})
+
+
+# ── Run live (real connectors) endpoint ───────────────────────────────────────
+
+
+def test_run_live_playbook_uses_live_executors(test_client_and_store, monkeypatch):
+    """GIVEN live executors WHEN running a playbook live THEN the connector steps run via them."""
+    api_client, _store = test_client_and_store
+    created = api_client.post(
+        "/api/playbooks",
+        json={"name": "Live", "trigger": "run me live", "worker_agent_ids": ["worker_validator"]},
+    )
+    playbook_id = created.json()["playbook_id"]
+
+    def fake_live_executors():
+        def run_validator(context):
+            return {"summary": "live validated", "output": {"is_ready": False}}
+        return {"worker_validator": run_validator}
+
+    monkeypatch.setattr("admin_console_api.build_live_executors_from_environment", fake_live_executors)
+
+    response = api_client.post(
+        f"/api/playbooks/{playbook_id}/run-live", json={"sample_input": {"ticket_id": "INC1"}}
+    )
+    assert response.status_code == 200
+    body = response.json()
+    assert body["completed"] is True
+    assert body["steps"][0]["status"] == "ran" and body["steps"][0]["summary"] == "live validated"
+
+
+def test_run_live_unknown_playbook_returns_404(test_client_and_store):
+    api_client, _store = test_client_and_store
+    assert api_client.post("/api/playbooks/nope/run-live", json={"sample_input": {}}).status_code == 404
+
+
+def test_run_live_returns_503_when_connectors_unconfigured(test_client_and_store, monkeypatch):
+    """GIVEN no connector credentials WHEN running live THEN a clear 503 is returned (not a 500)."""
+    api_client, _store = test_client_and_store
+    created = api_client.post(
+        "/api/playbooks",
+        json={"name": "Live", "trigger": "run me live", "worker_agent_ids": ["worker_validator"]},
+    )
+    playbook_id = created.json()["playbook_id"]
+
+    def unconfigured():
+        raise RuntimeError("ServiceNow instance URL is not configured in environment.")
+
+    monkeypatch.setattr("admin_console_api.build_live_executors_from_environment", unconfigured)
+
+    response = api_client.post(f"/api/playbooks/{playbook_id}/run-live", json={"sample_input": {}})
+    assert response.status_code == 503
+    assert "not configured" in response.json()["detail"]
