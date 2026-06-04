@@ -148,12 +148,20 @@ function PlaybookGraph({ playbook }: { playbook: Playbook }) {
 // ── Composer (generate → preview → approve) ─────────────────────────────────
 
 /** Compose a new playbook from ordered worker agents, preview the generated graph, then save it. */
-function PlaybookComposer({ onSaved, onCancel }: { onSaved: (saved: Playbook) => void; onCancel: () => void }) {
+function PlaybookComposer({
+  initial,
+  onSaved,
+  onCancel,
+}: {
+  initial?: PlaybookDraftInput;
+  onSaved: (saved: Playbook) => void;
+  onCancel: () => void;
+}) {
   const [workers, setWorkers] = useState<AgentRecord[]>([]);
-  const [name, setName] = useState('');
-  const [trigger, setTrigger] = useState('');
-  const [description, setDescription] = useState('');
-  const [steps, setSteps] = useState<string[]>([]);
+  const [name, setName] = useState(initial?.name ?? '');
+  const [trigger, setTrigger] = useState(initial?.trigger ?? '');
+  const [description, setDescription] = useState(initial?.description ?? '');
+  const [steps, setSteps] = useState<string[]>(initial?.workerAgentIds ?? []);
   const [draft, setDraft] = useState<Playbook | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [isBusy, setIsBusy] = useState(false);
@@ -299,6 +307,27 @@ export default function PlaybookViewer() {
   const [isLoading, setIsLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [isComposing, setIsComposing] = useState(false);
+  // When set, the composer opens pre-filled (a blank "New playbook" leaves this undefined; a
+  // "Duplicate" fills it from an existing playbook so it becomes an editable jump-off point).
+  const [composerInitial, setComposerInitial] = useState<PlaybookDraftInput | undefined>(undefined);
+
+  function openComposer(initial?: PlaybookDraftInput) {
+    setComposerInitial(initial);
+    setIsComposing(true);
+  }
+
+  /** Pre-fill the composer from an existing playbook's steps — "use as a template" / replicate it. */
+  function duplicatePlaybook(playbook: Playbook) {
+    const workerSteps = playbook.graphSpec.nodes
+      .filter((node) => node.kind === 'agent' && node.agentId)
+      .map((node) => node.agentId as string);
+    openComposer({
+      name: `Copy of ${playbook.name}`,
+      trigger: playbook.trigger,
+      description: playbook.description,
+      workerAgentIds: workerSteps,
+    });
+  }
 
   async function loadPlaybooks(selectId?: string) {
     const loaded = await getPlaybooks();
@@ -386,7 +415,7 @@ export default function PlaybookViewer() {
           </p>
         </div>
         <button
-          onClick={() => { setIsComposing(true); }}
+          onClick={() => openComposer()}
           className="shrink-0 bg-cyan-500 hover:bg-cyan-400 text-gray-950 font-semibold px-4 py-2 rounded-lg text-sm"
         >
           + New playbook
@@ -437,6 +466,7 @@ export default function PlaybookViewer() {
           <section className="flex-1 min-w-0">
             {isComposing ? (
               <PlaybookComposer
+                initial={composerInitial}
                 onCancel={() => setIsComposing(false)}
                 onSaved={async (saved) => {
                   setIsComposing(false);
@@ -462,6 +492,13 @@ export default function PlaybookViewer() {
                       className="text-sm px-3 py-1.5 rounded-lg border border-amber-500/50 text-amber-300 hover:border-amber-400 disabled:opacity-50"
                     >
                       Run live ⚡
+                    </button>
+                    <button
+                      onClick={() => duplicatePlaybook(selected)}
+                      title="Open the composer pre-filled with this playbook's steps — use it as a template."
+                      className="text-sm px-3 py-1.5 rounded-lg border border-gray-600 text-gray-300 hover:border-gray-500"
+                    >
+                      Duplicate
                     </button>
                     {!selected.isBuiltin && (
                       <button

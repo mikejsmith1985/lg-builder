@@ -157,6 +157,23 @@ describe('PlaybookViewer', () => {
     expect(screen.getByText('ran')).toBeInTheDocument();
   });
 
+  it('duplicates a playbook: opens the composer pre-filled as a "Copy of …" template', async () => {
+    render(<PlaybookViewer />);
+    await screen.findByText(PLAYBOOK_TRIGGER);
+
+    // Use the selected built-in playbook as a jump-off point.
+    fireEvent.click(screen.getByRole('button', { name: 'Duplicate' }));
+
+    // The composer opens pre-filled with the source playbook's name (as a copy), trigger, and steps.
+    await screen.findByText('New playbook');
+    const nameInput = document.querySelectorAll('input')[0] as HTMLInputElement;
+    expect(nameInput.value).toBe(`Copy of ${PLAYBOOK_NAME}`);
+    const triggerInput = document.querySelectorAll('input')[1] as HTMLInputElement;
+    expect(triggerInput.value).toBe(PLAYBOOK_TRIGGER);
+    // The agent steps were carried over (the source has 3 worker nodes).
+    expect(screen.getAllByText('Intake Normalizer').length).toBeGreaterThan(0);
+  });
+
   it('runs live after a ticket prompt + confirmation, rendering the live trace', async () => {
     const client = await import('../api/client');
     vi.spyOn(window, 'prompt').mockReturnValue('INC0010088');
