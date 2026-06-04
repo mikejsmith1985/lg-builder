@@ -621,18 +621,23 @@ def _create_live_service(
     raise ValueError(f"Unsupported agent type: {agent_type}")
 
 
-def _refresh_validator_ai_configuration(
+def _refresh_runtime_ai_configuration(
     workflow_orchestrator: LangGraphWorkflowOrchestrator,
     previous_ai_signature: str | None,
     langfuse_client=None,
 ) -> str | None:
-    """Re-read the admin-configured AI model/key from the shared store and rebuild the validator
-    if it changed, so a key entered in the console takes effect without a restart.
+    """Re-read the admin-configured AI model/key from the shared store and rebuild the LLM-backed
+    analytical services — the Definition-of-Ready validator AND the gap-analysis questioner — when
+    it changes, so a key entered in the console takes effect without a runner restart.
 
     The console API and this runner are separate processes that share only the SQLite store, so
     the runner cannot learn about a newly entered key through its own environment — it must
-    re-read the store each cycle. Rebuilding the validator is cheap and only happens when the
-    configured model/key actually changes. Returns the current signature for change detection.
+    re-read the store each cycle. BOTH the validator and the gap agent choose LLM-vs-template *at
+    construction* (see GapAgentService.__init__ / ValidatorAgentService), so both must be rebuilt:
+    rebuilding only the validator left the gap agent permanently on canned, ticket-agnostic
+    clarification questions whenever the runner started before a key was configured. Rebuilding is
+    cheap and only happens when the configured model/key actually changes. Returns the current
+    signature for change detection.
     """
     active_config = AdminConsoleStore().get_active_config()
     _apply_runtime_ai_environment_settings(active_config)
@@ -650,11 +655,15 @@ def _refresh_validator_ai_configuration(
     if current_ai_signature != previous_ai_signature:
         validation_config = active_config.validation if active_config else None
         dor_prompt = validation_config.dor_llm_prompt if validation_config else None
+        gap_prompt = validation_config.gap_question_prompt if validation_config else None
         workflow_orchestrator.validator_service = _create_live_service(
             AgentType.VALIDATOR, "Validator Agent", dor_llm_prompt=dor_prompt, langfuse_client=langfuse_client,
         )
+        workflow_orchestrator.gap_service = _create_live_service(
+            AgentType.GAP, "Gap Agent", gap_question_prompt=gap_prompt, langfuse_client=langfuse_client,
+        )
         logger.info(
-            "Applied runtime AI configuration to validator (model=%s).",
+            "Applied runtime AI configuration to validator + gap agent (model=%s).",
             configured_model or "<none; deterministic rules only>",
         )
     return current_ai_signature
@@ -1519,12 +1528,12 @@ async def run_continuous_live_runner(
     escalation_notifier = build_escalation_notifier_from_environment() or ConsoleNotifier()
 
     poll_iteration_index = 0
-    # Tracks the last-applied AI model/key so we only rebuild the validator when it changes.
+    # Tracks the last-applied AI model/key so we only rebuild the LLM services when it changes.
     ai_configuration_signature: str | None = None
     try:
         while True:
             # Pick up an AI key/model the operator may have entered in the console this session.
-            ai_configuration_signature = _refresh_validator_ai_configuration(
+            ai_configuration_signature = _refresh_runtime_ai_configuration(
                 workflow_orchestrator, ai_configuration_signature, langfuse_client=shared_langfuse_client,
             )
             # Tier-1: escalate overdue checkpoints that haven't been notified yet.

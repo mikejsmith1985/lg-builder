@@ -1049,13 +1049,15 @@ def test_build_hitl_notification_adapter_uses_discord_webhook_env_when_no_channe
     assert adapter.webhook_url == "https://discord.com/api/webhooks/123/abc"
 
 
-def test_refresh_validator_rebuilds_only_when_ai_config_changes(monkeypatch):
+def test_refresh_rebuilds_validator_and_gap_only_when_ai_config_changes(monkeypatch):
     """GIVEN the runner re-reads AI config each cycle WHEN the configured model/key changes
-    THEN the validator is rebuilt (to pick up a user-entered key), and not rebuilt otherwise."""
+    THEN BOTH the validator and the gap agent are rebuilt (so a user-entered key takes effect for
+    context-relevant DoR questions too), and neither is rebuilt when the config is unchanged."""
     import continuous_live_runner as runner
 
     class _FakeOrchestrator:
-        validator_service = "original"
+        validator_service = "original-validator"
+        gap_service = "original-gap"
 
     orchestrator = _FakeOrchestrator()
 
@@ -1077,28 +1079,32 @@ def test_refresh_validator_rebuilds_only_when_ai_config_changes(monkeypatch):
 
     monkeypatch.setattr("continuous_live_runner._apply_runtime_ai_environment_settings", fake_apply)
 
-    build_call_count = {"count": 0}
+    builds: list = []
 
     def fake_build_service(agent_type, service_name, **kwargs):
-        build_call_count["count"] += 1
-        return f"validator-{build_call_count['count']}"
+        builds.append(agent_type)
+        return f"{service_name}#{len(builds)}"
 
     monkeypatch.setattr("continuous_live_runner._create_live_service", fake_build_service)
 
-    # First call (no key configured) establishes the signature and rebuilds once.
-    first_signature = runner._refresh_validator_ai_configuration(orchestrator, None)
-    assert build_call_count["count"] == 1
-    assert orchestrator.validator_service == "validator-1"
+    # First call (no key configured) establishes the signature and rebuilds BOTH services once.
+    first_signature = runner._refresh_runtime_ai_configuration(orchestrator, None)
+    assert len(builds) == 2
+    assert builds == [runner.AgentType.VALIDATOR, runner.AgentType.GAP]
+    assert orchestrator.validator_service == "Validator Agent#1"
+    assert orchestrator.gap_service == "Gap Agent#2"
 
-    # Unchanged config -> no rebuild.
-    second_signature = runner._refresh_validator_ai_configuration(orchestrator, first_signature)
-    assert build_call_count["count"] == 1
+    # Unchanged config -> no rebuild of either service.
+    second_signature = runner._refresh_runtime_ai_configuration(orchestrator, first_signature)
+    assert len(builds) == 2
     assert second_signature == first_signature
 
-    # User enters a key -> signature changes -> validator rebuilt so the key takes effect.
+    # User enters a key -> signature changes -> both rebuilt so the key takes effect for the gap
+    # agent (the cause of the canned DoR questions) as well as the validator.
     applied_config["model"] = "claude-haiku-4-5-20251001"
     applied_config["key"] = "sk-ant-secret-value"
-    third_signature = runner._refresh_validator_ai_configuration(orchestrator, second_signature)
-    assert build_call_count["count"] == 2
+    third_signature = runner._refresh_runtime_ai_configuration(orchestrator, second_signature)
+    assert len(builds) == 4
     assert third_signature != second_signature
-    assert orchestrator.validator_service == "validator-2"
+    assert orchestrator.validator_service == "Validator Agent#3"
+    assert orchestrator.gap_service == "Gap Agent#4"
