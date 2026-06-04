@@ -1,12 +1,14 @@
 // ArchitectureInfo — an architect-facing companion to the plain-language InfoTip.
 //
-// The InfoTip explains a feature "like a child" (what it's for). This indicator answers the
-// next questions a developer/architect asks about a page: what does the LangGraph framework
-// actually drive here, what is the LLM's responsibility, what does LG-Builder (our own code)
-// own, where does the data physically live (SQLite table? external system? in-memory graph
-// state? UI-only?), and who governs it. Content is centralized in ARCHITECTURE_FACTS so it
-// stays accurate and reviewable in one place.
-import { useState } from 'react';
+// The field-level InfoTips explain things "like a child" (what each control is for). This is the
+// technical counterpart: a single button in the app header that, for whatever page you're on,
+// answers what the LangGraph framework drives, what the LLM does, what LG-Builder (our own code)
+// owns, where the data physically lives, and who governs it. Content lives in one reviewable
+// ARCHITECTURE_FACTS map. The popover renders into a portal so it is never clipped by a page
+// container's overflow and never runs off the screen edge.
+import { useLayoutEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import { useLocation } from 'react-router-dom';
 
 export interface ArchitectureFacts {
   /** One-line, slightly-technical "what this page is" for an architect. */
@@ -118,6 +120,25 @@ export const ARCHITECTURE_FACTS: Record<ArchitecturePageKey, ArchitectureFacts> 
   },
 };
 
+/** Map the current route to its architecture facts + a human label for the popover header. */
+const ROUTE_ARCHITECTURE: { matches: (pathname: string) => boolean; key: ArchitecturePageKey; label: string }[] = [
+  { matches: (p) => p === '/', key: 'dashboard', label: 'Dashboard' },
+  { matches: (p) => p.startsWith('/pipeline'), key: 'pipeline', label: 'Pipeline' },
+  { matches: (p) => p.startsWith('/watchers'), key: 'config', label: 'Config' },
+  { matches: (p) => p.startsWith('/routes'), key: 'routes', label: 'Routes' },
+  { matches: (p) => p.startsWith('/approvals'), key: 'reviewQueue', label: 'Review Queue' },
+  { matches: (p) => p.startsWith('/runtime'), key: 'runtime', label: 'Runtime' },
+  { matches: (p) => p.startsWith('/observability'), key: 'observability', label: 'Observability' },
+  { matches: (p) => p.startsWith('/agents'), key: 'agents', label: 'Agents' },
+  { matches: (p) => p.startsWith('/playbooks'), key: 'playbooks', label: 'Playbooks' },
+  { matches: (p) => p.startsWith('/guide'), key: 'guide', label: 'User Guide' },
+];
+
+export function resolveArchitectureForPath(pathname: string): { key: ArchitecturePageKey; label: string } | null {
+  const match = ROUTE_ARCHITECTURE.find((entry) => entry.matches(pathname));
+  return match ? { key: match.key, label: match.label } : null;
+}
+
 const ROWS: { key: keyof ArchitectureFacts; label: string; icon: string }[] = [
   { key: 'langgraph', label: 'LangGraph framework', icon: '🧩' },
   { key: 'llm', label: 'LLM responsibility', icon: '🤖' },
@@ -126,55 +147,84 @@ const ROWS: { key: keyof ArchitectureFacts; label: string; icon: string }[] = [
   { key: 'governedBy', label: 'Governed by', icon: '⚖️' },
 ];
 
-/**
- * Architect-facing indicator placed beside a page title. Click to reveal a structured
- * breakdown of LangGraph vs. LLM vs. LG-Builder responsibility, where the data lives, and
- * who governs it. Rendered with phrasing-content (<span>/<button>) only, so it is valid to
- * drop directly inside an <h1>.
- */
-export function ArchitectureInfo({ page }: { page: ArchitecturePageKey }) {
+const POPOVER_WIDTH = 352; // px — w-[22rem]
+const EDGE_MARGIN = 8;
+
+/** The button + portal popover. Reused by the header button and by the per-key wrapper (tests). */
+function ArchitecturePopover({ facts, pageLabel }: { facts: ArchitectureFacts; pageLabel?: string }) {
+  const buttonRef = useRef<HTMLButtonElement>(null);
   const [open, setOpen] = useState(false);
-  const facts = ARCHITECTURE_FACTS[page];
-  if (!facts) return null;
+  const [coords, setCoords] = useState<{ top: number; left: number } | null>(null);
+
+  useLayoutEffect(() => {
+    if (!open || !buttonRef.current) return;
+    const rect = buttonRef.current.getBoundingClientRect();
+    const left = Math.min(Math.max(rect.left, EDGE_MARGIN), window.innerWidth - POPOVER_WIDTH - EDGE_MARGIN);
+    setCoords({ top: rect.bottom + 6, left });
+  }, [open]);
 
   return (
-    <span className="relative inline-flex align-middle">
+    <>
       <button
+        ref={buttonRef}
         type="button"
         onClick={() => setOpen((v) => !v)}
         aria-expanded={open}
         aria-label="Architecture details"
         title="Architecture: what drives this page (LangGraph / LLM / LG-Builder), where the data lives, and who governs it"
-        className="ml-2 inline-flex items-center gap-1 rounded-md border border-violet-500/40 px-2 py-0.5 text-[11px] font-medium text-violet-300 hover:border-violet-400 hover:text-violet-200 select-none"
+        className="inline-flex items-center gap-1 rounded-md border border-violet-500/40 px-2 py-0.5 text-[11px] font-medium text-violet-500 hover:border-violet-400 hover:text-violet-400 dark:text-violet-300 dark:hover:text-violet-200 select-none"
       >
         <span aria-hidden>⌗</span> Architecture
       </button>
-      {open && (
-        <>
-          {/* Click-away backdrop. */}
-          <span className="fixed inset-0 z-40 cursor-default" onClick={() => setOpen(false)} />
-          <span
-            role="dialog"
-            aria-label="Architecture details"
-            className="absolute left-0 top-full z-50 mt-2 block w-[22rem] max-w-[90vw] rounded-xl border border-violet-500/30 bg-gray-900 p-4 text-left shadow-2xl shadow-black/50"
-          >
-            <span className="mb-1 block text-[11px] font-semibold uppercase tracking-wider text-violet-300/80">
-              Architecture
-            </span>
-            <span className="mb-3 block text-sm text-gray-200">{facts.summary}</span>
-            <span className="block space-y-2">
-              {ROWS.map((row) => (
-                <span key={row.key} className="block">
-                  <span className="block text-[11px] font-semibold text-gray-400">
-                    <span aria-hidden>{row.icon}</span> {row.label}
-                  </span>
-                  <span className="block text-xs leading-relaxed text-gray-300">{facts[row.key]}</span>
-                </span>
-              ))}
-            </span>
-          </span>
-        </>
-      )}
-    </span>
+      {open &&
+        coords &&
+        createPortal(
+          <>
+            {/* Click-away backdrop. */}
+            <div className="fixed inset-0 z-[90]" onClick={() => setOpen(false)} />
+            <div
+              role="dialog"
+              aria-label="Architecture details"
+              style={{ position: 'fixed', top: coords.top, left: coords.left, width: POPOVER_WIDTH }}
+              className="z-[100] max-w-[92vw] rounded-xl border border-violet-500/30 bg-gray-900 p-4 text-left shadow-2xl shadow-black/50"
+            >
+              <div className="mb-1 text-[11px] font-semibold uppercase tracking-wider text-violet-300/80">
+                Architecture{pageLabel ? ` · ${pageLabel}` : ''}
+              </div>
+              <p className="mb-3 text-sm text-gray-200">{facts.summary}</p>
+              <div className="space-y-2">
+                {ROWS.map((row) => (
+                  <div key={row.key}>
+                    <div className="text-[11px] font-semibold text-gray-400">
+                      <span aria-hidden>{row.icon}</span> {row.label}
+                    </div>
+                    <div className="text-xs leading-relaxed text-gray-300">{facts[row.key]}</div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </>,
+          document.body,
+        )}
+    </>
   );
+}
+
+/**
+ * The header indicator: resolves the current route to its architecture facts and renders the
+ * button + popover. Renders nothing on routes with no mapping. Drop this next to the app brand
+ * in the header so it sits beside "LG-Builder".
+ */
+export function HeaderArchitectureButton() {
+  const { pathname } = useLocation();
+  const resolved = resolveArchitectureForPath(pathname);
+  if (!resolved) return null;
+  return <ArchitecturePopover facts={ARCHITECTURE_FACTS[resolved.key]} pageLabel={resolved.label} />;
+}
+
+/** Direct per-key indicator (used in tests / anywhere the route can't be inferred). */
+export function ArchitectureInfo({ page }: { page: ArchitecturePageKey }) {
+  const facts = ARCHITECTURE_FACTS[page];
+  if (!facts) return null;
+  return <ArchitecturePopover facts={facts} />;
 }

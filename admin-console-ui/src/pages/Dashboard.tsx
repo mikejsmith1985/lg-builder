@@ -5,7 +5,6 @@ import { useNavigate } from 'react-router-dom';
 import { getAdminConfig, getStopEvents, getWorkflows, getPipelineWorkItems } from '../api/client';
 import type { NotificationChannel, PipelineWorkItem, StopEvent, Workflow } from '../types';
 import { InfoTip } from '../components/Tooltip';
-import { ArchitectureInfo } from '../components/ArchitectureInfo';
 
 // ── Recent Completions ──
 // Shows the most recently completed pipeline runs (which otherwise vanish from the
@@ -300,7 +299,7 @@ export default function Dashboard() {
     <div className="space-y-8">
       {/* Header */}
       <div>
-        <h1 className="text-2xl font-semibold text-gray-50">Dashboard<ArchitectureInfo page="dashboard" /></h1>
+        <h1 className="text-2xl font-semibold text-gray-50">Dashboard</h1>
         <p className="mt-1 text-sm text-gray-400">
           Monitor workflow approvals, active channels, and system activity
         </p>

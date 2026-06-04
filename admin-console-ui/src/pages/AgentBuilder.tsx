@@ -10,7 +10,6 @@ import { useEffect, useState } from 'react';
 import type { FormEvent } from 'react';
 import { getAgents, createAgent, updateAgent, deleteAgent, testAgent } from '../api/client';
 import type { AgentRecord, AgentRecordInput, AgentTestResult } from '../types';
-import { ArchitectureInfo } from '../components/ArchitectureInfo';
 
 const EMPTY_DRAFT: AgentRecordInput = {
   name: '',
@@ -296,7 +295,7 @@ export default function AgentBuilder() {
     <div className="space-y-6">
       <div className="flex items-start justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-semibold text-gray-50">Agent Builder<ArchitectureInfo page="agents" /></h1>
+          <h1 className="text-2xl font-semibold text-gray-50">Agent Builder</h1>
           <p className="text-sm text-gray-400 mt-1">
             The single-purpose agents the Supervisor routes work to. View them as business cards or raw
             records, create and edit your own, and test one on a sample input.

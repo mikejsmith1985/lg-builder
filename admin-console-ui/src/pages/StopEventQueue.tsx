@@ -3,7 +3,6 @@ import React, { useEffect, useState } from 'react';
 import { getStopEvents, reopenStopEventDecision, submitStopEventDecision, resumeBuildRun } from '../api/client';
 import type { ApprovalPayload, StopEvent } from '../types';
 import { InfoTip } from '../components/Tooltip';
-import { ArchitectureInfo } from '../components/ArchitectureInfo';
 
 // Build PR-review checkpoints are resolved through the build runner, not the generic intake
 // approve/reject flow. Their stop event carries this task name and a build_run_id.
@@ -771,7 +770,7 @@ export default function StopEventQueue() {
   return (
     <div className="space-y-6">
       <div>
-        <h1 className="text-2xl font-semibold text-gray-900 dark:text-gray-50">Review Queue<ArchitectureInfo page="reviewQueue" /></h1>
+        <h1 className="text-2xl font-semibold text-gray-900 dark:text-gray-50">Review Queue</h1>
         <p className="text-sm text-gray-500 dark:text-gray-400 mt-1">
           Tickets the AI paused on because it needed human input. Review the context, then approve, reject, or request changes.
         </p>

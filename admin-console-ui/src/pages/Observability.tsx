@@ -3,7 +3,6 @@ import React, { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { getLangfuseConfig, getStopEvents } from '../api/client';
 import type { LangfuseConfig, StopEvent } from '../types';
-import { ArchitectureInfo } from '../components/ArchitectureInfo';
 
 // ── Constants ──────────────────────────────────────────────────────────────
 
@@ -198,7 +197,7 @@ export default function Observability() {
   return (
     <div className="space-y-6">
       <div>
-        <h1 className="text-2xl font-semibold text-gray-900 dark:text-gray-50">Observability<ArchitectureInfo page="observability" /></h1>
+        <h1 className="text-2xl font-semibold text-gray-900 dark:text-gray-50">Observability</h1>
         <p className="text-sm text-gray-500 dark:text-gray-400 mt-1">
           HITL review metrics and Langfuse LLM trace connection status.
         </p>

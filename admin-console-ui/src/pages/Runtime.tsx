@@ -2,7 +2,6 @@
 // Focuses on plain language so business users can configure and verify end-to-end workflow behavior.
 
 import React, { useEffect, useState } from 'react';
-import { ArchitectureInfo } from '../components/ArchitectureInfo';
 import {
   getAdminConfig,
   getRuntimeStatus,
@@ -436,7 +435,7 @@ export default function Runtime() {
   return (
     <div className="space-y-6">
       <div>
-        <h1 className="text-2xl font-semibold text-gray-50">Runtime<ArchitectureInfo page="runtime" /></h1>
+        <h1 className="text-2xl font-semibold text-gray-50">Runtime</h1>
         <p className="text-sm text-gray-400 mt-1">
           Configure how the workflow asks clarifying questions and verifies runtime readiness.
         </p>

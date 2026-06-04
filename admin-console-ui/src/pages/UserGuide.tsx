@@ -5,7 +5,6 @@
 import Markdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import guideMarkdown from '../content/admin-console-guide.md?raw';
-import { ArchitectureInfo } from '../components/ArchitectureInfo';
 
 // Tailwind-styled element overrides so the rendered manual matches the console's look in both
 // light and dark themes (the app has no markdown/typography plugin, so we style elements here).
@@ -75,9 +74,6 @@ const markdownComponents = {
 export default function UserGuide() {
   return (
     <div className="max-w-4xl mx-auto">
-      <div className="flex justify-end mb-2">
-        <ArchitectureInfo page="guide" />
-      </div>
       <div className="bg-white dark:bg-gray-900 rounded-xl border border-gray-200 dark:border-gray-800 p-6 sm:p-8 shadow-lg shadow-black/10">
         <Markdown remarkPlugins={[remarkGfm]} components={markdownComponents}>
           {guideMarkdown}

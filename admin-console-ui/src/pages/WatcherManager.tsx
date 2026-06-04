@@ -2,7 +2,6 @@
 // Provides tabbed forms for integrations, runner settings, and PO-UAT runtime tests.
 
 import React, { useEffect, useState } from 'react';
-import { ArchitectureInfo } from '../components/ArchitectureInfo';
 import {
   getAdminConfig,
   saveServiceNowConfig,
@@ -965,7 +964,7 @@ export default function WatcherManager() {
   return (
     <div className="space-y-6 max-w-5xl">
       <div>
-        <h1 className="text-2xl font-semibold text-gray-50">System Configuration<ArchitectureInfo page="config" /></h1>
+        <h1 className="text-2xl font-semibold text-gray-50">System Configuration</h1>
         <p className="text-sm text-gray-400 mt-1">
           Configure integrations, runner settings, and one-click PO-UAT runtime tests
         </p>

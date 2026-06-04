@@ -5,6 +5,7 @@ import { NavLink, useLocation } from 'react-router-dom';
 import { useTheme } from '../contexts/ThemeContext';
 import { useOptionalChat } from '../contexts/ChatContext';
 import { useFontSize, MIN_STEP, MAX_STEP } from '../contexts/FontSizeContext';
+import { HeaderArchitectureButton } from './ArchitectureInfo';
 
 // ── Constants ──────────────────────────────────────────────────────────────
 
@@ -151,6 +152,10 @@ export default function Layout({ children }: LayoutProps) {
           </button>
 
           <h1 className="text-sm font-semibold text-gray-700 dark:text-gray-300">LG-Builder</h1>
+
+          {/* Architect-facing rundown for the current page (LangGraph / LLM / LG-Builder / where it
+              lives / who governs it). The plain-language field tips stay at field level. */}
+          <HeaderArchitectureButton />
 
           {/* Spacer pushes status indicator to the right */}
           <div className="flex-1" />
