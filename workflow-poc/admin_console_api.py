@@ -78,6 +78,7 @@ from admin_console_api_models import (
     WorkflowBlueprintConfigResponse,
     PipelineEventResponse,
     PipelineWorkItemResponse,
+    PlaybookResponse,
     WatcherRequest,
     WatcherResponse,
     WorkflowRequest,
@@ -3524,6 +3525,28 @@ async def update_production_workflow_config(
     )
     store.save_production_workflow_config(new_config)
     return _production_workflow_config_to_response(new_config)
+
+
+# ── Playbook library (read-only) ──────────────────────────────────────────────
+
+
+@app.get("/api/playbooks", response_model=list[PlaybookResponse])
+async def list_playbooks(store: StoreDep) -> list[PlaybookResponse]:
+    """List the registered playbooks (built-in first). Read-only — the viewer renders these."""
+    logger.info("GET /api/playbooks")
+    # PlaybookResponse mirrors Playbook.to_dict() field-for-field (including the nested graph spec),
+    # so Pydantic validates the dict straight into the typed response.
+    return [PlaybookResponse(**playbook.to_dict()) for playbook in store.list_playbooks()]
+
+
+@app.get("/api/playbooks/{playbook_id}", response_model=PlaybookResponse)
+async def get_playbook(playbook_id: str, store: StoreDep) -> PlaybookResponse:
+    """Return a single playbook (metadata + renderable graph). 404 if it does not exist."""
+    logger.info("GET /api/playbooks/%s", playbook_id)
+    playbook = store.get_playbook(playbook_id)
+    if playbook is None:
+        raise HTTPException(status_code=404, detail=f"Playbook '{playbook_id}' not found.")
+    return PlaybookResponse(**playbook.to_dict())
 
 
 # ── Static file mount — SDLC Diagram Viewer ───────────────────────────────────

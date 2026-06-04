@@ -487,3 +487,41 @@ export interface PipelineWorkItem {
   events: PipelineEvent[];
 }
 
+
+// ── Playbook library (read-only viewer) ──────────────────────────────────────
+
+/** One node in a playbook's renderable graph. */
+export interface PlaybookNode {
+  nodeId: string;
+  label: string;
+  kind: 'agent' | 'gate' | 'terminal';
+  lane: 'spine' | 'ready' | 'not_ready';
+  agentId: string | null;
+}
+
+/** A directed, optionally labeled edge between two playbook nodes. */
+export interface PlaybookEdge {
+  source: string;
+  target: string;
+  label: string;
+}
+
+/** The read-only node/edge graph the viewer renders for a playbook. */
+export interface PlaybookGraph {
+  nodes: PlaybookNode[];
+  edges: PlaybookEdge[];
+}
+
+/** A registered playbook — routing metadata plus its renderable graph. */
+export interface Playbook {
+  playbookId: string;
+  name: string;
+  description: string;
+  /** The plain-English "run me when…" the supervisor routes on. */
+  trigger: string;
+  source: 'builtin' | 'generated';
+  graphRef: string;
+  graphSpec: PlaybookGraph;
+  isBuiltin: boolean;
+  createdAt: string;
+}

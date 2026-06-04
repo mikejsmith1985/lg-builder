@@ -340,10 +340,14 @@ The execution-log timeline — a chronological record of every workflow event
 defect detected). Langfuse connection status is shown here; when Langfuse is
 active every LLM call is also traced in the Langfuse dashboard.
 
-### Diagrams (`/diagrams`)
+### Playbooks (`/playbooks`)
 
-Renders the SDLC architecture and per-workflow diagrams for orientation and
-stakeholder walkthroughs.
+A **read-only** view of the registered playbooks — the gated, deterministic flows the
+Supervisor routes work to. Each playbook shows its **trigger** ("run me when…"), a
+description, and its graph: the fixed spine (Intake → Validation → Definition-of-Ready
+gate) and the two branches (Ready → Jira; Not ready → gap questions → Product Owner
+pause). Today the library holds **Playbook #1**, the live SDLC flow. You view playbooks
+here; authoring them in plain English arrives with the agent &amp; playbook builders.
 
 ### User Guide (`/guide`)
 

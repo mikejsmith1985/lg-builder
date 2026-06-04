@@ -43,6 +43,9 @@ import type {
   ServiceNowCloseConfig,
   PipelineWorkItem,
   PipelineEvent,
+  Playbook,
+  PlaybookNode,
+  PlaybookEdge,
 } from '../types';
 
 // ── Constants ──────────────────────────────────────────────────────────────
@@ -1372,4 +1375,55 @@ export async function saveProductionWorkflowConfig(
     azure_app_insights_query_window_minutes: config.azureAppInsightsQueryWindowMinutes,
   });
   return mapProductionWorkflowConfigFromApi(response.data);
+}
+
+// ── Playbook library (read-only) ──────────────────────────────────────────────
+
+/** Maps one playbook graph node from the API's snake_case shape to our camelCase interface. */
+function mapPlaybookNodeFromApi(raw: Record<string, unknown>): PlaybookNode {
+  return {
+    nodeId: String(raw['node_id'] ?? ''),
+    label: String(raw['label'] ?? ''),
+    kind: (raw['kind'] as PlaybookNode['kind']) ?? 'agent',
+    lane: (raw['lane'] as PlaybookNode['lane']) ?? 'spine',
+    agentId: raw['agent_id'] != null ? String(raw['agent_id']) : null,
+  };
+}
+
+/** Maps one playbook graph edge from the API's snake_case shape to our camelCase interface. */
+function mapPlaybookEdgeFromApi(raw: Record<string, unknown>): PlaybookEdge {
+  return {
+    source: String(raw['source'] ?? ''),
+    target: String(raw['target'] ?? ''),
+    label: String(raw['label'] ?? ''),
+  };
+}
+
+/** Maps a playbook (with its nested graph) from the API's snake_case shape to our interface. */
+function mapPlaybookFromApi(raw: Record<string, unknown>): Playbook {
+  const graph = (raw['graph_spec'] as Record<string, unknown>) ?? {};
+  return {
+    playbookId: String(raw['playbook_id'] ?? ''),
+    name: String(raw['name'] ?? ''),
+    description: String(raw['description'] ?? ''),
+    trigger: String(raw['trigger'] ?? ''),
+    source: (raw['source'] as Playbook['source']) ?? 'builtin',
+    graphRef: String(raw['graph_ref'] ?? ''),
+    graphSpec: {
+      nodes: Array.isArray(graph['nodes'])
+        ? (graph['nodes'] as Record<string, unknown>[]).map(mapPlaybookNodeFromApi)
+        : [],
+      edges: Array.isArray(graph['edges'])
+        ? (graph['edges'] as Record<string, unknown>[]).map(mapPlaybookEdgeFromApi)
+        : [],
+    },
+    isBuiltin: Boolean(raw['is_builtin'] ?? true),
+    createdAt: String(raw['created_at'] ?? ''),
+  };
+}
+
+/** Lists the registered playbooks (built-in first) for the read-only Playbook viewer. */
+export async function getPlaybooks(): Promise<Playbook[]> {
+  const response = await httpClient.get<Record<string, unknown>[]>('/playbooks');
+  return response.data.map(mapPlaybookFromApi);
 }

@@ -2010,3 +2010,37 @@ def test_chat_message_streams_tokens_runs_tool_and_persists(test_client_and_stor
     # The conversation was persisted for the session.
     persisted = store.get_chat_session("chat_test_1")
     assert [message["role"] for message in persisted] == ["user", "assistant", "user", "assistant"]
+
+
+# ── Playbook library (read-only) endpoints ────────────────────────────────────
+
+
+def test_list_playbooks_returns_playbook_one_with_graph(test_client_and_store):
+    """GIVEN a seeded store WHEN listing playbooks THEN Playbook #1 is returned with its graph."""
+    api_client, _store = test_client_and_store
+
+    response = api_client.get("/api/playbooks")
+
+    assert response.status_code == 200
+    playbooks = response.json()
+    assert len(playbooks) == 1
+    sdlc = playbooks[0]
+    assert sdlc["playbook_id"] == "playbook_1_sdlc"
+    assert sdlc["is_builtin"] is True
+    assert sdlc["trigger"].strip()
+    # The renderable graph is present with the intake/validation spine and the DoR branch.
+    node_agent_ids = {n["agent_id"] for n in sdlc["graph_spec"]["nodes"] if n["agent_id"]}
+    assert {"worker_intake", "worker_validator", "worker_gap", "worker_jira"} <= node_agent_ids
+    assert len(sdlc["graph_spec"]["edges"]) > 0
+
+
+def test_get_playbook_by_id_and_404(test_client_and_store):
+    """GIVEN a seeded store WHEN getting a playbook by id THEN it returns, and 404 for unknown ids."""
+    api_client, _store = test_client_and_store
+
+    found = api_client.get("/api/playbooks/playbook_1_sdlc")
+    assert found.status_code == 200
+    assert found.json()["playbook_id"] == "playbook_1_sdlc"
+
+    missing = api_client.get("/api/playbooks/does_not_exist")
+    assert missing.status_code == 404

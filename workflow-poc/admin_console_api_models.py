@@ -1280,3 +1280,45 @@ class SetupConfigureLLMRequest(BaseModel):
     api_key: str = Field(
         ..., min_length=1, description="Raw API key — stored obfuscated, never logged."
     )
+
+
+# ── Playbook library response models ──────────────────────────────────────────
+
+
+class PlaybookNodeResponse(BaseModel):
+    """One node in a playbook's renderable graph, returned to the read-only viewer."""
+
+    node_id: str
+    label: str
+    kind: str = Field(..., description="agent | gate | terminal")
+    lane: str = Field("spine", description="spine | ready | not_ready — used for layout.")
+    agent_id: str | None = Field(None, description="The registry agent this node runs, when kind is agent.")
+
+
+class PlaybookEdgeResponse(BaseModel):
+    """A directed, optionally labeled edge between two playbook nodes."""
+
+    source: str
+    target: str
+    label: str = ""
+
+
+class PlaybookGraphResponse(BaseModel):
+    """The read-only node/edge graph the viewer renders for a playbook."""
+
+    nodes: list[PlaybookNodeResponse] = Field(default_factory=list)
+    edges: list[PlaybookEdgeResponse] = Field(default_factory=list)
+
+
+class PlaybookResponse(BaseModel):
+    """A registered playbook — routing metadata plus its renderable graph (read-only this phase)."""
+
+    playbook_id: str
+    name: str
+    description: str
+    trigger: str = Field(..., description="The plain-English 'run me when…' the supervisor routes on.")
+    source: str = Field(..., description="builtin | generated")
+    graph_ref: str = Field("", description="Reference to the executable form (rails id or generated file).")
+    graph_spec: PlaybookGraphResponse = Field(default_factory=PlaybookGraphResponse)
+    is_builtin: bool = True
+    created_at: str
