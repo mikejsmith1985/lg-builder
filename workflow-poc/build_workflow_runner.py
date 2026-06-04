@@ -25,6 +25,7 @@ import argparse
 import asyncio
 import logging
 import os
+from contextlib import AsyncExitStack
 from datetime import datetime, timezone
 from typing import Any, Optional
 
@@ -38,8 +39,9 @@ from admin_console_store import AdminConsoleStore
 from build_agent_services import create_build_agent_service
 from build_workflow_orchestrator import BuildWorkflowOrchestrator
 from checkpoint_maintenance import resolve_retention_days, run_checkpoint_maintenance
+from checkpointer_factory import build_checkpointer
 from hitl_coordinator import HITLCoordinator
-from langgraph_orchestrator import FileStateCheckpointer
+from langgraph.checkpoint.base import BaseCheckpointSaver
 from observability import WorkflowObservabilityTracer
 from sla_enforcement import (
     enforce_pending_checkpoint_sla,
@@ -52,6 +54,10 @@ logger = logging.getLogger(__name__)
 DEFAULT_POLL_INTERVAL_SECONDS = 15.0
 DEFAULT_CHECKPOINT_DIR = ".build_workflow_state"
 CHECKPOINT_DIR_ENV_NAME = "BUILD_WORKFLOW_CHECKPOINT_DIR"
+# Dedicated SQLite file for the build graph's LangGraph-native checkpointer (durable workflow
+# state), kept distinct from the intake/production checkpoint databases so each runner's
+# persistence is independent.
+LANGGRAPH_CHECKPOINT_DATABASE_FILE_NAME = "langgraph_build_checkpoints.sqlite3"
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
 
@@ -148,14 +154,18 @@ def build_orchestrator_from_store(
     store: AdminConsoleStore,
     checkpoint_dir: str,
     observability_tracer: Optional[Any] = None,
+    workflow_checkpointer: Optional[BaseCheckpointSaver] = None,
 ) -> BuildWorkflowOrchestrator:
     """Create a BuildWorkflowOrchestrator backed by store-loaded configuration.
 
     Gap 2: wires HITLCoordinator with the store-configured notification adapter.
     Gap 3: accepts an observability_tracer for Langfuse tracing.
+
+    The LangGraph-native ``workflow_checkpointer`` (durable workflow state) is created ONCE at
+    runner startup and threaded in here, so the Gap-7 config-reload rebuild reuses the same saver
+    rather than constructing a fresh one — which would orphan in-flight suspended runs.
     """
     build_config = store.get_build_workflow_config()
-    state_checkpointer = FileStateCheckpointer(checkpoint_directory=checkpoint_dir)
 
     hitl_coordinator = HITLCoordinator(
         checkpoint_directory=checkpoint_dir,
@@ -193,13 +203,13 @@ def build_orchestrator_from_store(
     return BuildWorkflowOrchestrator(
         assignment_service=assignment_service,
         planning_service=planning_service,
-        state_checkpointer=state_checkpointer,
         hitl_coordinator=hitl_coordinator,
         admin_console_store=store,
         observability_tracer=observability_tracer,
         build_config=build_config,
         aca_deployment_service=aca_deployment_service,
         is_demo_defect_enabled=is_demo_defect_enabled,
+        workflow_checkpointer=workflow_checkpointer,
     )
 
 
@@ -490,10 +500,22 @@ async def run_build_workflow_runner(
     # Gap 3: create observability tracer once; share across orchestrator lifetime.
     observability_tracer = WorkflowObservabilityTracer.from_environment()
 
+    # LangGraph-native durable checkpointer — the single source of truth for build workflow state.
+    # Held open for the whole runner lifetime via an async exit stack (the saver owns a live
+    # aiosqlite connection) and threaded into every orchestrator build so state persists per
+    # super-step under thread_id == build_run_id, surviving a config-reload rebuild and a restart.
+    runner_resource_stack = AsyncExitStack()
+    langgraph_checkpoint_database_path = os.path.join(
+        resolved_checkpoint_dir, LANGGRAPH_CHECKPOINT_DATABASE_FILE_NAME
+    )
+    workflow_checkpointer = await runner_resource_stack.enter_async_context(
+        build_checkpointer(database_path=langgraph_checkpoint_database_path)
+    )
+
     # Gap 7: track config for change detection.
     current_build_config = active_store.get_build_workflow_config()
     orchestrator = build_orchestrator_from_store(
-        active_store, resolved_checkpoint_dir, observability_tracer
+        active_store, resolved_checkpoint_dir, observability_tracer, workflow_checkpointer
     )
 
     # Gap 1: create Jira adapter for content fetching (None if Jira not configured).
@@ -541,7 +563,7 @@ async def run_build_workflow_runner(
                 logger.info("BuildWorkflowConfig changed — rebuilding orchestrator.")
                 current_build_config = new_build_config
                 orchestrator = build_orchestrator_from_store(
-                    active_store, resolved_checkpoint_dir, observability_tracer
+                    active_store, resolved_checkpoint_dir, observability_tracer, workflow_checkpointer
                 )
                 # Rebuild Jira adapter in case integration mode changed.
                 jira_adapter = _build_jira_adapter()
@@ -652,6 +674,9 @@ async def run_build_workflow_runner(
             await asyncio.sleep(poll_interval_seconds)
     except KeyboardInterrupt:
         print("Build workflow runner stopped gracefully.")
+    finally:
+        # Close the LangGraph checkpointer's database connection on shutdown.
+        await runner_resource_stack.aclose()
 
 
 # ── CLI entry point ───────────────────────────────────────────────────────────

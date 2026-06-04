@@ -3,21 +3,23 @@ AI-Augmented Build Workflow Orchestrator.
 
 Manages the lifecycle of a Jira ticket from developer assignment through
 AI-assisted planning, developer tracking, PR review, and deployment hand-off.
-Uses the same LangGraph-style re-invoke pattern as LangGraphWorkflowOrchestrator:
-the compiled graph is driven to completion on each call; HITL pauses are
-communicated via `is_interrupted` in the graph state and the orchestrator
-persists `BuildState` externally via `state_checkpointer`.
+Uses LangGraph-native state management (the same pattern as
+LangGraphWorkflowOrchestrator): the graph is compiled WITH a checkpointer, every
+run is scoped by ``thread_id == build_run_id``, the two HITL pauses suspend the
+graph via the dynamic ``interrupt()`` primitive, and a paused run resumes with
+``Command(resume=…)`` from the exact interrupt — never replayed from the top.
 
 Workflow graph:
-  assignment → planning → implementation_tracking ──(interrupted)──→ END
-                                    ↑                                  ↓
-                               (reject_code)                    pr_review ──(interrupted)──→ END
-                                    │                                ↓
-                                    └────────────────────────── route_after_pr_review
-                                                                     ↓ approve
-                                                               merge_deploy → END
-                                                                     ↓ reject_requirements
-                                                                  error → END
+  assignment → planning → implementation_tracking ──interrupt()──▶ (suspended: WAITING_DEV)
+                                    ▲                                  │ resume = PR URL
+                               (reject_code)                          ▼
+                                    │                            pr_review ──interrupt()──▶ (suspended: WAITING_PR_REVIEW)
+                                    │                                 │ resume = decision
+                                    └──────────────────── route_after_pr_review
+                                                                      ↓ approve
+                                                                merge_deploy → END
+                                                                      ↓ reject_requirements
+                                                                   error → END
 """
 
 from __future__ import annotations
@@ -28,8 +30,12 @@ import logging
 from typing import Any, Optional, TypedDict
 from uuid import uuid4
 
+from langgraph.checkpoint.base import BaseCheckpointSaver
+from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph import END, StateGraph
+from langgraph.types import Command, interrupt
 
+from checkpointer_factory import build_workflow_serde
 from admin_console_models import (
     LOG_EVENT_AI_PLAN_GENERATED,
     LOG_EVENT_BUILD_ASSIGNED,
@@ -54,16 +60,16 @@ logger = logging.getLogger(__name__)
 class BuildGraphState(TypedDict, total=False):
     """State payload exchanged between nodes in the compiled build workflow graph.
 
-    All keys are optional (total=False) so partial updates merge cleanly.
+    Workflow-state persistence and the HITL pauses are owned by LangGraph: state is checkpointed
+    per super-step under ``thread_id == build_run_id`` and each pause uses the dynamic
+    ``interrupt()`` primitive. There are therefore no hand-rolled pause/resume flags here — the
+    framework tracks whether a thread is suspended (``aget_state(...).next``) and resumes it with
+    ``Command(resume)``.
     """
 
     run_id: str
     build_state: BuildState
     route_name: str  # "merge_path" | "reject_code_path" | "reject_requirements_path" | "error_path"
-    is_interrupted: bool
-    interruption_checkpoint_id: Optional[str]
-    resume_response: Optional[str]
-    resume_context: Optional[str]  # "dev_submitted_pr" | "pr_review_decision"
 
 
 # ── Result dataclass ──────────────────────────────────────────────────────────
@@ -84,9 +90,11 @@ class BuildWorkflowExecutionResult:
 
 
 def _route_after_implementation_tracking(state: BuildGraphState) -> str:
-    """Route to END when paused at developer tracking, to error on upstream failure, or advance to PR review."""
-    if state.get("is_interrupted"):
-        return END
+    """Route to error on upstream failure, or advance to PR review once the developer's PR is in.
+
+    Evaluated only after the developer-tracking ``interrupt()`` has been resumed (the framework
+    suspends the graph in place at the pause, so this edge is not reached while waiting).
+    """
     build_state = state.get("build_state")
     is_error_state = (
         build_state is not None
@@ -98,15 +106,17 @@ def _route_after_implementation_tracking(state: BuildGraphState) -> str:
 
 
 def _route_after_pr_review(state: BuildGraphState) -> str:
-    """Route based on the PR review decision or interruption flag."""
-    if state.get("is_interrupted"):
-        return END
+    """Route based on the resumed PR review decision.
+
+    Evaluated only after the PR-review ``interrupt()`` has been resumed. ``reject_code`` loops back
+    to developer tracking (which interrupts again for a fresh PR); ``reject_requirements`` and any
+    unknown decision fall through to the error node for stop-event recording.
+    """
     route = state.get("route_name", "")
     if route == "merge_path":
         return "merge_deploy"
     if route == "reject_code_path":
         return "implementation_tracking"
-    # reject_requirements_path and any unknown route fall through to error
     return "error"
 
 
@@ -162,13 +172,18 @@ class BuildWorkflowOrchestrator:
         self,
         assignment_service: Any,
         planning_service: Any,
-        state_checkpointer: Any,
+        # Deprecated and unused: workflow-state persistence is owned entirely by the LangGraph
+        # checkpointer now. Accepted (and ignored) only so existing call sites keep constructing
+        # until it is removed in the final Phase 6 cleanup together with the
+        # FileStateCheckpointer/SQLiteStateCheckpointer classes.
+        state_checkpointer: Optional[Any] = None,
         hitl_coordinator: Optional[Any] = None,
         admin_console_store: Optional[Any] = None,
         observability_tracer: Optional[Any] = None,
         build_config: Optional[Any] = None,
         aca_deployment_service: Optional[Any] = None,
         is_demo_defect_enabled: bool = False,
+        workflow_checkpointer: Optional[BaseCheckpointSaver] = None,
     ) -> None:
         """Initialise the orchestrator and compile the LangGraph workflow.
 
@@ -177,18 +192,22 @@ class BuildWorkflowOrchestrator:
                 assigns a developer to a Jira issue.
             planning_service: Service with an async `process_request` method that
                 generates an AI implementation plan from Jira content.
-            state_checkpointer: External checkpointer that implements `save_state`
-                and `load_state` (e.g. FileStateCheckpointer).
+            state_checkpointer: Deprecated and ignored — LangGraph owns workflow-state
+                persistence via the checkpointer now (kept only for call-site compatibility).
             hitl_coordinator: Optional HITL coordinator for creating checkpoints.
             admin_console_store: Optional store for recording stop events and
                 upserting build runs for the live admin console timeline.
             observability_tracer: Optional tracer for emitting workflow events.
             build_config: Optional build workflow configuration object (reserved
                 for future use; not yet consumed in this implementation).
+            workflow_checkpointer: LangGraph checkpointer that owns durable workflow
+                state. A durable one (SQLite/Postgres) is passed in production; when
+                none is supplied (tests, single-process demos) an in-memory saver is
+                used so the graph is always compiled with a checkpointer and every run
+                is thread_id-scoped, suspended, and resumed natively.
         """
         self._assignment_service = assignment_service
         self._planning_service = planning_service
-        self._state_checkpointer = state_checkpointer
         self._hitl_coordinator = hitl_coordinator
         self._admin_console_store = admin_console_store
         self._observability_tracer = observability_tracer
@@ -202,6 +221,11 @@ class BuildWorkflowOrchestrator:
         # real App Insights records a failed_request the monitoring scan detects. Bug-fix
         # builds always deploy clean. When False (normal operation) every deploy is clean.
         self._is_demo_defect_enabled = is_demo_defect_enabled
+        # LangGraph owns workflow-state persistence. A checkpointer is always present: production
+        # passes a durable one (SQLite/Postgres via build_checkpointer); when none is supplied we
+        # default to an in-memory saver so the graph is always compiled with one and every run is
+        # thread_id-scoped, suspended at interrupt(), and resumed natively.
+        self._workflow_checkpointer = workflow_checkpointer or InMemorySaver(serde=build_workflow_serde())
         self._compiled_graph = self._build_graph()
 
     # ── Graph compilation ─────────────────────────────────────────────────────
@@ -222,20 +246,24 @@ class BuildWorkflowOrchestrator:
         graph.add_edge("assignment", "planning")
         graph.add_edge("planning", "implementation_tracking")
 
+        # No END branch on the pause paths: native interrupt() suspends the graph in place, so the
+        # conditional edges are only evaluated after a resume (developer PR in / reviewer decided).
         graph.add_conditional_edges(
             "implementation_tracking",
             _route_after_implementation_tracking,
-            {END: END, "pr_review": "pr_review", "error": "error"},
+            {"pr_review": "pr_review", "error": "error"},
         )
         graph.add_conditional_edges(
             "pr_review",
             _route_after_pr_review,
-            {END: END, "merge_deploy": "merge_deploy", "implementation_tracking": "implementation_tracking", "error": "error"},
+            {"merge_deploy": "merge_deploy", "implementation_tracking": "implementation_tracking", "error": "error"},
         )
         graph.add_edge("merge_deploy", END)
         graph.add_edge("error", END)
 
-        return graph.compile()
+        # Always compile with the checkpointer (one is guaranteed by __init__): state is persisted
+        # automatically per super-step under the run's thread_id, enabling native pause/resume.
+        return graph.compile(checkpointer=self._workflow_checkpointer)
 
     # ── Public API ────────────────────────────────────────────────────────────
 
@@ -282,10 +310,6 @@ class BuildWorkflowOrchestrator:
             "run_id": run_id,
             "build_state": build_state,
             "route_name": "error_path",
-            "is_interrupted": False,
-            "interruption_checkpoint_id": None,
-            "resume_response": None,
-            "resume_context": None,
         }
         # Attach jira_content so the planning node can access it without a separate field.
         initial_state["_jira_content"] = jira_content  # type: ignore[typeddict-unknown-key]
@@ -293,15 +317,16 @@ class BuildWorkflowOrchestrator:
         self._emit_trace_event(run_id, "BUILD_WORKFLOW_STARTED", "ORCHESTRATION", {"jira_issue_id": jira_issue_id})
 
         try:
-            final_state = await self._compiled_graph.ainvoke(initial_state)
-            return self._build_result_from_state(final_state)
+            final_state = await self._compiled_graph.ainvoke(
+                initial_state, config=self._build_thread_config(run_id)
+            )
+            return self._finalize_invocation(run_id, final_state)
         except Exception as orchestration_error:
             logger.exception("Unhandled error in build workflow run_id=%s: %s", run_id, orchestration_error)
             build_state.workflow_status = WorkflowStatus.ERROR
             build_state.error_phase = "ORCHESTRATION"
             build_state.error_message = str(orchestration_error)
             build_state.updated_timestamp = self._create_timestamp()
-            self._persist_build_state(run_id, build_state)
             return BuildWorkflowExecutionResult(
                 run_id=run_id,
                 route_name="error_path",
@@ -316,31 +341,24 @@ class BuildWorkflowOrchestrator:
         responder_input: str,
         resume_context: str,
     ) -> BuildWorkflowExecutionResult:
-        """Resume a paused build workflow with a human response.
+        """Resume a suspended build workflow from its interrupt with a human response.
 
-        Loads the persisted `BuildState` for the given `run_id`, injects the
-        responder input and context, re-invokes the compiled graph from its entry
-        point, and returns the updated result.
+        The graph thread (thread_id == build_run_id) is paused at whichever HITL pause node
+        suspended it; passing ``Command(resume=responder_input)`` returns that input from the
+        suspended ``interrupt()`` and continues execution from that exact point — recording the PR
+        URL or the review decision in-graph rather than replaying from the top.
 
         Args:
             run_id: The workflow run identifier returned by `run_workflow`.
             responder_input: The raw human input (e.g. a PR URL or "approve").
-            resume_context: Semantic tag describing the response type —
-                "dev_submitted_pr" or "pr_review_decision".
+            resume_context: Semantic tag describing the response type — "dev_submitted_pr" or
+                "pr_review_decision". Informational only now: the suspended interrupt determines
+                where the value lands, so this is kept for runner/caller compatibility.
 
         Returns:
             A `BuildWorkflowExecutionResult` with the updated run outcome.
-
-        Raises:
-            ValueError: If no persisted state exists for `run_id`.
         """
-        persisted_payload = self._state_checkpointer.load_state(run_id)
-        if persisted_payload is None:
-            raise ValueError(
-                f"No persisted build workflow state found for run_id '{run_id}'."
-            )
-
-        build_state = BuildState.model_validate(persisted_payload)
+        thread_config = self._build_thread_config(run_id)
         self._emit_trace_event(
             run_id,
             "BUILD_WORKFLOW_RESUMED",
@@ -348,26 +366,26 @@ class BuildWorkflowOrchestrator:
             {"resume_context": resume_context, "response_length": len(responder_input)},
         )
 
-        resume_state: BuildGraphState = {
-            "run_id": run_id,
-            "build_state": build_state,
-            "route_name": "error_path",
-            "is_interrupted": False,
-            "interruption_checkpoint_id": None,
-            "resume_response": responder_input,
-            "resume_context": resume_context,
-        }
-
         try:
-            final_state = await self._compiled_graph.ainvoke(resume_state)
-            return self._build_result_from_state(final_state)
+            final_state = await self._compiled_graph.ainvoke(
+                Command(resume=responder_input), config=thread_config
+            )
+            return self._finalize_invocation(run_id, final_state)
         except Exception as orchestration_error:
             logger.exception("Unhandled error in build workflow resume run_id=%s: %s", run_id, orchestration_error)
+            # Recover the latest known state from the checkpointer so the error result is meaningful.
+            error_snapshot = await self._compiled_graph.aget_state(thread_config)
+            build_state = (
+                error_snapshot.values.get("build_state")
+                if error_snapshot is not None and error_snapshot.values
+                else None
+            )
+            if build_state is None:
+                raise
             build_state.workflow_status = WorkflowStatus.ERROR
             build_state.error_phase = "ORCHESTRATION"
             build_state.error_message = str(orchestration_error)
             build_state.updated_timestamp = self._create_timestamp()
-            self._persist_build_state(run_id, build_state)
             return BuildWorkflowExecutionResult(
                 run_id=run_id,
                 route_name="error_path",
@@ -376,20 +394,104 @@ class BuildWorkflowOrchestrator:
                 build_state=build_state,
             )
 
+    # ── Invocation finalization ─────────────────────────────────────────────────
+
+    def _finalize_invocation(
+        self, run_id: str, final_state: BuildGraphState
+    ) -> BuildWorkflowExecutionResult:
+        """Turn a finished/suspended graph invocation into a BuildWorkflowExecutionResult.
+
+        Two terminal shapes, for both run and resume:
+        - **Interrupt** — the graph suspended at an ``interrupt()`` (a ``__interrupt__`` marker is
+          present). The Review-Queue checkpoint, audit/trace, and admin-store upsert are created
+          here, exactly once per suspension (placing them in the pause node would re-fire them,
+          because the node re-runs its pre-interrupt body on resume). LangGraph has already
+          persisted the suspended workflow state under the run's thread_id.
+        - **Completion / failure** — the merge/deploy and error nodes own their own persistence; the
+          final state is already saved by the checkpointer, so this only shapes the result.
+        """
+        build_state = final_state["build_state"]
+        if final_state.get("__interrupt__"):
+            checkpoint_id = self._on_suspension(run_id, build_state)
+            return BuildWorkflowExecutionResult(
+                run_id=run_id,
+                route_name=final_state.get("route_name", "error_path"),
+                is_interrupted=True,
+                checkpoint_id=checkpoint_id,
+                build_state=build_state,
+            )
+        return BuildWorkflowExecutionResult(
+            run_id=run_id,
+            route_name=final_state.get("route_name", "error_path"),
+            is_interrupted=False,
+            checkpoint_id=None,
+            build_state=build_state,
+        )
+
+    def _on_suspension(self, run_id: str, build_state: BuildState) -> str:
+        """Create the Review-Queue checkpoint + operator surfaces for a paused build run.
+
+        Called once per suspension by ``_finalize_invocation``. The suspended workflow state itself
+        is already persisted by the LangGraph checkpointer under the run's thread_id; this only
+        creates the operator-facing checkpoint, audit/trace entries, and admin-store upsert. Which
+        pause it is — developer tracking vs PR review — is read from the workflow status the pause
+        node set just before it interrupted.
+        """
+        is_pr_review_pause = build_state.workflow_status == WorkflowStatus.WAITING_PR_REVIEW
+        if is_pr_review_pause:
+            pr_link = build_state.pr_url or "PR URL not recorded"
+            checkpoint_id = self._create_checkpoint(
+                build_state=build_state,
+                task_name="build_waiting_pr_review",
+                run_id=run_id,
+                extra_summary=f"PR ready for review: {pr_link}\nReply with: approve | reject_code | reject_requirements",
+            )
+            self._append_audit_entry(
+                build_state,
+                "WAITING_PR_REVIEW",
+                f"Workflow paused awaiting PR review decision. PR: {pr_link}. Checkpoint: {checkpoint_id}",
+            )
+            self._emit_trace_event(
+                run_id,
+                "WORKFLOW_PAUSED_WAITING_PR_REVIEW",
+                "PR_REVIEW",
+                {"checkpoint_id": checkpoint_id, "pr_url": build_state.pr_url},
+            )
+        else:
+            checkpoint_id = self._create_checkpoint(
+                build_state=build_state,
+                task_name="build_waiting_dev",
+                run_id=run_id,
+            )
+            self._append_audit_entry(
+                build_state,
+                "WAITING_DEV",
+                f"Workflow paused awaiting developer PR submission. Checkpoint: {checkpoint_id}",
+            )
+            self._emit_trace_event(
+                run_id,
+                "WORKFLOW_PAUSED_WAITING_DEV",
+                "IMPLEMENTATION",
+                {"checkpoint_id": checkpoint_id},
+            )
+
+        if self._admin_console_store is not None:
+            try:
+                self._admin_console_store.upsert_build_run(build_state)
+            except Exception as store_error:
+                logger.warning("upsert_build_run failed at HITL pause: %s", store_error)
+        return checkpoint_id
+
     # ── Graph nodes ───────────────────────────────────────────────────────────
 
     async def _run_graph_assignment_node(self, state: BuildGraphState) -> dict:
         """Assign a developer to the Jira issue.
 
-        On resume runs (resume_context is set), this node skips service calls and
-        passes through so the graph advances to the correct resume point.
+        Runs once at the start of a run. Native resume continues from the suspended pause node, so
+        this node is never re-entered on resume; the idempotency guard below only guards an explicit
+        re-run of the same thread.
         """
         build_state = state["build_state"]
-        resume_context = state.get("resume_context")
-
-        # On any resume pass-through: skip assignment service (already done).
-        if resume_context is not None:
-            return {}
 
         # Check if assignment service already ran (developer already assigned).
         if build_state.assigned_developer:
@@ -445,7 +547,6 @@ class BuildWorkflowOrchestrator:
         return {
             "build_state": build_state,
             "route_name": "error_path",
-            "is_interrupted": False,
         }
 
     async def _run_graph_planning_node(self, state: BuildGraphState) -> dict:
@@ -455,17 +556,12 @@ class BuildWorkflowOrchestrator:
         substituted so the workflow never stalls at this phase.
         """
         build_state = state["build_state"]
-        resume_context = state.get("resume_context")
 
         # Block progress if assignment already failed.
         if build_state.workflow_status == WorkflowStatus.ERROR:
             return {}
 
-        # On resume pass-through: skip planning (already done).
-        if resume_context is not None:
-            return {}
-
-        # Skip if planning already completed (e.g. multiple graph invocations).
+        # Skip if planning already completed (e.g. an explicit re-run of the same thread).
         if build_state.implementation_plan is not None:
             return {}
 
@@ -542,177 +638,103 @@ class BuildWorkflowOrchestrator:
         return {"build_state": build_state}
 
     async def _run_graph_implementation_tracking_node(self, state: BuildGraphState) -> dict:
-        """Track developer work and pause for HITL when awaiting a PR submission.
+        """Pause for the developer's PR via native ``interrupt()``, then record it on resume.
 
-        Behaviour depends on `resume_context`:
-        - None or unrecognised → First entry or re-entry after `reject_code`.
-          Sets `WAITING_DEV` status and interrupts (pauses) the graph.
-        - "dev_submitted_pr" → Developer has submitted a PR.
-          Records the PR URL and clears the interrupt so the graph advances.
-        - "pr_review_decision" → Resume is targeted at `pr_review`; pass through
-          without interrupting so the graph reaches the correct node.
+        Entered on first run and again on the ``reject_code`` loop-back. It sets ``WAITING_DEV`` and
+        genuinely suspends the graph at ``interrupt()``; the checkpointer persists the suspended
+        state under thread_id == build_run_id. The Review-Queue checkpoint + notification are created
+        once by the caller (``_finalize_invocation``) when it sees the interrupt — placing them here
+        would re-fire them, because the node re-runs its pre-interrupt body on resume. On resume the
+        developer's PR URL is returned from ``interrupt()`` and execution continues to PR review.
         """
         build_state = state["build_state"]
-        resume_context = state.get("resume_context")
 
         # Block if upstream assignment already errored.
         if build_state.workflow_status == WorkflowStatus.ERROR:
-            return {"is_interrupted": False, "route_name": "error_path"}
+            return {"route_name": "error_path"}
 
-        if resume_context == "pr_review_decision":
-            # Pass-through: the resume is destined for pr_review, not here.
-            return {"is_interrupted": False}
-
-        if resume_context == "dev_submitted_pr":
-            # Developer has submitted a PR — record it.
-            pr_url = (state.get("resume_response") or "").strip()
-            build_state.pr_url = pr_url if pr_url else None
-            build_state.pr_submitted_timestamp = self._create_timestamp()
-            build_state.updated_timestamp = self._create_timestamp()
-            self._append_audit_entry(
-                build_state,
-                "PR_SUBMITTED",
-                f"PR URL: {pr_url}",
-            )
-            self._emit_trace_event(
-                state["run_id"],
-                "PR_SUBMITTED",
-                "IMPLEMENTATION",
-                {"pr_url": pr_url},
-            )
-            self._record_log(
-                build_state.intake_ticket_id,
-                LOG_LEVEL_INFO,
-                LOG_EVENT_PR_SUBMITTED,
-                f"Pull request submitted: {pr_url}",
-            )
-            return {
-                "build_state": build_state,
-                "is_interrupted": False,
-                "resume_context": None,
-                "resume_response": None,
-            }
-
-        # First entry (or re-entry from reject_code loop) — pause for developer.
-        checkpoint_id = self._create_checkpoint(
-            build_state=build_state,
-            task_name="build_waiting_dev",
-            run_id=state["run_id"],
-        )
+        # Pause for the developer (set the status the caller reads to build the right checkpoint).
         build_state.workflow_status = WorkflowStatus.WAITING_DEV
         build_state.updated_timestamp = self._create_timestamp()
-        self._append_audit_entry(
-            build_state,
-            "WAITING_DEV",
-            f"Workflow paused awaiting developer PR submission. Checkpoint: {checkpoint_id}",
+        submitted_pr_url = interrupt(
+            {
+                "task": "build_waiting_dev",
+                "jira_issue_id": build_state.jira_issue_id,
+                "intake_ticket_id": build_state.intake_ticket_id,
+            }
         )
+
+        # Reached only on resume — the developer submitted a PR.
+        pr_url = (submitted_pr_url or "").strip()
+        build_state.pr_url = pr_url if pr_url else None
+        build_state.pr_submitted_timestamp = self._create_timestamp()
+        build_state.updated_timestamp = self._create_timestamp()
+        self._append_audit_entry(build_state, "PR_SUBMITTED", f"PR URL: {pr_url}")
         self._emit_trace_event(
             state["run_id"],
-            "WORKFLOW_PAUSED_WAITING_DEV",
+            "PR_SUBMITTED",
             "IMPLEMENTATION",
-            {"checkpoint_id": checkpoint_id},
+            {"pr_url": pr_url},
         )
-        self._persist_build_state(state["run_id"], build_state)
-        if self._admin_console_store is not None:
-            try:
-                self._admin_console_store.upsert_build_run(build_state)
-            except Exception as store_error:
-                logger.warning("upsert_build_run failed at dev pause: %s", store_error)
-
-        return {
-            "build_state": build_state,
-            "is_interrupted": True,
-            "interruption_checkpoint_id": checkpoint_id,
-            "resume_context": None,
-            "resume_response": None,
-        }
+        self._record_log(
+            build_state.intake_ticket_id,
+            LOG_LEVEL_INFO,
+            LOG_EVENT_PR_SUBMITTED,
+            f"Pull request submitted: {pr_url}",
+        )
+        return {"build_state": build_state}
 
     async def _run_graph_pr_review_node(self, state: BuildGraphState) -> dict:
-        """Pause the workflow for a human PR reviewer, or record their decision on resume.
+        """Pause for a human PR reviewer via native ``interrupt()``, then record their decision.
 
-        Behaviour depends on `resume_context`:
-        - None → First entry after dev submitted PR.
-          Sets `WAITING_PR_REVIEW` status and interrupts the graph.
-        - "pr_review_decision" → Reviewer has responded.
-          Parses the decision, sets `route_name`, and clears the interrupt.
+        Sets ``WAITING_PR_REVIEW`` and suspends the graph at ``interrupt()`` (the caller creates the
+        Review-Queue checkpoint once per suspension). On resume the reviewer's decision is returned
+        from ``interrupt()`` and mapped to a route: ``approve`` → merge, ``reject_code`` → loop back
+        to developer tracking, ``reject_requirements`` (or anything unknown) → error.
         """
         build_state = state["build_state"]
-        resume_context = state.get("resume_context")
 
-        if resume_context == "pr_review_decision":
-            # Record the reviewer's decision.
-            raw_decision = (state.get("resume_response") or "").strip().lower()
-            build_state.pr_review_decision = raw_decision
-            build_state.pr_review_timestamp = self._create_timestamp()
-            build_state.updated_timestamp = self._create_timestamp()
-            self._append_audit_entry(
-                build_state,
-                "PR_REVIEW_DECISION",
-                f"Decision: {raw_decision}",
-            )
-            self._emit_trace_event(
-                state["run_id"],
-                "PR_REVIEW_DECISION",
-                "PR_REVIEW",
-                {"decision": raw_decision},
-            )
-            self._record_log(
-                build_state.intake_ticket_id,
-                LOG_LEVEL_SUCCESS if raw_decision == "approve" else LOG_LEVEL_WARNING,
-                LOG_EVENT_PR_REVIEWED,
-                f"PR review decision: {raw_decision}",
-            )
-
-            if raw_decision == "approve":
-                determined_route = "merge_path"
-            elif raw_decision == "reject_code":
-                determined_route = "reject_code_path"
-            elif raw_decision == "reject_requirements":
-                determined_route = "reject_requirements_path"
-            else:
-                determined_route = "error_path"
-
-            return {
-                "build_state": build_state,
-                "route_name": determined_route,
-                "is_interrupted": False,
-                "resume_context": None,
-                "resume_response": None,
-            }
-
-        # First entry — pause for PR review.
-        pr_link = build_state.pr_url or "PR URL not recorded"
-        checkpoint_id = self._create_checkpoint(
-            build_state=build_state,
-            task_name="build_waiting_pr_review",
-            run_id=state["run_id"],
-            extra_summary=f"PR ready for review: {pr_link}\nReply with: approve | reject_code | reject_requirements",
-        )
+        # Pause for review (set the status the caller reads to build the right checkpoint).
         build_state.workflow_status = WorkflowStatus.WAITING_PR_REVIEW
         build_state.updated_timestamp = self._create_timestamp()
-        self._append_audit_entry(
-            build_state,
-            "WAITING_PR_REVIEW",
-            f"Workflow paused awaiting PR review decision. PR: {pr_link}. Checkpoint: {checkpoint_id}",
+        reviewer_decision = interrupt(
+            {
+                "task": "build_waiting_pr_review",
+                "pr_url": build_state.pr_url,
+                "jira_issue_id": build_state.jira_issue_id,
+                "options": ["approve", "reject_code", "reject_requirements"],
+            }
         )
+
+        # Reached only on resume — record the reviewer's decision.
+        raw_decision = (reviewer_decision or "").strip().lower()
+        build_state.pr_review_decision = raw_decision
+        build_state.pr_review_timestamp = self._create_timestamp()
+        build_state.updated_timestamp = self._create_timestamp()
+        self._append_audit_entry(build_state, "PR_REVIEW_DECISION", f"Decision: {raw_decision}")
         self._emit_trace_event(
             state["run_id"],
-            "WORKFLOW_PAUSED_WAITING_PR_REVIEW",
+            "PR_REVIEW_DECISION",
             "PR_REVIEW",
-            {"checkpoint_id": checkpoint_id, "pr_url": build_state.pr_url},
+            {"decision": raw_decision},
         )
-        self._persist_build_state(state["run_id"], build_state)
-        if self._admin_console_store is not None:
-            try:
-                self._admin_console_store.upsert_build_run(build_state)
-            except Exception as store_error:
-                logger.warning("upsert_build_run failed at PR review pause: %s", store_error)
+        self._record_log(
+            build_state.intake_ticket_id,
+            LOG_LEVEL_SUCCESS if raw_decision == "approve" else LOG_LEVEL_WARNING,
+            LOG_EVENT_PR_REVIEWED,
+            f"PR review decision: {raw_decision}",
+        )
 
-        return {
-            "build_state": build_state,
-            "is_interrupted": True,
-            "interruption_checkpoint_id": checkpoint_id,
-        }
+        if raw_decision == "approve":
+            determined_route = "merge_path"
+        elif raw_decision == "reject_code":
+            determined_route = "reject_code_path"
+        elif raw_decision == "reject_requirements":
+            determined_route = "reject_requirements_path"
+        else:
+            determined_route = "error_path"
+
+        return {"build_state": build_state, "route_name": determined_route}
 
     async def _run_graph_merge_deploy_node(self, state: BuildGraphState) -> dict:
         """Merge the PR and deploy to ACA when a deployment service is configured.
@@ -790,7 +812,6 @@ class BuildWorkflowOrchestrator:
             LOG_EVENT_DEPLOYED,
             deploy_detail,
         )
-        self._persist_build_state(state["run_id"], build_state)
         if self._admin_console_store is not None:
             try:
                 self._admin_console_store.upsert_build_run(build_state)
@@ -851,7 +872,6 @@ class BuildWorkflowOrchestrator:
             "ERROR",
             f"Workflow terminated on {route_name}.",
         )
-        self._persist_build_state(state["run_id"], build_state)
         if self._admin_console_store is not None:
             try:
                 self._admin_console_store.upsert_build_run(build_state)
@@ -899,26 +919,13 @@ class BuildWorkflowOrchestrator:
             )
             return f"checkpoint_{uuid4().hex[:12]}"
 
-    def _persist_build_state(self, run_id: str, build_state: BuildState) -> None:
-        """Persist `BuildState` to the external checkpointer — always non-fatal."""
-        try:
-            build_state.updated_timestamp = self._create_timestamp()
-            self._state_checkpointer.save_state(run_id, build_state.model_dump())
-        except Exception as persist_error:
-            logger.warning(
-                "Failed to persist build state for run_id=%s: %s", run_id, persist_error
-            )
+    def _build_thread_config(self, run_id: str) -> dict[str, Any]:
+        """Scope a graph invocation to one run's checkpointer thread (thread_id == build_run_id).
 
-    def _build_result_from_state(self, final_state: dict) -> BuildWorkflowExecutionResult:
-        """Construct a `BuildWorkflowExecutionResult` from the final LangGraph state."""
-        build_state = final_state["build_state"]
-        return BuildWorkflowExecutionResult(
-            run_id=final_state.get("run_id", ""),
-            route_name=final_state.get("route_name", "error_path"),
-            is_interrupted=final_state.get("is_interrupted", False),
-            checkpoint_id=final_state.get("interruption_checkpoint_id"),
-            build_state=build_state,
-        )
+        Passed to every ``ainvoke`` so the LangGraph checkpointer persists and correlates the build
+        state under the run identifier, enabling native suspend/resume.
+        """
+        return {"configurable": {"thread_id": run_id}}
 
     def _append_audit_entry(
         self, build_state: BuildState, event_name: str, details: str
