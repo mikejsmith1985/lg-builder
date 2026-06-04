@@ -248,6 +248,32 @@ def test_full_config_round_trip_persists_github_connection():
         assert restored_config.github == config.github
 
 
+def test_full_config_round_trip_persists_langfuse_connection():
+    """GIVEN Langfuse observability credentials WHEN saved and loaded THEN they survive — guards the
+    store-gotcha where the missing langfuse_json column made Observability always read back
+    'not configured' even though the keys were saved."""
+    from admin_console_models import LangfuseConfig
+
+    with tempfile.TemporaryDirectory() as temporary_directory:
+        store = AdminConsoleStore(database_path=f"{temporary_directory}/admin.sqlite3")
+        config = AdminConsoleConfig(
+            config_id="default",
+            config_name="cfg",
+            langfuse=LangfuseConfig(
+                is_enabled=True,
+                public_key="pk-lf-123",
+                secret_key="sk-lf-456",
+                host="https://cloud.langfuse.com",
+            ),
+        )
+
+        store.upsert_full_config(config)
+        restored_config = store.get_active_config()
+
+        assert restored_config is not None
+        assert restored_config.langfuse == config.langfuse
+
+
 def test_full_config_round_trip_persists_custom_templates_and_close_settings():
     """GIVEN custom templates and close-on-production settings WHEN saved and loaded THEN both
     survive — guards the bug where these sections were silently dropped by the store."""

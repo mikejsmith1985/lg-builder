@@ -22,6 +22,7 @@ from admin_console_models import (
     FieldMappingConfig,
     GitHubConnectionConfig,
     JiraConnectionConfig,
+    LangfuseConfig,
     NotificationChannelConfig,
     ProductionWorkflowConfig,
     RuntimeExperienceConfig,
@@ -161,6 +162,7 @@ class AdminConsoleStore:
                     channels_json TEXT NOT NULL,
                     custom_templates_json TEXT,
                     servicenow_close_json TEXT,
+                    langfuse_json TEXT,
                     created_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL
                 )
@@ -321,6 +323,10 @@ class AdminConsoleStore:
             # column and would silently drop the section on save without this migration.
             if "github_json" not in configured_columns:
                 database_connection.execute("ALTER TABLE full_config ADD COLUMN github_json TEXT")
+            # Langfuse observability credentials; older DBs lack this column and would silently drop
+            # the section on save — so the Observability page always read back "not configured".
+            if "langfuse_json" not in configured_columns:
+                database_connection.execute("ALTER TABLE full_config ADD COLUMN langfuse_json TEXT")
             # Migrate build/production run tables to add resume_pending columns (Phase 5).
             # Uses PRAGMA rather than try/except so the migration is idempotent on all SQLite versions.
             for migration_column in ("resume_pending_context", "resume_pending_response"):
@@ -923,6 +929,7 @@ class AdminConsoleStore:
         channels_json = json.dumps([asdict(channel) for channel in config.notification_channels])
         custom_templates_json = json.dumps(list(config.custom_templates))
         servicenow_close_json = json.dumps(asdict(config.servicenow_close)) if config.servicenow_close else None
+        langfuse_json = json.dumps(asdict(config.langfuse)) if config.langfuse else None
         with closing(sqlite3.connect(self.database_path)) as database_connection:
             database_connection.execute(
                 """
@@ -930,10 +937,10 @@ class AdminConsoleStore:
                     config_id, config_name, is_active,
                     servicenow_json, jira_json, github_json, runner_json,
                     validation_json, runtime_json, workflow_blueprint_json, channels_json,
-                    custom_templates_json, servicenow_close_json,
+                    custom_templates_json, servicenow_close_json, langfuse_json,
                     created_at, updated_at
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(config_id) DO UPDATE SET
                     config_name = excluded.config_name,
                     is_active = excluded.is_active,
@@ -947,6 +954,7 @@ class AdminConsoleStore:
                     channels_json = excluded.channels_json,
                     custom_templates_json = excluded.custom_templates_json,
                     servicenow_close_json = excluded.servicenow_close_json,
+                    langfuse_json = excluded.langfuse_json,
                     updated_at = excluded.updated_at
                 """,
                 (
@@ -963,6 +971,7 @@ class AdminConsoleStore:
                     channels_json,
                     custom_templates_json,
                     servicenow_close_json,
+                    langfuse_json,
                     now_iso,
                     now_iso,
                 ),
@@ -977,7 +986,7 @@ class AdminConsoleStore:
                 SELECT config_id, config_name, is_active,
                        servicenow_json, jira_json, github_json, runner_json,
                        validation_json, runtime_json, workflow_blueprint_json, channels_json,
-                       custom_templates_json, servicenow_close_json
+                       custom_templates_json, servicenow_close_json, langfuse_json
                 FROM full_config
                 WHERE is_active = 1
                 ORDER BY updated_at DESC
@@ -996,7 +1005,7 @@ class AdminConsoleStore:
                 SELECT config_id, config_name, is_active,
                        servicenow_json, jira_json, github_json, runner_json,
                        validation_json, runtime_json, workflow_blueprint_json, channels_json,
-                       custom_templates_json, servicenow_close_json
+                       custom_templates_json, servicenow_close_json, langfuse_json
                 FROM full_config
                 ORDER BY updated_at DESC
                 """
@@ -1019,6 +1028,7 @@ class AdminConsoleStore:
             channels_json,
             custom_templates_json,
             servicenow_close_json,
+            langfuse_json,
         ) = row
         servicenow = (
             ServiceNowConnectionConfig.from_dict(json.loads(servicenow_json)) if servicenow_json else None
@@ -1043,6 +1053,7 @@ class AdminConsoleStore:
             if servicenow_close_json
             else ServiceNowCloseConfig()
         )
+        langfuse = LangfuseConfig.from_dict(json.loads(langfuse_json)) if langfuse_json else None
         return AdminConsoleConfig(
             config_id=config_id,
             config_name=config_name,
@@ -1057,6 +1068,7 @@ class AdminConsoleStore:
             notification_channels=channels,
             custom_templates=custom_templates,
             servicenow_close=servicenow_close,
+            langfuse=langfuse,
         )
 
     # ── Field mapping configuration methods ───────────────────────────────────
