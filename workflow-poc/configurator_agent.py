@@ -176,6 +176,11 @@ class ConfiguratorAgent:
                         tool_output = execute_configurator_tool(
                             content_block["name"], content_block.get("input", {}), store
                         )
+                        # Surface the tool's result to the UI as well as to the model. The
+                        # authoring split-view listens for this so a drafted playbook/agent
+                        # appears live in the right-pane preview ("describe → see it → approve")
+                        # — the operator no longer has to re-type what Flowbot just composed.
+                        yield _sse("tool_result", {"name": content_block["name"], "result": tool_output})
                         tool_result_blocks.append(
                             {
                                 "type": "tool_result",

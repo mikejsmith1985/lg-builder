@@ -17,6 +17,21 @@ export interface ChatMessage {
   tools?: string[];
 }
 
+/** Which authoring surface the split-view composer is bound to (null = not authoring). */
+export type AuthoringTarget = 'playbook' | 'agent';
+
+/**
+ * A live draft Flowbot produced via a tool, surfaced to the authoring split-view so the
+ * right-pane composer can auto-populate ("describe → see it → approve"). The `nonce`
+ * changes on every new draft so a composer effect can apply each one exactly once.
+ */
+export interface DraftSignal {
+  kind: AuthoringTarget;
+  /** Raw parsed tool result (shape depends on kind). */
+  data: Record<string, unknown>;
+  nonce: number;
+}
+
 /** Stored per-user in localStorage — the key is obfuscation-only (base64), not encryption. */
 export interface UserConfig {
   provider: string;
@@ -53,6 +68,14 @@ interface ChatContextValue {
   messages: ChatMessage[];
   isStreaming: boolean;
   sendMessage: (text: string) => Promise<void>;
+  /** Non-null when a page has opened the split authoring view (Flowbot beside a composer). */
+  authoringTarget: AuthoringTarget | null;
+  /** Open the split authoring view bound to a surface — Flowbot docks beside the composer. */
+  openAuthoring: (target: AuthoringTarget) => void;
+  /** Close the split authoring view (returns Flowbot to its floating launcher). */
+  closeAuthoring: () => void;
+  /** The most recent draft Flowbot produced via a tool, for the composer to auto-populate from. */
+  draftSignal: DraftSignal | null;
   /** null = no user selected yet; string = selected team member name */
   currentUser: string | null;
   /** True when no user is selected — Flowbot shows the user picker first. */
@@ -80,6 +103,19 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [isStreaming, setIsStreaming] = useState(false);
   const sessionIdRef = useRef<string | null>(null);
+
+  // Split authoring view: a page opens it (Flowbot beside a composer); draftSignal carries
+  // the latest tool-produced draft so the composer can auto-populate from what Flowbot said.
+  const [authoringTarget, setAuthoringTarget] = useState<AuthoringTarget | null>(null);
+  const [draftSignal, setDraftSignal] = useState<DraftSignal | null>(null);
+  const draftNonceRef = useRef(0);
+
+  const openAuthoring = useCallback((target: AuthoringTarget) => {
+    setAuthoringTarget(target);
+  }, []);
+  const closeAuthoring = useCallback(() => {
+    setAuthoringTarget(null);
+  }, []);
 
   // User selection — persisted in localStorage across sessions.
   const [currentUser, setCurrentUser] = useState<string | null>(
@@ -157,11 +193,38 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
     });
   }, []);
 
+  // Map a streamed tool result into a draft signal the authoring composer can apply.
+  // Only the draft/create tools carry a usable preview payload; everything else is ignored.
+  const emitDraftFromToolResult = useCallback((name: string, result: string) => {
+    let parsed: Record<string, unknown>;
+    try {
+      parsed = JSON.parse(result) as Record<string, unknown>;
+    } catch {
+      return; // Non-JSON tool results (plain status strings) carry no draft.
+    }
+    let kind: AuthoringTarget | null = null;
+    if ((name === 'draft_playbook' || name === 'save_playbook') && (parsed.draft || parsed.saved)) {
+      kind = 'playbook';
+    } else if (name === 'create_agent' && parsed.created_agent_id) {
+      kind = 'agent';
+    }
+    if (!kind) return;
+    draftNonceRef.current += 1;
+    setDraftSignal({ kind, data: parsed, nonce: draftNonceRef.current });
+  }, []);
+
   const handleFrame = useCallback(
     (frame: string) => {
       const dataLine = frame.split('\n').find((line) => line.startsWith('data:'));
       if (!dataLine) return;
-      let event: { type: string; text?: string; name?: string; message?: string; session_id?: string };
+      let event: {
+        type: string;
+        text?: string;
+        name?: string;
+        message?: string;
+        session_id?: string;
+        result?: string;
+      };
       try {
         event = JSON.parse(dataLine.slice('data:'.length).trim());
       } catch {
@@ -173,11 +236,13 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
         appendToAssistant(event.text);
       } else if (event.type === 'tool' && event.name) {
         noteToolUse(event.name);
+      } else if (event.type === 'tool_result' && event.name && typeof event.result === 'string') {
+        emitDraftFromToolResult(event.name, event.result);
       } else if (event.type === 'error' && event.message) {
         appendToAssistant(`\n\n⚠️ ${event.message}`);
       }
     },
-    [appendToAssistant, noteToolUse],
+    [appendToAssistant, noteToolUse, emitDraftFromToolResult],
   );
 
   const sendMessage = useCallback(
@@ -231,6 +296,10 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
     messages,
     isStreaming,
     sendMessage,
+    authoringTarget,
+    openAuthoring,
+    closeAuthoring,
+    draftSignal,
     currentUser,
     isSelectingUser,
     isOnboarding,

@@ -9,7 +9,14 @@ import ChatWidget from './ChatWidget';
 import ChatPanel from './ChatPanel';
 
 export default function ChatContainer() {
-  const { dockMode, isOnboarding } = useChat();
+  const { dockMode, isOnboarding, authoringTarget } = useChat();
+
+  // While a page hosts the split authoring view, that page renders its own embedded
+  // ChatPanel beside the composer — so the global container steps aside to avoid a
+  // duplicate Flowbot surface.
+  if (authoringTarget) {
+    return null;
+  }
 
   if (dockMode === 'closed') {
     return <ChatWidget />;

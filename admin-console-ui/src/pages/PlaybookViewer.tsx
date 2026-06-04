@@ -8,6 +8,8 @@
 import { useEffect, useState } from 'react';
 import { getPlaybooks, getAgents, draftPlaybook, createPlaybook, deletePlaybook, runPlaybook, runPlaybookLive } from '../api/client';
 import type { Playbook, PlaybookNode, AgentRecord, PlaybookDraftInput, PlaybookRun } from '../types';
+import { useOptionalChat, type DraftSignal } from '../contexts/ChatContext';
+import ChatPanel from '../components/chat/ChatPanel';
 
 // ── Run trace (monitoring view) ─────────────────────────────────────────────
 
@@ -150,10 +152,13 @@ function PlaybookGraph({ playbook }: { playbook: Playbook }) {
 /** Compose a new playbook from ordered worker agents, preview the generated graph, then save it. */
 function PlaybookComposer({
   initial,
+  draftSignal,
   onSaved,
   onCancel,
 }: {
   initial?: PlaybookDraftInput;
+  /** A draft Flowbot produced in the side chat — applied to the form so the operator sees it live. */
+  draftSignal?: DraftSignal | null;
   onSaved: (saved: Playbook) => void;
   onCancel: () => void;
 }) {
@@ -176,6 +181,20 @@ function PlaybookComposer({
       }
     })();
   }, []);
+
+  // When Flowbot drafts a playbook in the side chat, pull it into the form (the "describe →
+  // see it → approve" loop). Keyed on the signal nonce so each draft is applied exactly once.
+  useEffect(() => {
+    if (!draftSignal || draftSignal.kind !== 'playbook') return;
+    const data = draftSignal.data;
+    if (typeof data.name === 'string') setName(data.name);
+    if (typeof data.trigger === 'string') setTrigger(data.trigger);
+    if (typeof data.description === 'string') setDescription(data.description);
+    if (Array.isArray(data.steps)) setSteps(data.steps.filter((step): step is string => typeof step === 'string'));
+    // A fresh draft invalidates any previously generated preview below.
+    setDraft(null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [draftSignal?.nonce]);
 
   const inputClass =
     'w-full px-3 py-2 rounded-lg text-sm bg-gray-800 border border-gray-700 text-gray-100 focus:outline-none focus:ring-2 focus:ring-cyan-500';
@@ -310,10 +329,21 @@ export default function PlaybookViewer() {
   // When set, the composer opens pre-filled (a blank "New playbook" leaves this undefined; a
   // "Duplicate" fills it from an existing playbook so it becomes an editable jump-off point).
   const [composerInitial, setComposerInitial] = useState<PlaybookDraftInput | undefined>(undefined);
+  // Flowbot becomes a primary authoring tool here: opening the composer docks Flowbot beside it
+  // (a split view) and any playbook it drafts flows into the form via draftSignal. Optional so the
+  // page still renders (composer inline) when mounted without a ChatProvider, e.g. in unit tests.
+  const chat = useOptionalChat();
+  const draftSignal: DraftSignal | null = chat?.draftSignal ?? null;
 
   function openComposer(initial?: PlaybookDraftInput) {
     setComposerInitial(initial);
     setIsComposing(true);
+    chat?.openAuthoring('playbook');
+  }
+
+  function closeComposer() {
+    setIsComposing(false);
+    chat?.closeAuthoring();
   }
 
   /** Pre-fill the composer from an existing playbook's steps — "use as a template" / replicate it. */
@@ -464,12 +494,14 @@ export default function PlaybookViewer() {
 
           {/* Composer, or the selected playbook detail + graph. */}
           <section className="flex-1 min-w-0">
-            {isComposing ? (
+            {isComposing && !chat ? (
+              // No ChatProvider (e.g. unit tests) — render the composer inline, no split.
               <PlaybookComposer
                 initial={composerInitial}
-                onCancel={() => setIsComposing(false)}
+                draftSignal={draftSignal}
+                onCancel={closeComposer}
                 onSaved={async (saved) => {
-                  setIsComposing(false);
+                  closeComposer();
                   await loadPlaybooks(saved.playbookId);
                 }}
               />
@@ -526,6 +558,44 @@ export default function PlaybookViewer() {
               <div className="text-sm text-gray-400">No playbooks are registered yet.</div>
             )}
           </section>
+        </div>
+      )}
+
+      {/* Split authoring view: Flowbot on the left composes the playbook; the form/preview on the
+          right fills in live as it drafts. Only when a ChatProvider is present (the real app). */}
+      {isComposing && chat && (
+        <div className="fixed inset-0 z-50 bg-gray-950 flex">
+          <div className="hidden md:block w-[400px] shrink-0 h-full border-r border-gray-800">
+            <ChatPanel />
+          </div>
+          <div className="flex-1 h-full overflow-y-auto">
+            <div className="max-w-3xl mx-auto p-6 space-y-4">
+              <div className="flex items-start justify-between gap-3">
+                <div>
+                  <h1 className="text-lg font-semibold text-gray-50">Author a playbook with Flowbot</h1>
+                  <p className="text-sm text-gray-400 mt-0.5">
+                    Describe the flow to Flowbot on the left — what it drafts appears here. Tweak the
+                    steps, preview the graph, then approve it into the library.
+                  </p>
+                </div>
+                <button
+                  onClick={closeComposer}
+                  className="shrink-0 text-sm px-3 py-1.5 rounded-lg border border-gray-700 text-gray-300 hover:border-gray-500"
+                >
+                  Close
+                </button>
+              </div>
+              <PlaybookComposer
+                initial={composerInitial}
+                draftSignal={draftSignal}
+                onCancel={closeComposer}
+                onSaved={async (saved) => {
+                  closeComposer();
+                  await loadPlaybooks(saved.playbookId);
+                }}
+              />
+            </div>
+          </div>
         </div>
       )}
     </div>

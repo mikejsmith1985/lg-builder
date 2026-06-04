@@ -264,6 +264,7 @@ def execute_configurator_tool(
                     "saved": False,
                     "name": draft.name,
                     "trigger": draft.trigger,
+                    "description": draft.description,
                     "steps": steps,
                     "note": "Draft only — show this to the operator and get explicit approval before save_playbook.",
                 }

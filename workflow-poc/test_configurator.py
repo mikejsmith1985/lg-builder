@@ -132,6 +132,8 @@ async def test_agent_streams_text_runs_tool_then_finishes():
     assert "Applying the approval template" in joined
     assert "Done — the approval workflow is set up." in joined
     assert '"type": "tool"' in joined and "apply_workflow_template" in joined
+    # The tool's RESULT is streamed too (so the authoring split-view can react to a draft).
+    assert '"type": "tool_result"' in joined
     assert frames[-1].strip().endswith('{"type": "done"}')
 
     # The tool actually ran against the store.
