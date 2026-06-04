@@ -28,6 +28,7 @@ TOOL_LIST_WORKFLOW_TEMPLATES = "list_workflow_templates"
 TOOL_APPLY_WORKFLOW_TEMPLATE = "apply_workflow_template"
 TOOL_LIST_AGENTS = "list_agents"
 TOOL_CREATE_AGENT = "create_agent"
+TOOL_LIST_PLAYBOOKS = "list_playbooks"
 TOOL_DRAFT_PLAYBOOK = "draft_playbook"
 TOOL_SAVE_PLAYBOOK = "save_playbook"
 
@@ -79,8 +80,13 @@ CONFIGURATOR_TOOLS: list[dict[str, Any]] = [
         },
     },
     {
+        "name": TOOL_LIST_PLAYBOOKS,
+        "description": "List the registered playbooks (id, name, kind/source, trigger, and their worker steps). Read these as context: when building an agent, shape it to fit a playbook's expectations; when drafting a playbook, see what already exists.",
+        "input_schema": {"type": "object", "properties": {}},
+    },
+    {
         "name": TOOL_DRAFT_PLAYBOOK,
-        "description": "Draft (preview) a new playbook from an ordered list of worker agents, WITHOUT saving it. Use list_agents first to pick real worker ids. Returns the draft's steps for you and the operator to review. Always draft and get the operator's approval before saving.",
+        "description": "Draft (preview) a new playbook from an ordered list of worker agents, WITHOUT saving it. Use list_agents first to pick real worker ids. If a step references an agent that doesn't exist yet, this returns the missing ids so you can offer to create them (create_agent) and re-draft — authoring a playbook discovers the agents it needs. Always draft and get the operator's approval before saving.",
         "input_schema": {
             "type": "object",
             "properties": {
@@ -217,7 +223,36 @@ def execute_configurator_tool(
                 {"created_agent_id": new_agent.agent_id, "name": new_agent.name, "kind": new_agent.kind}
             )
 
+        if tool_name == TOOL_LIST_PLAYBOOKS:
+            return json.dumps(
+                [
+                    {
+                        "playbook_id": playbook.playbook_id,
+                        "name": playbook.name,
+                        "source": playbook.source,
+                        "trigger": playbook.trigger,
+                        "steps": [node.agent_id for node in playbook.graph_spec.nodes if node.agent_id],
+                    }
+                    for playbook in store.list_playbooks()
+                ]
+            )
+
         if tool_name == TOOL_DRAFT_PLAYBOOK:
+            # Gap detection: if a step names an agent that doesn't exist yet, surface it so the
+            # assistant can offer to create it inline rather than just failing. Authoring a playbook
+            # discovers the agents it needs — the cross-reference lives here, not in a stored link.
+            requested_steps = [str(step) for step in (tool_input.get("worker_agent_ids") or [])]
+            known_agent_ids = {record.agent_id for record in store.list_agent_records()}
+            missing_agents = [agent_id for agent_id in requested_steps if agent_id not in known_agent_ids]
+            if missing_agents:
+                return json.dumps(
+                    {
+                        "draft": False,
+                        "missing_agents": missing_agents,
+                        "message": "These steps reference agents that don't exist yet. Offer to create "
+                        "them with create_agent (shaped to fit this flow), then draft again.",
+                    }
+                )
             try:
                 draft = _build_playbook_from_tool_input(tool_input, store)
             except ValueError as build_error:

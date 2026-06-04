@@ -244,3 +244,39 @@ def test_draft_playbook_tool_rejects_a_watcher_step():
         store,
     )
     assert "Could not draft" in result
+
+
+# ── Agents <-> Playbooks cross-referencing (authoring-time, advisory) ──────────
+
+
+def test_list_playbooks_tool_returns_the_library_as_context():
+    """GIVEN a seeded store WHEN listing playbooks via the tool THEN Playbook #1 + its steps return."""
+    from configurator_tools import TOOL_LIST_PLAYBOOKS
+
+    store = _temp_store()
+    result = json.loads(execute_configurator_tool(TOOL_LIST_PLAYBOOKS, {}, store))
+    by_id = {entry["playbook_id"]: entry for entry in result}
+    assert "playbook_1_sdlc" in by_id
+    assert "worker_intake" in by_id["playbook_1_sdlc"]["steps"]  # Flowbot can see a playbook's agents
+
+
+def test_draft_playbook_gap_detection_surfaces_missing_agents():
+    """GIVEN a step that references a non-existent agent THEN the gap is surfaced (not a flat reject).
+
+    This is the cross-reference: authoring a playbook discovers the agents it needs, so the assistant
+    can offer to create them inline instead of just failing.
+    """
+    from configurator_tools import TOOL_DRAFT_PLAYBOOK
+
+    store = _temp_store()
+    result = json.loads(
+        execute_configurator_tool(
+            TOOL_DRAFT_PLAYBOOK,
+            {"name": "DoD flow", "trigger": "run me", "worker_agent_ids": ["worker_validator", "worker_dod_gate"]},
+            store,
+        )
+    )
+    assert result["draft"] is False
+    assert result["missing_agents"] == ["worker_dod_gate"]
+    # Nothing was saved.
+    assert all(p.playbook_id != "DoD flow" for p in store.list_playbooks())

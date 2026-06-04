@@ -352,7 +352,11 @@ Product Owner pause).
 **worker agents** as ordered steps. Click **Preview** to generate the flow's graph, review
 it, and **Approve & save to library** — saving is gated behind that human approval, and the
 graph is built only from real registered workers (nothing is freeform). Flowbot can also
-draft a playbook for you in plain English and save it once you approve. Generated playbooks
+draft a playbook for you in plain English and save it once you approve. If the flow you describe
+needs an agent that doesn't exist yet, Flowbot notices the gap and offers to **create that agent
+inline** (shaped to fit the flow) before drafting — authoring a playbook discovers the agents it
+needs. There is **no stored playbook→agent link**: at runtime the Supervisor routes to agents by
+their description, so playbooks and agents stay independent. Generated playbooks
 can be deleted; built-ins (Playbook #1) are protected. Generated playbooks are linear
 sequences for now; branching flows like Playbook #1 stay built-in until generation widens.
 
@@ -375,7 +379,9 @@ own agents, **delete** custom ones (built-ins are protected — the Supervisor r
 them), and **Test** an agent on a sample input. Offline testing currently covers the
 Definition-of-Ready validator and the gap-question generator (no credentials needed);
 connector-backed agents become testable when their live execution lands. Flowbot can also
-create agents for you in plain English ("add a worker that drafts release notes").
+create agents for you in plain English ("add a worker that drafts release notes"), and when the
+agent is meant to fit an existing flow you can point Flowbot at a playbook — it shapes the new
+agent's inputs/outputs and description to match where that playbook invokes it.
 
 ### User Guide (`/guide`)
 
