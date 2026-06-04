@@ -40,8 +40,6 @@ import type {
   StartProductionRunPayload,
   ResumeProductionRunPayload,
   ProductionWorkflowConfig,
-  WorkflowFullDefinitionPayload,
-  WorkflowTemplate,
   ServiceNowCloseConfig,
   PipelineWorkItem,
   PipelineEvent,
@@ -505,17 +503,10 @@ function mapActionStepFromApi(raw: Record<string, unknown>): ActionStep {
   };
 }
 
-/** Maps one composable action step from our TypeScript interface to the API's snake_case shape */
-function mapActionStepToApi(step: ActionStep): Record<string, unknown> {
-  return {
-    instance_id: step.instanceId,
-    action_kind: step.actionKind,
-    connector: step.connector,
-    config: step.config ?? {},
-  };
-}
-
-/** Maps workflow blueprint config from API snake_case shape to TypeScript interface */
+/** Maps workflow blueprint config from API snake_case shape to TypeScript interface.
+ *  Read-only: GET /config still returns the (now-frozen) Playbook #1 blueprint so monitoring
+ *  views and the runtime keep a consistent picture. The author-facing write path was removed
+ *  when the workflow builder was stripped. */
 function mapWorkflowBlueprintFromApi(raw: Record<string, unknown>): WorkflowBlueprintConfig {
   return {
     pipelineSteps: Array.isArray(raw['pipeline_steps'])
@@ -531,18 +522,6 @@ function mapWorkflowBlueprintFromApi(raw: Record<string, unknown>): WorkflowBlue
     actionSteps: Array.isArray(raw['action_steps'])
       ? (raw['action_steps'] as Record<string, unknown>[]).map(mapActionStepFromApi)
       : [],
-  };
-}
-
-/** Maps workflow blueprint config from TypeScript interface to API snake_case shape */
-function mapWorkflowBlueprintToApi(config: WorkflowBlueprintConfig): Record<string, unknown> {
-  return {
-    pipeline_steps: config.pipelineSteps,
-    is_not_ready_path_enabled: config.isNotReadyPathEnabled,
-    ready_path_steps: config.readyPathSteps,
-    not_ready_path_steps: config.notReadyPathSteps,
-    // Only send action_steps when present; omitting lets the backend derive them from ready_path_steps.
-    ...(config.actionSteps ? { action_steps: config.actionSteps.map(mapActionStepToApi) } : {}),
   };
 }
 
@@ -830,71 +809,9 @@ function mapServiceNowCloseFromApi(raw: Record<string, unknown>): ServiceNowClos
   };
 }
 
-/** Serializes the camelCase close-on-production settings into the snake_case API shape. */
-function mapServiceNowCloseToApi(close: ServiceNowCloseConfig): Record<string, unknown> {
-  return {
-    jira_done_statuses: close.jiraDoneStatuses,
-    snow_close_state: close.snowCloseState,
-    snow_close_code: close.snowCloseCode,
-    close_comment: close.closeComment,
-  };
-}
-
 /** Retrieves the full admin console configuration, including all sub-sections */
 export async function getAdminConfig(): Promise<AdminConsoleConfig> {
   const response = await httpClient.get<Record<string, unknown>>('/config');
-  return mapFullConfigFromApi(response.data);
-}
-
-// ── Workflow template gallery API ───────────────────────────────────────────
-
-/** Maps a snake_case WorkflowTemplateResponse card into the camelCase WorkflowTemplate shape. */
-function mapWorkflowTemplateFromApi(raw: Record<string, unknown>): WorkflowTemplate {
-  return {
-    templateId: String(raw['template_id'] ?? ''),
-    name: String(raw['name'] ?? ''),
-    category: String(raw['category'] ?? ''),
-    description: String(raw['description'] ?? ''),
-    icon: String(raw['icon'] ?? ''),
-    isBuiltin: Boolean(raw['is_builtin'] ?? true),
-  };
-}
-
-/** Lists the pre-built workflow templates shown in the Template Gallery. */
-export async function getWorkflowTemplates(): Promise<WorkflowTemplate[]> {
-  return callWithMockFallback(
-    async () => {
-      const response = await httpClient.get<Record<string, unknown>[]>('/config/workflow-templates');
-      return response.data.map(mapWorkflowTemplateFromApi);
-    },
-    [],
-  );
-}
-
-/** Applies a template to the active configuration and returns the merged config so the
- *  Workflow Builder can refresh its draft immediately. Operator credentials are preserved. */
-/** Saves the current active configuration as a named custom template and returns the new entry. */
-export async function saveCustomTemplate(
-  name: string,
-  description: string,
-  icon: string,
-): Promise<WorkflowTemplate> {
-  const response = await httpClient.post<Record<string, unknown>>(
-    '/config/workflow-templates/custom',
-    { name, description, icon },
-  );
-  return mapWorkflowTemplateFromApi(response.data);
-}
-
-/** Deletes a custom template by ID. */
-export async function deleteCustomTemplate(templateId: string): Promise<void> {
-  await httpClient.delete(`/config/workflow-templates/custom/${encodeURIComponent(templateId)}`);
-}
-
-export async function applyWorkflowTemplate(templateId: string): Promise<AdminConsoleConfig> {
-  const response = await httpClient.post<Record<string, unknown>>(
-    `/config/workflow-templates/${encodeURIComponent(templateId)}/apply`,
-  );
   return mapFullConfigFromApi(response.data);
 }
 
@@ -944,51 +861,6 @@ export async function saveValidationConfig(config: ValidationConfig): Promise<Va
     mapValidationToApi(config),
   );
   return mapValidationFromApi(response.data);
-}
-
-/** Saves Workflow Builder blueprint settings and returns validated saved config */
-export async function saveWorkflowBlueprintConfig(
-  config: WorkflowBlueprintConfig,
-): Promise<WorkflowBlueprintConfig> {
-  try {
-    const response = await httpClient.put<Record<string, unknown>>(
-      '/config/workflow-blueprint',
-      mapWorkflowBlueprintToApi(config),
-    );
-    return mapWorkflowBlueprintFromApi(response.data);
-  } catch (error) {
-    throw new Error(buildUserFriendlyErrorMessage(error));
-  }
-}
-
-/** Maps a WorkflowFullDefinitionPayload from our TypeScript interface to the API's snake_case shape */
-function mapWorkflowFullDefinitionToApi(payload: WorkflowFullDefinitionPayload): Record<string, unknown> {
-  return {
-    servicenow: payload.servicenow != null ? mapServiceNowToApi(payload.servicenow) : null,
-    jira: payload.jira != null ? mapJiraToApi(payload.jira) : null,
-    runner: mapRunnerToApi(payload.runner),
-    validation: mapValidationToApi(payload.validation),
-    blueprint: mapWorkflowBlueprintToApi(payload.blueprint),
-    servicenow_close: mapServiceNowCloseToApi(payload.servicenowClose),
-  };
-}
-
-/** Save the complete workflow configuration atomically via PUT /api/config/workflow-definition.
- *  Credential sentinels ("***") are preserved by the backend — pass them through unchanged. */
-export async function saveWorkflowFullDefinition(
-  payload: WorkflowFullDefinitionPayload,
-): Promise<AdminConsoleConfig> {
-  try {
-    const response = await httpClient.put<Record<string, unknown>>(
-      '/config/workflow-definition',
-      mapWorkflowFullDefinitionToApi(payload),
-    );
-    // The PUT returns the same full-config shape as GET /config, so reuse one mapper
-    // (keeps every section — including servicenow_close — consistent in one place).
-    return mapFullConfigFromApi(response.data);
-  } catch (error) {
-    throw new Error(buildUserFriendlyErrorMessage(error));
-  }
 }
 
 // ── GitHub write-connector config ─────────────────────────────────────────────

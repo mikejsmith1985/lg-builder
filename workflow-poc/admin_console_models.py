@@ -1048,11 +1048,17 @@ def _action_steps_from_ready_path(ready_path_steps: list[str]) -> list[ActionSte
 
 @dataclass(frozen=True)
 class WorkflowBlueprintConfig:
-    """Workflow Builder structure: the fixed spine plus an ordered list of composable action steps.
+    """The SDLC workflow structure — now frozen as "Playbook #1": the fixed spine plus an ordered
+    list of composable action steps.
+
+    The author-facing builder that edited this has been removed; the persisted blueprint is read at
+    runtime to construct the live SDLC graph and is no longer mutated through the console. The richer,
+    first-class Playbook model (a registered LangGraph subgraph with its own trigger/metadata) arrives
+    in a later phase; until then this default IS Playbook #1.
 
     The spine (pipeline_steps / not_ready_path_steps) stays as fixed single-instance step IDs. The
-    ready path is now expressed as ``action_steps`` — generic, repeatable, reorderable actions bound
-    to connectors. ``ready_path_steps`` is retained for backward compatibility (older readers and the
+    ready path is expressed as ``action_steps`` — generic, repeatable, reorderable actions bound to
+    connectors. ``ready_path_steps`` is retained for backward compatibility (older readers and the
     saved-template snapshots) and is kept consistent with ``action_steps`` on construction.
     """
 
@@ -1071,7 +1077,7 @@ class WorkflowBlueprintConfig:
 
     @classmethod
     def default(cls) -> WorkflowBlueprintConfig:
-        """Return the default workflow blueprint matching existing intake/validation/gap/Jira flow behavior."""
+        """Return Playbook #1 — the default SDLC blueprint (intake → validation → gap → HITL → Jira → ServiceNow)."""
         default_ready_path_steps = [WORKFLOW_STEP_JIRA_CREATE, WORKFLOW_STEP_SERVICENOW_WRITEBACK]
         return cls(
             pipeline_steps=[

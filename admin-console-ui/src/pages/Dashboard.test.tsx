@@ -94,7 +94,6 @@ describe('Dashboard page', () => {
   it('shows quick action buttons after data loads', async () => {
     render(<MemoryRouter><Dashboard /></MemoryRouter>);
     await screen.findByText('Review Approvals');
-    expect(screen.getByText('Configure Rules')).toBeInTheDocument();
     expect(screen.getByText('Configure Channels')).toBeInTheDocument();
     expect(screen.getByText('Configure Runtime')).toBeInTheDocument();
   });

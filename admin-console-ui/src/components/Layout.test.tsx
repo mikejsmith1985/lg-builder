@@ -21,7 +21,6 @@ describe('Layout component', () => {
       </MemoryRouter>,
     );
     expect(screen.getByRole('link', { name: /dashboard/i })).toBeInTheDocument();
-    expect(screen.getByRole('link', { name: /workflow builder/i })).toBeInTheDocument();
     expect(screen.getByRole('link', { name: /config/i })).toBeInTheDocument();
     expect(screen.getByRole('link', { name: /routes/i })).toBeInTheDocument();
     expect(screen.getByRole('link', { name: /review queue/i })).toBeInTheDocument();

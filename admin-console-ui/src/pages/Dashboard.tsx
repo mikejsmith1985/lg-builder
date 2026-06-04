@@ -340,7 +340,6 @@ export default function Dashboard() {
           >
             Review Approvals
           </button>
-          <QuickActionButton label="Configure Rules" onClick={() => navigate('/rules')} />
           <QuickActionButton label="Configure Channels" onClick={() => navigate('/routes')} />
           <QuickActionButton label="Configure Runtime" onClick={() => navigate('/runtime')} />
           <QuickActionButton label="Configure Sources" onClick={() => navigate('/watchers')} />

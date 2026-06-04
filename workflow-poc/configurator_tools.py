@@ -14,48 +14,15 @@ string result that is fed back to the model as the tool_result.
 from __future__ import annotations
 
 import json
-from dataclasses import replace
 from typing import Any
 
-from admin_console_models import AdminConsoleConfig, WorkflowBlueprintConfig
+from admin_console_models import AdminConsoleConfig
 from admin_console_store import AdminConsoleStore
 
 # ── Tool names ────────────────────────────────────────────────────────────────
 TOOL_GET_CURRENT_CONFIG = "get_current_config"
 TOOL_LIST_WORKFLOW_TEMPLATES = "list_workflow_templates"
 TOOL_APPLY_WORKFLOW_TEMPLATE = "apply_workflow_template"
-TOOL_SET_WORKFLOW_BLUEPRINT = "set_workflow_blueprint"
-TOOL_VALIDATE_WORKFLOW_BLUEPRINT = "validate_workflow_blueprint"
-
-# JSON schema fragment shared by the two blueprint-shaped tools.
-_BLUEPRINT_INPUT_SCHEMA = {
-    "type": "object",
-    "properties": {
-        "pipeline_steps": {
-            "type": "array",
-            "items": {"type": "string"},
-            "description": (
-                "Ordered workflow steps. Must start with 'intake' then 'validation'. "
-                "Allowed: intake, validation, gap_analysis, hitl_pause, jira_create, servicenow_writeback."
-            ),
-        },
-        "is_not_ready_path_enabled": {
-            "type": "boolean",
-            "description": "Whether the not-ready clarification path (gap analysis + HITL) is active.",
-        },
-        "ready_path_steps": {
-            "type": "array",
-            "items": {"type": "string"},
-            "description": "Steps run when the ticket passes validation. Must include jira_create before servicenow_writeback.",
-        },
-        "not_ready_path_steps": {
-            "type": "array",
-            "items": {"type": "string"},
-            "description": "Steps run when the ticket needs clarification. Must end with hitl_pause when enabled; empty when disabled.",
-        },
-    },
-    "required": ["pipeline_steps", "is_not_ready_path_enabled", "ready_path_steps", "not_ready_path_steps"],
-}
 
 # The full tool list advertised to the model. Order is stable so the cached prompt prefix
 # (tools + system) stays byte-identical across turns.
@@ -81,16 +48,6 @@ CONFIGURATOR_TOOLS: list[dict[str, Any]] = [
             "required": ["template_id"],
         },
     },
-    {
-        "name": TOOL_SET_WORKFLOW_BLUEPRINT,
-        "description": "Set a custom workflow blueprint (pipeline steps and ready/not-ready paths) on the active configuration. The blueprint is validated before saving. Confirm with the operator before calling.",
-        "input_schema": _BLUEPRINT_INPUT_SCHEMA,
-    },
-    {
-        "name": TOOL_VALIDATE_WORKFLOW_BLUEPRINT,
-        "description": "Check whether a proposed blueprint is valid without saving it. Use this to verify a custom design before asking the operator to confirm.",
-        "input_schema": _BLUEPRINT_INPUT_SCHEMA,
-    },
 ]
 
 
@@ -108,31 +65,6 @@ def _summarize_config(config: AdminConsoleConfig, store: AdminConsoleStore) -> d
         "build_ai_planning_enabled": build_config.ai_planning_enabled,
         "production_monitoring_enabled": production_config.monitoring_enabled,
     }
-
-
-def _validate_blueprint_input(tool_input: dict[str, Any]) -> WorkflowBlueprintConfig:
-    """Validate a blueprint tool input and return the domain object, or raise ValueError.
-
-    Reuses the admin console's strict blueprint validator so the assistant cannot create a
-    configuration the Workflow Builder would reject. Imported lazily to avoid an import cycle
-    with admin_console_api (which also hosts the chat endpoint).
-    """
-    from admin_console_api import _validate_workflow_blueprint_payload
-    from admin_console_api_models import WorkflowBlueprintConfigRequest
-
-    blueprint_request = WorkflowBlueprintConfigRequest(
-        pipeline_steps=list(tool_input.get("pipeline_steps", [])),
-        is_not_ready_path_enabled=bool(tool_input.get("is_not_ready_path_enabled", True)),
-        ready_path_steps=list(tool_input.get("ready_path_steps", [])),
-        not_ready_path_steps=list(tool_input.get("not_ready_path_steps", [])),
-    )
-    _validate_workflow_blueprint_payload(blueprint_request)  # raises ValueError on invalid input
-    return WorkflowBlueprintConfig(
-        pipeline_steps=blueprint_request.pipeline_steps,
-        is_not_ready_path_enabled=blueprint_request.is_not_ready_path_enabled,
-        ready_path_steps=blueprint_request.ready_path_steps,
-        not_ready_path_steps=blueprint_request.not_ready_path_steps,
-    )
 
 
 def execute_configurator_tool(
@@ -175,29 +107,6 @@ def execute_configurator_tool(
                 {
                     "applied_template_id": template_id,
                     "result": _summarize_config(merged_config, store),
-                }
-            )
-
-        if tool_name == TOOL_VALIDATE_WORKFLOW_BLUEPRINT:
-            try:
-                _validate_blueprint_input(tool_input)
-            except ValueError as validation_error:
-                return f"Invalid blueprint: {validation_error}"
-            return "Valid blueprint."
-
-        if tool_name == TOOL_SET_WORKFLOW_BLUEPRINT:
-            try:
-                new_blueprint = _validate_blueprint_input(tool_input)
-            except ValueError as validation_error:
-                return f"Invalid blueprint, nothing was saved: {validation_error}"
-            active_config = store.get_active_config() or AdminConsoleConfig(
-                config_id="default", config_name="default"
-            )
-            store.upsert_full_config(replace(active_config, workflow_blueprint=new_blueprint))
-            return json.dumps(
-                {
-                    "saved": True,
-                    "result": _summarize_config(store.get_active_config(), store),
                 }
             )
 

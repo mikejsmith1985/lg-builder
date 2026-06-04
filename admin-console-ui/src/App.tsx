@@ -8,7 +8,6 @@ import Dashboard from './pages/Dashboard';
 import Pipeline from './pages/Pipeline';
 import BuildPipeline from './pages/BuildPipeline';
 import ProductionPipeline from './pages/ProductionPipeline';
-import WorkflowEditor from './pages/WorkflowEditor';
 import WatcherManager from './pages/WatcherManager';
 import NotificationRoutes from './pages/NotificationRoutes';
 import StopEventQueue from './pages/StopEventQueue';
@@ -35,7 +34,6 @@ export default function App() {
             <Route path="/pipeline" element={<Pipeline />} />
             <Route path="/build-pipeline" element={<BuildPipeline />} />
             <Route path="/production-pipeline" element={<ProductionPipeline />} />
-            <Route path="/rules" element={<WorkflowEditor />} />
             <Route path="/watchers" element={<WatcherManager />} />
             <Route path="/routes" element={<NotificationRoutes />} />
             <Route path="/approvals" element={<StopEventQueue />} />

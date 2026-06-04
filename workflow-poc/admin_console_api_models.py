@@ -662,39 +662,6 @@ class ActionStepModel(BaseModel):
     config: dict[str, Any] = Field(default_factory=dict, description="Per-action configuration payload.")
 
 
-class WorkflowBlueprintConfigRequest(BaseModel):
-    """Inbound payload for saving the Workflow Builder blueprint structure."""
-
-    pipeline_steps: list[WorkflowStepId] = Field(
-        default_factory=lambda: [
-            "intake",
-            "validation",
-            "gap_analysis",
-            "hitl_pause",
-            "jira_create",
-            "servicenow_writeback",
-        ]
-    )
-    is_not_ready_path_enabled: bool = Field(
-        True,
-        description="Whether validation can branch to a Not Ready path that pauses for human input.",
-    )
-    ready_path_steps: list[WorkflowStepId] = Field(
-        default_factory=lambda: ["jira_create", "servicenow_writeback"],
-        description="Ordered steps executed for tickets marked Ready after validation.",
-    )
-    not_ready_path_steps: list[WorkflowStepId] = Field(
-        default_factory=lambda: ["gap_analysis", "hitl_pause"],
-        description="Ordered steps executed for tickets marked Not Ready after validation.",
-    )
-    # The composable ready path. When omitted (older clients), the backend derives it from
-    # ready_path_steps so existing callers keep working; the new builder sends it explicitly.
-    action_steps: list[ActionStepModel] | None = Field(
-        default=None,
-        description="Ordered, repeatable, reorderable connector actions run for Ready tickets.",
-    )
-
-
 class WorkflowBlueprintConfigResponse(BaseModel):
     """Workflow blueprint returned to the UI for the no-freeform Workflow Builder."""
 
@@ -711,24 +678,6 @@ class WorkflowBlueprintConfigResponse(BaseModel):
 # ── Close-on-production (servicenow_close step) request / response ─────────────
 
 
-class ServiceNowCloseConfigRequest(BaseModel):
-    """Inbound settings for the deferred Close ServiceNow Ticket step."""
-
-    jira_done_statuses: list[str] = Field(
-        default_factory=lambda: ["Done"],
-        description="Jira status names that count as 'reached production' and trigger the close.",
-    )
-    snow_close_state: str = Field("7", description="ServiceNow state value to set when closing (e.g. '7' = Closed).")
-    snow_close_code: str = Field(
-        "Solution provided",
-        description="ServiceNow resolution code (close_code) — usually mandatory on close.",
-    )
-    close_comment: str = Field(
-        "Work delivered to production — closing per the linked Jira issue.",
-        description="Resolution / close notes posted on the ServiceNow ticket when it is closed.",
-    )
-
-
 class ServiceNowCloseConfigResponse(BaseModel):
     """Close-on-production settings returned by the API."""
 
@@ -736,40 +685,6 @@ class ServiceNowCloseConfigResponse(BaseModel):
     snow_close_state: str
     snow_close_code: str
     close_comment: str
-
-
-# ── Unified workflow-definition request model ──────────────────────────────────
-
-
-class WorkflowFullDefinitionRequest(BaseModel):
-    """Inbound payload for saving the complete workflow configuration atomically.
-
-    Combines ServiceNow connection, Jira integration, runner settings, DoR validation
-    rules, and the pipeline blueprint into a single PUT so the UI can save everything
-    in one request without risk of a partial-save leaving config in an inconsistent state.
-
-    ServiceNow and Jira are optional — either section may be omitted (null) when that
-    integration is not configured. Runner, validation, and blueprint are always required.
-    """
-
-    model_config = ConfigDict(str_strip_whitespace=False)
-
-    servicenow: ServiceNowConfigRequest | None = Field(
-        None, description="ServiceNow connection and field-mapping settings, or null if unconfigured."
-    )
-    jira: JiraConfigRequest | None = Field(
-        None, description="Jira integration settings, or null if unconfigured."
-    )
-    runner: RunnerConfigRequest = Field(..., description="Workflow runner timing and checkpoint settings.")
-    validation: ValidationConfigRequest = Field(
-        ..., description="DoR keyword lists, thresholds, and LLM prompt templates."
-    )
-    blueprint: WorkflowBlueprintConfigRequest = Field(
-        ..., description="Pipeline step ordering and path branching configuration."
-    )
-    servicenow_close: ServiceNowCloseConfigRequest | None = Field(
-        None, description="Close-on-production settings; only acted on when the servicenow_close step is present."
-    )
 
 
 # ── Notification channel request / response models ─────────────────────────────
@@ -824,28 +739,6 @@ class FullConfigResponse(BaseModel):
     workflow_blueprint: WorkflowBlueprintConfigResponse
     notification_channels: list[NotificationChannelResponse]
     servicenow_close: ServiceNowCloseConfigResponse
-
-
-# ── Workflow template gallery response models ─────────────────────────────────
-
-
-class WorkflowTemplateResponse(BaseModel):
-    """A selectable Template Gallery entry returned by the templates list endpoint."""
-
-    template_id: str = Field(..., description="Stable identifier used to apply the template.")
-    name: str = Field(..., description="Display name shown on the template card.")
-    category: str = Field(..., description="Category used by the gallery's filter pills.")
-    description: str = Field(..., description="One-line summary of what the template configures.")
-    icon: str = Field(..., description="Icon glyph shown on the template card.")
-    is_builtin: bool = Field(..., description="True for catalog-provided templates the system manages.")
-
-
-class SaveCustomTemplateRequest(BaseModel):
-    """Request body for saving the current workflow configuration as a named custom template."""
-
-    name: str = Field(..., min_length=1, max_length=80, description="Display name for the custom template.")
-    description: str = Field("", max_length=300, description="One-line summary of what this template configures.")
-    icon: str = Field("📋", description="Emoji icon shown on the template card.")
 
 
 # ── Connection test response model ────────────────────────────────────────────

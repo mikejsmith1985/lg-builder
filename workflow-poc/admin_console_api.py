@@ -47,7 +47,6 @@ from admin_console_api_models import (
     JiraFieldConfigResponse,
     JiraFieldDiscoveryRequest,
     JiraFieldOptionResponse,
-    SaveCustomTemplateRequest,
     JiraFieldMappingEntryModel,
     NotificationChannelRequest,
     NotificationChannelResponse,
@@ -76,10 +75,7 @@ from admin_console_api_models import (
     ActionStepModel,
     ValidationConfigRequest,
     ValidationConfigResponse,
-    WorkflowBlueprintConfigRequest,
     WorkflowBlueprintConfigResponse,
-    WorkflowFullDefinitionRequest,
-    WorkflowTemplateResponse,
     PipelineEventResponse,
     PipelineWorkItemResponse,
     WatcherRequest,
@@ -90,7 +86,6 @@ from admin_console_api_models import (
 from admin_console_models import (
     ActionStep,
     AdminConsoleConfig,
-    ALLOWED_WORKFLOW_STEP_IDS,
     FieldMappingConfig,
     GitHubConnectionConfig,
     JiraFieldConfig,
@@ -106,12 +101,6 @@ from admin_console_models import (
     ServiceNowConnectionConfig,
     ServiceNowIssueTypeConfig,
     ValidationKeywordConfig,
-    WORKFLOW_STEP_GAP_ANALYSIS,
-    WORKFLOW_STEP_HITL_PAUSE,
-    WORKFLOW_STEP_INTAKE,
-    WORKFLOW_STEP_JIRA_CREATE,
-    WORKFLOW_STEP_SERVICENOW_WRITEBACK,
-    WORKFLOW_STEP_VALIDATION,
     WorkflowBlueprintConfig,
     WorkflowDefinition,
     WorkflowExecutionLogEntry,
@@ -121,11 +110,8 @@ from admin_console_models import (
     WorkflowStopResponse,
     WorkflowWatcherDefinition,
 )
-from workflow_step_catalog import LOCKED_STEP_IDS_IN_ORDER, is_locked_step
 from connector_action_adapters import (
     ACTION_KIND_CREATE,
-    SUPPORTED_ACTION_CONNECTORS,
-    SUPPORTED_ACTION_KINDS,
 )
 from github_write_client import GitHubWriteClient, GitHubInstallationTokenProvider
 from admin_console_store import AdminConsoleStore, resolve_default_database_path
@@ -415,19 +401,6 @@ def _action_steps_to_response(action_steps: list[ActionStep]) -> list[ActionStep
     ]
 
 
-def _action_steps_request_to_domain(action_steps: list[ActionStepModel]) -> list[ActionStep]:
-    """Convert inbound API action steps to the domain ActionStep dataclass."""
-    return [
-        ActionStep(
-            instance_id=action_step.instance_id,
-            action_kind=action_step.action_kind,
-            connector=action_step.connector,
-            config=dict(action_step.config),
-        )
-        for action_step in action_steps
-    ]
-
-
 def _workflow_blueprint_to_response(config: WorkflowBlueprintConfig) -> WorkflowBlueprintConfigResponse:
     """Convert workflow blueprint domain config to its API response shape."""
     return WorkflowBlueprintConfigResponse(
@@ -686,39 +659,6 @@ def _seed_github_config_from_environment(store: AdminConsoleStore) -> None:
     )
 
 
-def _validate_no_duplicates(step_ids: list[str], field_name: str) -> None:
-    """Ensure a workflow step list does not contain duplicate step IDs."""
-    if len(set(step_ids)) != len(step_ids):
-        raise ValueError(f"{field_name} cannot contain duplicate step IDs.")
-
-
-def _has_ordered_step_sequence(step_ids: list[str], first_step_id: str, second_step_id: str) -> bool:
-    """Return True when both step IDs exist and first appears earlier than second."""
-    if first_step_id not in step_ids or second_step_id not in step_ids:
-        return False
-    return step_ids.index(first_step_id) < step_ids.index(second_step_id)
-
-
-def _validate_action_steps(action_steps: list[ActionStepModel]) -> None:
-    """Validate the composable ready-path action steps (hard errors only).
-
-    Deliberately permissive on ordering and repetition — that freedom is the whole point of the
-    composable builder. Only structural problems are rejected: an unknown action kind/connector, a
-    blank instance id, or two steps sharing an instance id (which would make reordering ambiguous).
-    """
-    seen_instance_ids: set[str] = set()
-    for action_step in action_steps:
-        if action_step.action_kind not in SUPPORTED_ACTION_KINDS:
-            raise ValueError(f"action_steps contains unknown action kind: {action_step.action_kind}.")
-        if action_step.connector not in SUPPORTED_ACTION_CONNECTORS:
-            raise ValueError(f"action_steps contains unknown connector: {action_step.connector}.")
-        if not action_step.instance_id.strip():
-            raise ValueError("action_steps entries must each have a non-empty instance_id.")
-        if action_step.instance_id in seen_instance_ids:
-            raise ValueError(f"action_steps contains a duplicate instance_id: {action_step.instance_id}.")
-        seen_instance_ids.add(action_step.instance_id)
-
-
 def _collect_action_step_warnings(action_steps: list[ActionStepModel]) -> list[str]:
     """Return soft dependency hints: a Writeback/Close whose connector was never Created first.
 
@@ -737,66 +677,6 @@ def _collect_action_step_warnings(action_steps: list[ActionStepModel]) -> list[s
                 f"'create → {action_step.connector}' in this flow — confirm the target already exists."
             )
     return warnings
-
-
-def _validate_workflow_blueprint_payload(workflow_blueprint: WorkflowBlueprintConfigRequest) -> None:
-    """Validate Workflow Builder input against strict MVP step and branching rules."""
-    # The composable ready path, when supplied, is validated with its own relaxed rules (repeat and
-    # reorder freely); the legacy ready_path_steps below still gate older single-instance clients.
-    if workflow_blueprint.action_steps is not None:
-        _validate_action_steps(workflow_blueprint.action_steps)
-    pipeline_steps = list(workflow_blueprint.pipeline_steps)
-    ready_path_steps = list(workflow_blueprint.ready_path_steps)
-    not_ready_path_steps = list(workflow_blueprint.not_ready_path_steps)
-    allowed_step_ids = set(ALLOWED_WORKFLOW_STEP_IDS)
-
-    for field_name, step_list in (
-        ("pipeline_steps", pipeline_steps),
-        ("ready_path_steps", ready_path_steps),
-        ("not_ready_path_steps", not_ready_path_steps),
-    ):
-        unknown_steps = [step_id for step_id in step_list if step_id not in allowed_step_ids]
-        if unknown_steps:
-            raise ValueError(f"{field_name} contains unknown step IDs: {', '.join(unknown_steps)}.")
-        _validate_no_duplicates(step_list, field_name)
-
-    # Locked steps and their required head-of-pipeline order are derived from the step
-    # catalog (the single source of truth) rather than hardcoded here.
-    locked_steps_in_order = LOCKED_STEP_IDS_IN_ORDER
-    missing_locked = [step_id for step_id in locked_steps_in_order if step_id not in pipeline_steps]
-    if missing_locked:
-        raise ValueError("pipeline_steps must include required locked steps: intake and validation.")
-
-    if pipeline_steps[: len(locked_steps_in_order)] != locked_steps_in_order:
-        raise ValueError("pipeline_steps must start with intake then validation in locked order.")
-
-    pipeline_step_set = set(pipeline_steps)
-    if not set(ready_path_steps).issubset(pipeline_step_set):
-        raise ValueError("ready_path_steps must be a subset of pipeline_steps.")
-    if not set(not_ready_path_steps).issubset(pipeline_step_set):
-        raise ValueError("not_ready_path_steps must be a subset of pipeline_steps.")
-    locked_in_ready = [s for s in ready_path_steps if is_locked_step(s)]
-    if locked_in_ready:
-        raise ValueError("ready_path_steps cannot include locked intake or validation steps.")
-    locked_in_not_ready = [s for s in not_ready_path_steps if is_locked_step(s)]
-    if locked_in_not_ready:
-        raise ValueError("not_ready_path_steps cannot include locked intake or validation steps.")
-
-    is_ready_completion_path_valid = _has_ordered_step_sequence(
-        ready_path_steps, WORKFLOW_STEP_JIRA_CREATE, WORKFLOW_STEP_SERVICENOW_WRITEBACK
-    )
-    if not is_ready_completion_path_valid:
-        raise ValueError("ready_path_steps must include jira_create before servicenow_writeback.")
-
-    if workflow_blueprint.is_not_ready_path_enabled:
-        if not _has_ordered_step_sequence(
-            not_ready_path_steps, WORKFLOW_STEP_GAP_ANALYSIS, WORKFLOW_STEP_HITL_PAUSE
-        ):
-            raise ValueError("not_ready_path_steps must include gap_analysis before hitl_pause when Not Ready path is enabled.")
-        if not_ready_path_steps[-1] != WORKFLOW_STEP_HITL_PAUSE:
-            raise ValueError("not_ready_path_steps must end with hitl_pause so the workflow can wait for Product Owner input.")
-    elif not_ready_path_steps:
-        raise ValueError("not_ready_path_steps must be empty when is_not_ready_path_enabled is false.")
 
 
 # ── Connectivity test helper ───────────────────────────────────────────────────
@@ -1893,173 +1773,6 @@ async def get_full_config(store: StoreDep) -> FullConfigResponse:
     return _full_config_to_response(active_config)
 
 
-# ── Workflow template gallery endpoints ────────────────────────────────────────
-
-
-@app.get("/api/config/workflow-templates", response_model=list[WorkflowTemplateResponse])
-async def list_workflow_templates(store: StoreDep) -> list[WorkflowTemplateResponse]:
-    """List the pre-built workflow templates available in the Template Gallery."""
-    logger.info("GET /api/config/workflow-templates")
-    active_config = store.get_active_config()
-    custom_responses = []
-    if active_config:
-        for ct in active_config.custom_templates:
-            custom_responses.append(
-                WorkflowTemplateResponse(
-                    template_id=str(ct.get("id", "")),
-                    name=str(ct.get("name", "Unnamed")),
-                    category="Custom",
-                    description=str(ct.get("description", "")),
-                    icon=str(ct.get("icon", "📋")),
-                    is_builtin=False,
-                )
-            )
-    builtin_responses = [
-        WorkflowTemplateResponse(
-            template_id=template.template_id,
-            name=template.name,
-            category=template.category,
-            description=template.description,
-            icon=template.icon,
-            is_builtin=template.is_builtin,
-        )
-        for template in store.list_workflow_templates()
-    ]
-    return custom_responses + builtin_responses
-
-
-@app.post("/api/config/workflow-templates/custom", response_model=WorkflowTemplateResponse)
-async def save_custom_template(
-    request: SaveCustomTemplateRequest, store: StoreDep
-) -> WorkflowTemplateResponse:
-    """Save the current active workflow configuration as a named custom template.
-
-    Snapshots the full configuration minus raw credential values (passwords/tokens are
-    stored as the masked sentinel so they are never written into the template store).
-    The snapshot is written into custom_templates on the active AdminConsoleConfig.
-    """
-    logger.info("POST /api/config/workflow-templates/custom — name=%s", request.name)
-    active_config = _get_or_create_default_full_config(store)
-
-    # Build the config snapshot — serialize everything, then mask credentials so the
-    # template is safe to apply to any environment without leaking secrets.
-    snapshot = active_config.to_dict()
-    if snapshot.get("jira"):
-        snapshot["jira"]["api_token"] = MASKED_SECRET_SENTINEL
-    if snapshot.get("servicenow"):
-        for it in snapshot["servicenow"].get("issue_types", []):
-            pass  # SNow credentials live at the top level; mask them below
-        snapshot["servicenow"]["password"] = MASKED_SECRET_SENTINEL
-        snapshot["servicenow"]["webhook_secret"] = MASKED_SECRET_SENTINEL if snapshot["servicenow"].get("webhook_secret") else ""
-    if snapshot.get("github"):
-        # The GitHub App private key is a secret — never embed the PEM in a shareable template.
-        snapshot["github"]["private_key"] = MASKED_SECRET_SENTINEL if snapshot["github"].get("private_key") else ""
-    # Strip the custom_templates list from the snapshot to avoid recursive nesting.
-    snapshot.pop("custom_templates", None)
-
-    import uuid as _uuid
-    new_template: dict[str, Any] = {
-        "id": f"cust_{_uuid.uuid4().hex[:12]}",
-        "name": request.name,
-        "description": request.description,
-        "icon": request.icon,
-        "category": "Custom",
-        "config_snapshot": snapshot,
-    }
-
-    updated_templates = list(active_config.custom_templates) + [new_template]
-    updated_config = dataclasses.replace(active_config, custom_templates=updated_templates)
-    store.upsert_full_config(updated_config)
-
-    return WorkflowTemplateResponse(
-        template_id=new_template["id"],
-        name=new_template["name"],
-        category="Custom",
-        description=new_template["description"],
-        icon=new_template["icon"],
-        is_builtin=False,
-    )
-
-
-@app.delete("/api/config/workflow-templates/custom/{template_id}", status_code=204)
-async def delete_custom_template(template_id: str, store: StoreDep) -> None:
-    """Delete a custom template by its ID."""
-    logger.info("DELETE /api/config/workflow-templates/custom/%s", template_id)
-    active_config = store.get_active_config()
-    if active_config is None:
-        raise HTTPException(status_code=404, detail="No active configuration found.")
-    updated = [ct for ct in active_config.custom_templates if ct.get("id") != template_id]
-    if len(updated) == len(active_config.custom_templates):
-        raise HTTPException(status_code=404, detail=f"Custom template '{template_id}' not found.")
-    store.upsert_full_config(dataclasses.replace(active_config, custom_templates=updated))
-
-
-@app.post("/api/config/workflow-templates/{template_id}/apply", response_model=FullConfigResponse)
-async def apply_workflow_template(template_id: str, store: StoreDep) -> FullConfigResponse:
-    """Apply a Template Gallery template to the active configuration and return the result.
-
-    Templates carry only structural settings, so the operator's existing connection
-    credentials are preserved. Returns the merged configuration so the Workflow Builder
-    can refresh its draft immediately from the response.
-    """
-    logger.info("POST /api/config/workflow-templates/%s/apply", template_id)
-
-    # Custom templates (id prefix "cust_") are stored on the active config and applied
-    # by restoring their config_snapshot while preserving current credentials.
-    if template_id.startswith("cust_"):
-        active_config = store.get_active_config()
-        if active_config is None:
-            raise HTTPException(status_code=404, detail="No active configuration found.")
-        custom = next((ct for ct in active_config.custom_templates if ct.get("id") == template_id), None)
-        if custom is None:
-            raise HTTPException(status_code=404, detail=f"Custom template '{template_id}' not found.")
-        snapshot = custom.get("config_snapshot", {})
-        # Restore the snapshot as an AdminConsoleConfig, then re-inject current credentials
-        # so the masked sentinels in the snapshot do not overwrite real stored values.
-        restored = AdminConsoleConfig.from_dict({
-            **snapshot,
-            "config_id": active_config.config_id,
-            "config_name": active_config.config_name,
-            "is_active": True,
-        })
-        # Re-apply live credentials from the current active config.
-        merged_config = dataclasses.replace(
-            restored,
-            servicenow=(
-                dataclasses.replace(
-                    restored.servicenow,
-                    password=active_config.servicenow.password if active_config.servicenow else "",
-                    webhook_secret=active_config.servicenow.webhook_secret if active_config.servicenow else "",
-                ) if restored.servicenow else active_config.servicenow
-            ),
-            jira=(
-                dataclasses.replace(
-                    restored.jira,
-                    api_token=active_config.jira.api_token if active_config.jira else "",
-                ) if restored.jira else active_config.jira
-            ),
-            github=(
-                dataclasses.replace(
-                    restored.github,
-                    private_key=active_config.github.private_key if active_config.github else "",
-                ) if restored.github else active_config.github
-            ),
-            custom_templates=active_config.custom_templates,
-            notification_channels=active_config.notification_channels,
-        )
-        store.upsert_full_config(merged_config)
-        return _full_config_to_response(merged_config)
-
-    try:
-        merged_config = store.apply_workflow_template(template_id)
-    except KeyError:
-        raise HTTPException(
-            status_code=404,
-            detail=f"No workflow template found with id '{template_id}'.",
-        )
-    return _full_config_to_response(merged_config)
-
-
 # ── Conversational configurator chat endpoint ──────────────────────────────────
 
 
@@ -2487,185 +2200,6 @@ async def update_validation_config(
     store.upsert_full_config(updated_config)
     return _validation_to_response(new_validation)
 
-
-@app.put("/api/config/workflow-blueprint", response_model=WorkflowBlueprintConfigResponse)
-async def update_workflow_blueprint_config(
-    workflow_blueprint_request: WorkflowBlueprintConfigRequest, store: StoreDep
-) -> WorkflowBlueprintConfigResponse:
-    """Save no-freeform Workflow Builder structure with strict branch-path validation."""
-    logger.info("PUT /api/config/workflow-blueprint")
-    try:
-        _validate_workflow_blueprint_payload(workflow_blueprint_request)
-    except ValueError as workflow_validation_error:
-        raise HTTPException(status_code=422, detail=str(workflow_validation_error))
-
-    active_config = _get_or_create_default_full_config(store)
-    # When the new builder sends an explicit action list use it; otherwise pass an empty list and
-    # let the blueprint derive actions from ready_path_steps (back-compat for older clients).
-    explicit_action_steps = (
-        _action_steps_request_to_domain(workflow_blueprint_request.action_steps)
-        if workflow_blueprint_request.action_steps is not None
-        else []
-    )
-    new_workflow_blueprint = WorkflowBlueprintConfig(
-        pipeline_steps=list(workflow_blueprint_request.pipeline_steps),
-        is_not_ready_path_enabled=workflow_blueprint_request.is_not_ready_path_enabled,
-        ready_path_steps=list(workflow_blueprint_request.ready_path_steps),
-        not_ready_path_steps=list(workflow_blueprint_request.not_ready_path_steps),
-        action_steps=explicit_action_steps,
-    )
-    updated_config = dataclasses.replace(active_config, workflow_blueprint=new_workflow_blueprint)
-    store.upsert_full_config(updated_config)
-    return _workflow_blueprint_to_response(new_workflow_blueprint)
-
-
-def _runner_request_to_domain(runner_request: RunnerConfigRequest) -> RunnerConfig:
-    """Convert a RunnerConfigRequest to the domain RunnerConfig dataclass."""
-    return RunnerConfig(
-        poll_interval_seconds=runner_request.poll_interval_seconds,
-        human_wait_timeout_seconds=runner_request.human_wait_timeout_seconds,
-        max_auto_resume_attempts=runner_request.max_auto_resume_attempts,
-        checkpoint_directory=runner_request.checkpoint_directory,
-        environment_label=runner_request.environment_label,
-    )
-
-
-def _validation_request_to_domain(validation_request: ValidationConfigRequest) -> ValidationKeywordConfig:
-    """Convert a ValidationConfigRequest to the domain ValidationKeywordConfig dataclass."""
-    from admin_console_models import _DEFAULT_DOR_LLM_PROMPT, _DEFAULT_GAP_QUESTION_PROMPT
-    return ValidationKeywordConfig(
-        business_value_keywords=list(validation_request.business_value_keywords),
-        user_persona_keywords=list(validation_request.user_persona_keywords),
-        acceptance_criteria_keywords=list(validation_request.acceptance_criteria_keywords),
-        min_words_for_llm=validation_request.min_words_for_llm,
-        max_gap_questions=validation_request.max_gap_questions,
-        dor_llm_prompt=validation_request.dor_llm_prompt or _DEFAULT_DOR_LLM_PROMPT,
-        gap_question_prompt=validation_request.gap_question_prompt or _DEFAULT_GAP_QUESTION_PROMPT,
-    )
-
-
-@app.put("/api/config/workflow-definition", response_model=FullConfigResponse)
-async def update_workflow_full_definition(
-    definition_request: WorkflowFullDefinitionRequest, store: StoreDep
-) -> FullConfigResponse:
-    """Save the complete workflow configuration atomically — ServiceNow, Jira, runner,
-    validation rules, and pipeline blueprint in a single write.
-
-    Credential sentinels: if the ServiceNow password or Jira API token is the masked
-    sentinel value ('***'), the existing stored credential is preserved so the UI can
-    re-save without requiring the user to re-enter their credentials.
-    """
-    logger.info("PUT /api/config/workflow-definition")
-    try:
-        _validate_workflow_blueprint_payload(definition_request.blueprint)
-    except ValueError as blueprint_validation_error:
-        raise HTTPException(status_code=422, detail=str(blueprint_validation_error))
-
-    active_config = _get_or_create_default_full_config(store)
-
-    # ── ServiceNow — resolve credential sentinel before persisting ──────────────
-    new_servicenow = None
-    if definition_request.servicenow is not None:
-        incoming_password = definition_request.servicenow.password
-        resolved_password = (
-            active_config.servicenow.password
-            if incoming_password == MASKED_SECRET_SENTINEL and active_config.servicenow is not None
-            else incoming_password
-        )
-        incoming_webhook_secret = definition_request.servicenow.webhook_secret
-        resolved_webhook_secret = (
-            active_config.servicenow.webhook_secret
-            if incoming_webhook_secret == MASKED_SECRET_SENTINEL and active_config.servicenow is not None
-            else incoming_webhook_secret
-        )
-        new_servicenow = ServiceNowConnectionConfig(
-            instance_url=definition_request.servicenow.instance_url,
-            username=definition_request.servicenow.username,
-            password=resolved_password,
-            poll_ticket_limit=definition_request.servicenow.poll_ticket_limit,
-            request_timeout_seconds=definition_request.servicenow.request_timeout_seconds,
-            webhook_secret=resolved_webhook_secret,
-            issue_types=tuple(
-                ServiceNowIssueTypeConfig(
-                    issue_type_name=it.issue_type_name,
-                    table_name=it.table_name,
-                    poll_query_filter=it.poll_query_filter,
-                    writeback_ready_comment=it.writeback_ready_comment,
-                    writeback_ready_state=it.writeback_ready_state,
-                    selected_fields=tuple(
-                        {"field_name": f.get("field_name", ""), "field_label": f.get("field_label", "")}
-                        for f in (it.selected_fields or [])
-                    ),
-                    display_field_names=tuple(it.display_field_names or []),
-                )
-                for it in (definition_request.servicenow.issue_types or [])
-            ),
-        )
-
-    # ── Jira — resolve credential sentinel before persisting ────────────────────
-    new_jira = None
-    if definition_request.jira is not None:
-        incoming_token = definition_request.jira.api_token
-        resolved_token = (
-            active_config.jira.api_token
-            if incoming_token == MASKED_SECRET_SENTINEL and active_config.jira is not None
-            else incoming_token
-        )
-        new_jira = JiraConnectionConfig(
-            base_url=definition_request.jira.base_url,
-            username=definition_request.jira.username,
-            api_token=resolved_token,
-            project_key=definition_request.jira.project_key,
-            default_issue_type=definition_request.jira.default_issue_type,
-            default_priority=definition_request.jira.default_priority,
-            api_version=definition_request.jira.api_version,
-            auto_labels=list(definition_request.jira.auto_labels),
-        )
-
-    # ── Runner ──────────────────────────────────────────────────────────────────
-    new_runner = _runner_request_to_domain(definition_request.runner)
-
-    # ── Validation ──────────────────────────────────────────────────────────────
-    new_validation = _validation_request_to_domain(definition_request.validation)
-
-    # ── Blueprint ───────────────────────────────────────────────────────────────
-    blueprint_action_steps = (
-        _action_steps_request_to_domain(definition_request.blueprint.action_steps)
-        if definition_request.blueprint.action_steps is not None
-        else []
-    )
-    new_blueprint = WorkflowBlueprintConfig(
-        pipeline_steps=list(definition_request.blueprint.pipeline_steps),
-        is_not_ready_path_enabled=definition_request.blueprint.is_not_ready_path_enabled,
-        ready_path_steps=list(definition_request.blueprint.ready_path_steps),
-        not_ready_path_steps=list(definition_request.blueprint.not_ready_path_steps),
-        action_steps=blueprint_action_steps,
-    )
-
-    # ── Close-on-production — settings for the deferred servicenow_close step ──────
-    new_servicenow_close = (
-        ServiceNowCloseConfig(
-            jira_done_statuses=list(definition_request.servicenow_close.jira_done_statuses),
-            snow_close_state=definition_request.servicenow_close.snow_close_state,
-            snow_close_code=definition_request.servicenow_close.snow_close_code,
-            close_comment=definition_request.servicenow_close.close_comment,
-        )
-        if definition_request.servicenow_close is not None
-        else active_config.servicenow_close
-    )
-
-    updated_config = dataclasses.replace(
-        active_config,
-        servicenow=new_servicenow,
-        jira=new_jira,
-        runner=new_runner,
-        validation=new_validation,
-        workflow_blueprint=new_blueprint,
-        servicenow_close=new_servicenow_close,
-    )
-    store.upsert_full_config(updated_config)
-    logger.info("PUT /api/config/workflow-definition — all sections saved atomically.")
-    return _full_config_to_response(updated_config)
 
 
 @app.put("/api/config/runtime", response_model=RuntimeExperienceResponse)

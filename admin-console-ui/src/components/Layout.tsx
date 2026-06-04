@@ -13,7 +13,6 @@ const NAV_LINKS = [
   { to: '/pipeline', label: 'Pipeline', icon: '⟳' },
   // { to: '/build-pipeline', label: 'Build Pipeline', icon: '◆' },
   // { to: '/production-pipeline', label: 'Production', icon: '◉' },
-  { to: '/rules', label: 'Workflow Builder', icon: '⚙' },
   { to: '/watchers', label: 'Config', icon: '⬡' },
   { to: '/routes', label: 'Routes', icon: '⬢' },
   { to: '/approvals', label: 'Review Queue', icon: '✦' },

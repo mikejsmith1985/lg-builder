@@ -266,11 +266,11 @@ function ServiceNowTab({ initialConfig, isSaving, onSave }: ServiceNowTabProps) 
 
       <SectionCard
         title="Issue Types"
-        tip="Per-issue-type settings (table, poll filter, field selection, writeback) are configured in the Workflow Builder's Intake step card."
+        tip="Per-issue-type settings (table, poll filter, field selection, writeback) are part of the active Playbook #1 configuration."
       >
         <div className="rounded-lg bg-gray-700/40 border border-gray-600 px-4 py-3 text-sm text-gray-400">
-          Issue type configuration (Incident, Problem, Change Request, etc.) is managed in the{' '}
-          <span className="text-cyan-400">Workflow Builder</span> page under the Intake step. Each issue type has its own table name, poll filter, field selection, and writeback settings.
+          Issue type configuration (Incident, Problem, Change Request, etc.) is carried by the active{' '}
+          <span className="text-cyan-400">Playbook #1</span> intake settings — each issue type has its own table name, poll filter, field selection, and writeback. A dedicated editor returns with the agent &amp; playbook builders.
           {(formValues.issueTypes ?? []).length > 0 && (
             <div className="mt-2 text-xs">
               Currently configured: {(formValues.issueTypes ?? []).map(it => it.issueTypeName).join(', ')}
@@ -968,11 +968,6 @@ export default function WatcherManager() {
         <p className="text-sm text-gray-400 mt-1">
           Configure integrations, runner settings, and one-click PO-UAT runtime tests
         </p>
-      </div>
-
-      <div className="bg-cyan-400/10 border border-cyan-400/30 text-cyan-300 px-4 py-3 rounded-xl text-sm">
-        <strong>Tip:</strong> ServiceNow and Jira connection settings are now also configurable directly from the{' '}
-        <a href="/rules" className="underline hover:text-cyan-100">Workflow Builder</a> page — changes made in either place are saved to the same configuration.
       </div>
 
       {saveErrorMessage && (

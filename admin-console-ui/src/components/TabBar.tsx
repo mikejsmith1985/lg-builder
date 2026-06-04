@@ -1,5 +1,5 @@
 // TabBar — reusable horizontal tab navigation bar.
-// Used in WatcherManager (ServiceNow / Jira / Runner) and WorkflowEditor (Validation Rules / Gap Analysis).
+// Used in WatcherManager (ServiceNow / Jira / Runner) to switch between connector config tabs.
 
 interface Tab {
   id: string;

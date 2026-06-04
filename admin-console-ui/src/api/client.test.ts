@@ -38,7 +38,6 @@ describe('API client exports', () => {
     expect(typeof client.getRuntimeStatus).toBe('function');
     expect(typeof client.testServiceNowConnection).toBe('function');
     expect(typeof client.testJiraConnection).toBe('function');
-    expect(typeof client.saveWorkflowBlueprintConfig).toBe('function');
   });
 
   it('exports GitHub write-connector config functions', async () => {
@@ -53,35 +52,6 @@ describe('API client exports', () => {
     expect(typeof client.getStopEvents).toBe('function');
     expect(typeof client.submitStopEventDecision).toBe('function');
     expect(typeof client.reopenStopEventDecision).toBe('function');
-  });
-
-  describe('workflow blueprint API error handling', () => {
-    it('preserves backend 422 detail text for workflow blueprint save', async () => {
-      const client = await import('./client');
-      const axiosModule = await import('axios');
-      const mockedAxiosCreate = vi.mocked(axiosModule.default.create);
-      const httpClientInstance = mockedAxiosCreate.mock.results[0]?.value as {
-        put: ReturnType<typeof vi.fn>;
-      };
-      httpClientInstance.put.mockRejectedValueOnce({
-        isAxiosError: true,
-        response: {
-          status: 422,
-          data: { detail: 'pipeline_steps must start with intake then validation in locked order.' },
-        },
-        message: 'Request failed with status code 422',
-        code: 'ERR_BAD_REQUEST',
-      });
-
-      await expect(
-        client.saveWorkflowBlueprintConfig({
-          pipelineSteps: ['validation', 'intake', 'jira_create', 'servicenow_writeback'],
-          isNotReadyPathEnabled: false,
-          readyPathSteps: ['jira_create', 'servicenow_writeback'],
-          notReadyPathSteps: [],
-        }),
-      ).rejects.toThrow('pipeline_steps must start with intake then validation in locked order.');
-    });
   });
 
   it('exports notification channel functions', async () => {

@@ -1,7 +1,7 @@
 // Shared domain types for the Workflow Admin Console
 // These mirror the FastAPI backend response schemas
 
-// ── Workflow types (used by WorkflowEditor and StopEventQueue) ─────────────
+// ── Workflow types (used by the monitoring pages and StopEventQueue) ─────────────
 
 export interface Workflow {
   id: string;
@@ -179,7 +179,7 @@ export interface ValidationConfig {
   gapQuestionPrompt: string;
 }
 
-/** Fixed step catalog IDs supported by the Workflow Builder MVP */
+/** Fixed step catalog IDs that make up the Playbook #1 SDLC pipeline */
 export type WorkflowStepId =
   | 'intake'
   | 'validation'
@@ -215,7 +215,11 @@ export interface ActionStep {
   config: Record<string, unknown>;
 }
 
-/** Saved workflow blueprint structure managed by the no-freeform Workflow Builder UI */
+/**
+ * The workflow blueprint structure. The author-facing builder that edited this has been
+ * removed; the persisted blueprint is now the frozen "Playbook #1" — the live SDLC flow.
+ * It is still read (GET /config) so monitoring views and the runtime share one picture.
+ */
 export interface WorkflowBlueprintConfig {
   pipelineSteps: WorkflowStepId[];
   isNotReadyPathEnabled: boolean;
@@ -483,25 +487,3 @@ export interface PipelineWorkItem {
   events: PipelineEvent[];
 }
 
-export interface WorkflowFullDefinitionPayload {
-  servicenow: ServiceNowConfig | null;
-  jira: JiraConfig | null;
-  runner: RunnerConfig;
-  validation: ValidationConfig;
-  blueprint: WorkflowBlueprintConfig;
-  servicenowClose: ServiceNowCloseConfig;
-}
-
-/**
- * A pre-built workflow configuration selectable from the Template Gallery.
- * Carries only the gallery card metadata — the full config bundle stays server-side
- * and is applied (preserving the operator's credentials) when the template is chosen.
- */
-export interface WorkflowTemplate {
-  templateId: string;
-  name: string;
-  category: string;
-  description: string;
-  icon: string;
-  isBuiltin: boolean;
-}

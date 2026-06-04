@@ -20,8 +20,6 @@ from configurator_tools import (
     TOOL_APPLY_WORKFLOW_TEMPLATE,
     TOOL_GET_CURRENT_CONFIG,
     TOOL_LIST_WORKFLOW_TEMPLATES,
-    TOOL_SET_WORKFLOW_BLUEPRINT,
-    TOOL_VALIDATE_WORKFLOW_BLUEPRINT,
     execute_configurator_tool,
 )
 from streaming_llm_client import EVENT_FINAL, EVENT_TEXT_DELTA, EVENT_TOOL_USE
@@ -71,41 +69,6 @@ def test_get_current_config_tool_summarizes_after_apply():
     summary = json.loads(execute_configurator_tool(TOOL_GET_CURRENT_CONFIG, {}, store))
     assert summary["pipeline_steps"][:2] == ["intake", "validation"]
     assert "password" not in summary  # never leaks credentials
-
-
-def test_validate_blueprint_tool_accepts_valid_and_rejects_invalid():
-    """GIVEN blueprints WHEN validated via the tool THEN valid passes and invalid explains why."""
-    store = _temp_store()
-    valid_input = {
-        "pipeline_steps": ["intake", "validation", "jira_create", "servicenow_writeback"],
-        "is_not_ready_path_enabled": False,
-        "ready_path_steps": ["jira_create", "servicenow_writeback"],
-        "not_ready_path_steps": [],
-    }
-    assert execute_configurator_tool(TOOL_VALIDATE_WORKFLOW_BLUEPRINT, valid_input, store) == "Valid blueprint."
-
-    invalid_input = {**valid_input, "pipeline_steps": ["validation", "intake"]}
-    invalid_result = execute_configurator_tool(TOOL_VALIDATE_WORKFLOW_BLUEPRINT, invalid_input, store)
-    assert "Invalid blueprint" in invalid_result
-
-
-def test_set_blueprint_tool_saves_valid_and_rejects_invalid():
-    """GIVEN a valid blueprint WHEN set via the tool THEN it persists; invalid leaves config untouched."""
-    store = _temp_store()
-    valid_input = {
-        "pipeline_steps": ["intake", "validation", "jira_create", "servicenow_writeback"],
-        "is_not_ready_path_enabled": False,
-        "ready_path_steps": ["jira_create", "servicenow_writeback"],
-        "not_ready_path_steps": [],
-    }
-    saved = json.loads(execute_configurator_tool(TOOL_SET_WORKFLOW_BLUEPRINT, valid_input, store))
-    assert saved["saved"] is True
-    assert store.get_active_config().workflow_blueprint.is_not_ready_path_enabled is False
-
-    invalid_result = execute_configurator_tool(
-        TOOL_SET_WORKFLOW_BLUEPRINT, {**valid_input, "ready_path_steps": ["servicenow_writeback"]}, store
-    )
-    assert "Invalid blueprint, nothing was saved" in invalid_result
 
 
 # ── Agent streaming tool-loop test ─────────────────────────────────────────────

@@ -1,16 +1,14 @@
 """
 Tests for the built-in workflow template catalog.
 
-The catalog defines the pre-built, one-click workflow configurations shown in the
-Template Gallery. Every built-in template must produce a configuration bundle that
-passes the same strict blueprint validation the Workflow Builder enforces, so a
-freshly applied template is always immediately runnable.
+The catalog defines the pre-built, one-click workflow configurations the conversational
+configurator (Flowbot) can still apply. Every built-in template must round-trip cleanly
+into the domain models with only known pipeline steps, so an applied template is always
+immediately runnable.
 """
 
 from __future__ import annotations
 
-from admin_console_api import _validate_workflow_blueprint_payload
-from admin_console_api_models import WorkflowBlueprintConfigRequest
 from admin_console_models import (
     ALLOWED_WORKFLOW_STEP_IDS,
     BuildWorkflowConfig,
@@ -41,20 +39,6 @@ def test_every_builtin_template_is_flagged_builtin_with_presentation_metadata():
         assert template.category.strip()
         assert template.description.strip()
         assert template.icon.strip()
-
-
-def test_every_builtin_template_blueprint_passes_strict_validation():
-    """GIVEN each built-in template's blueprint THEN it satisfies the Workflow Builder validator.
-
-    This guarantees a one-click applied template never lands the operator in an invalid
-    state that the Save endpoint would later reject.
-    """
-    for template in build_builtin_templates():
-        blueprint_payload = template.config["workflow_blueprint"]
-        blueprint_request = WorkflowBlueprintConfigRequest(**blueprint_payload)
-
-        # Raises ValueError if the blueprint violates any locked-order or path rule.
-        _validate_workflow_blueprint_payload(blueprint_request)
 
 
 def test_every_builtin_template_section_rehydrates_into_domain_models():

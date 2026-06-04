@@ -64,14 +64,11 @@ ServiceNow incident
 - **Inline onboarding** — on first launch (or any launch before a key is set)
   Flowbot guides the operator through choosing an AI provider, loading live
   models, and verifying the connection — all without leaving the page.
-- **Workflow Template Gallery** — one-click templates in the Workflow Builder
-  (Software Feature Development, Customer Request Management, Incident Response,
-  and more) that pre-fill a validated blueprint and let operators get started in
-  seconds.
-- **Composable ready-path actions** — the post-validation path is built from generic
-  actions (**Create / Writeback / Close**) bound to a connector (**Jira / GitHub /
-  ServiceNow**), added as many times as you like, in any order. One flow can create a
-  Jira issue *and* a GitHub issue *and* write back to the originating ServiceNow ticket.
+- **Playbook #1 — the fixed SDLC flow** — the live workflow (intake → validation →
+  gap/HITL on the not-ready path → Jira create → ServiceNow writeback) runs as a single
+  validated playbook. Flowbot can still apply the built-in templates (Software Feature
+  Delivery, Customer Request, Incident Response, BPA Approval) conversationally. The
+  step-by-step builder has been retired ahead of the agent & playbook builders.
 - **Integration configuration** — ServiceNow, Jira, GitHub (both read-only PR
   auto-detection *and* an App-authenticated **write** connector for issue
   create/comment/label/close), the AI provider (Anthropic / OpenAI / Gemini), Langfuse
@@ -160,7 +157,7 @@ configurator — it can help with **every feature of the app**.
 |--------|------|
 | ▢ | Floating panel (bottom-right, default) |
 | ⬓ | Docked to the right side of the screen |
-| ⛶ | Full screen — chat on the left, live Workflow Builder preview on the right |
+| ⛶ | Full screen — Flowbot fills the viewport on a focused, centered column |
 | ✕ | Close (launcher button reappears) |
 
 ### Quick actions
@@ -191,8 +188,7 @@ rules. A **Recent Completions** section lists the last 10 fully resolved pipelin
 runs so completed work doesn't just disappear.
 
 Quick Actions at the bottom give one-click links to the most common tasks:
-Review Approvals, Configure Rules, Configure Channels, Configure Runtime, and
-Configure Sources.
+Review Approvals, Configure Channels, Configure Runtime, and Configure Sources.
 
 ### Runtime (`/runtime`)
 
@@ -227,62 +223,43 @@ Integration configuration, organized into tabs:
 - **GitHub** — repository (`owner/repo`), Personal Access Token (stored masked),
   and branch pattern (default: `{jira_id}`). Once saved, the build runner polls
   GitHub every ~15 s and auto-advances the build when a matching PR is found. This
-  is the **read-only** PR-detection integration; the separate **write** connector
-  (App-authenticated, for Create/Writeback/Close → GitHub actions) is configured in
-  the Workflow Builder's "GitHub connection (write)" section.
+  is the **read-only** PR-detection integration. The separate App-authenticated **write**
+  connector (for Create/Writeback/Close → GitHub actions) is part of the stored Playbook #1
+  configuration; its dedicated editor returns with the agent & playbook builders.
 - **Test** — one-click **Run Ready Path Test** and **Run HITL Path Test** buttons
   that create tagged demo incidents (`POST /api/test/live-scenarios/...`).
 
-### Workflow Builder (`/rules`)
+### The SDLC workflow — "Playbook #1"
 
-Defines workflow behavior without code. Two sections:
+> **What changed:** the step-by-step **Workflow Builder** page has been retired. LG-Builder
+> is moving to a model where you **describe** agents and playbooks in plain English and
+> Flowbot generates them for you to review — rather than wiring a pipeline by hand. Until
+> those builders land, the SDLC workflow runs as a single fixed flow called **Playbook #1**.
 
-**Template Gallery** — four pre-built workflow templates you can apply in one
-click:
-- *Software Feature Development* — full intake → build → production cycle with
-  DoR validation and PR review.
-- *Customer Request Management* — lighter weight, focused on fast intake and
-  triage.
-- *Incident Response* — streamlined for operational incidents requiring rapid
-  action.
-- *Minimal Pipeline* — bare-bones intake only; useful as a starting point to
-  build up from.
+**Playbook #1** is the live SDLC flow, and it keeps running unchanged:
 
-Click "Use this template" to apply. You can then tweak the result before saving.
+**Intake → Validation → (Gap Analysis → HITL Pause, on the not-ready path) → Jira Create → ServiceNow Writeback.**
 
-**Custom Blueprint** — edit the pipeline step-by-step:
-- **Intake** (locked — always first) — ServiceNow connection and field mappings.
-  Every field has an ⓘ tooltip.
-- **Validation** (locked — always second) — AI Evaluation Prompt (the checklist
-  the AI uses to decide if a ticket is ready), minimum word count, maximum
-  questions per ticket, Gap Question Prompt, and keyword hint lists (Business
-  Value, User Persona, Acceptance Criteria). Every field has an ⓘ tooltip.
-- **Optional spine steps** — Gap Analysis and HITL Pause — add, remove, and reorder
-  these to shape the not-ready (clarification) path.
-- **Ready-path actions** — what happens *after* a ticket passes validation. Instead
-  of a fixed Jira-create → ServiceNow-writeback pair, you compose an ordered,
-  **repeatable, reorderable** list of generic actions: pick an **Action**
-  (**Create / Writeback / Close**), then a **Connector** (**Jira / GitHub /
-  ServiceNow**). So a single flow can, for example, **Create → Jira** *and*
-  **Create → GitHub** *and* **Writeback → ServiceNow**, in any order. Cards show the
-  title (e.g. "Create → GitHub"), have up/down/remove controls, and a small
-  per-action config (GitHub issue labels; writeback/close comments). The palette only
-  offers the action+connector pairs the runner can actually execute. A Create records
-  the issue it made so a later Writeback/Close for the same connector finds it
-  automatically — no field mapping or expression language.
-- **GitHub connection (write)** — a collapsible section configuring the GitHub **App**
-  the Create/Writeback/Close → GitHub actions use: repository (`owner/name`), App ID,
-  installation ID, the PEM private key (stored masked — leave blank to keep the saved
-  key), and default issue labels. **Save** persists it; **Test connection** mints a real
-  installation token and reads the repo to prove the credentials end-to-end. This is
-  distinct from the read-only GitHub PR-detection settings on the Config page.
-- **Not-ready path** defines which spine steps run when a ticket needs clarification.
+What this means for you today:
 
-*"Locked"* on Intake and Validation means they are always present and cannot be
-removed — they are not disabled. Expand them by clicking to configure.
+- **Templates (via Flowbot)** — the built-in templates still exist and Flowbot can apply
+  them conversationally. Ask *"show me the available templates"* or *"apply the approval
+  workflow"*. The catalog includes **Software Feature Delivery**, **Customer Request**,
+  **Incident Response**, and a straight-through **BPA Approval**. Applying one swaps the
+  active Playbook #1 settings; your ServiceNow / Jira / GitHub credentials are always
+  preserved.
+- **Settings carried by Playbook #1** — the DoR/AI evaluation prompt, keyword hints, and
+  word/question limits (validation); the ServiceNow intake **field mappings** and
+  writeback; the **GitHub App write connector** (App ID / installation / PEM); and the
+  **ServiceNow close-on-production** settings are all part of the stored Playbook #1
+  configuration. They keep working at runtime, but their dedicated editors moved with the
+  builder and **return with the agent & playbook builders** in an upcoming release.
+- **What you can still edit now** lives on the **Config** page (ServiceNow, Jira, and the
+  read-only GitHub PR-detection connection) and the **Runtime** page (AI provider,
+  conversation policy, Langfuse).
 
-Saved via `PUT /api/config/workflow-definition`; the ready-path actions ride the
-blueprint's `action_steps`.
+The blueprint is still readable via `GET /api/config` (so monitoring views and the runtime
+share one picture); it is simply no longer edited from the console in this release.
 
 ### Review Queue (`/approvals`)
 
@@ -507,9 +484,9 @@ scans for defects.
 ### Before you start
 
 1. Open the console and let Flowbot walk you through connecting your AI key.
-2. In the Workflow Builder, apply the **Software Feature Development** template
-   or configure the workflow manually (Intake → Validation → Gap Analysis →
-   HITL Pause → Jira Create → ServiceNow Writeback).
+2. Playbook #1 (Intake → Validation → Gap Analysis → HITL Pause → Jira Create →
+   ServiceNow Writeback) is active by default — or ask Flowbot to apply the
+   **Software Feature Delivery** template.
 3. In Config, confirm ServiceNow and Jira credentials are saved and tested.
 4. In Notification Routes, confirm the primary Discord channel is active.
 
@@ -547,43 +524,37 @@ Open ServiceNow and create a new Incident with:
 
 ## 11. Extending the flow to your own features
 
-### 11.1 The three things you change
+### 11.1 What you can tune today
 
-**1. The DoR prompt** (Workflow Builder → Validation → AI Evaluation Prompt)
+**Notification channels** (Notification Routes) — point the webhooks at the
+Discord / Teams / Slack channel your team actually watches.
 
-This is the checklist the AI uses. Tune it to match your team's actual Definition
-of Ready. For example, if your team requires a link to a design doc, add that.
+**Connections** (Config / Runtime) — ServiceNow, Jira, GitHub PR-detection, the AI
+provider, conversation policy, and Langfuse are all editable now.
 
-**2. The keyword hints** (Workflow Builder → Validation → Keyword Hints)
-
-Add the terms your team actually uses for business value, user persona, and
-acceptance criteria. These guide the AI's keyword search before it reaches the
-full LLM evaluation.
-
-**3. The notification channels** (Notification Routes)
-
-Point the webhooks at the Discord/Teams/Slack channel your team actually watches.
+> **Coming back soon:** the DoR / AI evaluation prompt, the keyword hints (business
+> value, user persona, acceptance criteria), and the ServiceNow / GitHub-write field
+> settings are carried by Playbook #1 and still drive runs, but their editors moved
+> with the retired builder and return with the agent & playbook builders. Until then,
+> the built-in template you apply (via Flowbot) sets these.
 
 ### 11.2 What you do *not* change
 
-- The **spine** (Intake → Validation, then the optional Gap Analysis / HITL Pause)
-  is fixed and single-instance. What runs *after* validation is now yours to compose
-  — see the Workflow Builder's Ready-path actions (e.g. add a "Create → GitHub" so an
-  issue is opened in your repo alongside the Jira ticket). The runners implement the
-  spine and dispatch each action to its connector.
-- The ServiceNow and Jira field mappings in the Intake step card cover most
-  standard schemas. You only change these if your ServiceNow uses non-standard
-  field names.
+- The **spine and the post-validation path** are fixed in Playbook #1: Intake →
+  Validation → (Gap Analysis → HITL Pause on the not-ready path) → Jira Create →
+  ServiceNow Writeback. The runners implement the spine and dispatch each action to
+  its connector. Composing a bespoke flow returns with the playbook builder.
+- The ServiceNow and Jira field mappings carried by Playbook #1 cover most standard
+  schemas; they only matter if your ServiceNow uses non-standard field names.
 - The GitHub poller, Discord bridge, and App Insights scanner are infrastructure
   — they are configured via environment variables and the Config page, not edited.
 
 ### 11.3 Recommended path to your first real feature
 
-1. Start with the **Software Feature Development** template.
-2. Tune the DoR prompt to reflect your team's real readiness criteria.
-3. Add your team's business value and acceptance criteria keywords.
-4. Create a real (but small, low-risk) ticket in ServiceNow and watch it flow.
-5. Use Flowbot to ask questions as you go — it knows the whole app and can
+1. Ask Flowbot to apply the **Software Feature Delivery** template (or just run with
+   the active Playbook #1).
+2. Create a real (but small, low-risk) ticket in ServiceNow and watch it flow.
+3. Use Flowbot to ask questions as you go — it knows the whole app and can
    explain any behaviour you're unsure about.
 
 ---
@@ -595,8 +566,8 @@ Point the webhooks at the Discord/Teams/Slack channel your team actually watches
    load models, pick one, and click "Connect & start".
 3. **Check Config** — confirm ServiceNow and Jira are connected (green "Test
    connection" result on the Config page).
-4. **Open the Workflow Builder** — apply the Software Feature Development
-   template or ask Flowbot to set it up for you.
+4. **Confirm the workflow** — Playbook #1 is active by default; ask Flowbot to
+   apply a different template if you'd prefer one.
 5. **Create a test ticket** — use Config → Test → "Run Ready Path Test" to
    create a tagged ServiceNow incident automatically.
 6. **Watch Pipeline** — your ticket should appear within ~15 s and progress
