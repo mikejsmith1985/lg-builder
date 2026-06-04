@@ -58,6 +58,10 @@ ENV ADMIN_CONSOLE_DB_PATH=/data/admin.sqlite3
 # Where the API finds the pre-built diagram viewer (COPYed to /app/docs above); without this the
 # path defaults to /docs (outside WORKDIR) and the viewer is not served.
 ENV DIAGRAMS_VIEWER_DIR=/app/docs
+# Default the live integration to REST (the proven path). This image runs supervisord directly and
+# never executes entrypoint.sh, where that default otherwise lived — so set it here. The runner
+# also applies the console's ai_runtime.integration_mode at runtime, so the UI stays authoritative.
+ENV INTEGRATION_MODE=rest
 RUN mkdir -p /data
 
 # Azure Container Apps ingress targets nginx on this port.

@@ -23,8 +23,11 @@ Environment variables consumed (all optional — defaults shown):
     DISCORD_ESCALATION_WEBHOOK_URL  (Discord webhook for escalation notifications)
     RESPONSE_SLA_MINUTES            1
     ESCALATION_SLA_MINUTES          2
-    AI_MODEL_NAME                   claude-haiku-4-5-20251001
-    AI_CREDENTIAL_ENV_VAR           smithbros-claude-api-key
+    AI_MODEL_NAME                   claude-sonnet-4-6  (default model; the logged-in user picks theirs)
+    INTEGRATION_MODE_DEFAULT        rest  (console-controllable; rest is the proven live path)
+
+  NOTE: the LLM API key is NOT seeded from the environment. Everything LLM uses the single key
+  the logged-in user enters in the console (per-user). See _configure_runtime.
 
   Build workflow
     BUILD_ASSIGNMENT_MODE           fixed
@@ -196,19 +199,28 @@ def _configure_jira() -> None:
 
 
 def _configure_runtime() -> None:
-    """Configure SimHITL, SLA timers, and AI provider from environment variables."""
+    """Configure SimHITL, SLA timers, and the AI runtime from environment variables.
+
+    The LLM API key is NOT seeded here. Everything LLM-related uses the single key the
+    logged-in user enters in the console (Flowbot → /setup/configure-llm), which is stored
+    as RAW_KEY:<base64> in ai_runtime.credential_reference and which the background runner
+    picks up live (it re-reads the store each poll and hot-reloads the validator + gap agent).
+    So this cold-start seed sends the "keep the existing key" sentinel for credential_reference:
+    it must never (a) clobber a key the user already entered, nor (b) seed a literal reference
+    string — the runtime PUT would obfuscate any unrecognized string into a *garbage* key, which
+    then 401s on every call and silently drops the agents back to canned templates.
+    """
     sim_hitl_enabled = _env_bool("SIM_HITL_ENABLED", default=True)
     sim_hitl_mode = _env("SIM_HITL_MODE_VALUE", "all")  # "normal"|"escalation"|"all"
     discord_webhook_url = _env("DISCORD_WEBHOOK_URL")
     escalation_webhook_url = _env("DISCORD_ESCALATION_WEBHOOK_URL")
     response_sla = _env_int("RESPONSE_SLA_MINUTES", default=1)
     escalation_sla = _env_int("ESCALATION_SLA_MINUTES", default=2)
-    ai_model = _env("AI_MODEL_NAME", "claude-haiku-4-5-20251001")
-
-    # The runner resolves the AI key by reading os.getenv(credential_reference).
-    # Setting credential_reference to the vault entry name means the runner picks
-    # up the vault-injected value automatically on every poll cycle.
-    ai_credential_env_var = _env("AI_CREDENTIAL_ENV_VAR", "smithbros-claude-api-key")
+    ai_model = _env("AI_MODEL_NAME", "claude-sonnet-4-6")
+    # REST is the proven live integration path; MCP spawns a per-call subprocess that is
+    # unreliable in the slim combined container. The mode is console-controllable (ai_runtime),
+    # so an operator can switch it in the UI — this is just the safe default.
+    integration_mode = _env("INTEGRATION_MODE_DEFAULT", "rest")
 
     result = _put("/api/config/runtime", {
         "is_enabled": True,
@@ -225,13 +237,12 @@ def _configure_runtime() -> None:
             "escalation_channel_webhook_url": escalation_webhook_url,
         },
         "ai_runtime": {
-            "integration_mode": "mcp",
+            "integration_mode": integration_mode,
             "ai_provider": "anthropic",
             "model_name": ai_model,
-            # Reference tells the runner which env var holds the API key.
-            # The vault injects smithbros-claude-api-key into the environment
-            # at container startup, so the runner finds it automatically.
-            "credential_reference": ai_credential_env_var,
+            # "__KEY_STORED__" = keep the existing key. The key comes solely from the logged-in
+            # user's per-user setup; never seed one here (see the function docstring).
+            "credential_reference": "__KEY_STORED__",
             "system_prompt": (
                 "Validate readiness, ask clarifying questions, "
                 "and keep explanations business-friendly."
@@ -241,11 +252,13 @@ def _configure_runtime() -> None:
     })
     if result:
         logger.info(
-            "Runtime configured: sim_hitl=%s sla=%dmin escalation=%dmin model=%s",
+            "Runtime configured: sim_hitl=%s sla=%dmin escalation=%dmin model=%s integration=%s "
+            "(LLM key is per-user, entered in the console — not seeded here)",
             result.get("conversation_policy", {}).get("sim_hitl_enabled"),
             response_sla,
             escalation_sla,
             ai_model,
+            integration_mode,
         )
 
 

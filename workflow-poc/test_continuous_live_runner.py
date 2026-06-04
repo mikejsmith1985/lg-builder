@@ -1049,6 +1049,29 @@ def test_build_hitl_notification_adapter_uses_discord_webhook_env_when_no_channe
     assert adapter.webhook_url == "https://discord.com/api/webhooks/123/abc"
 
 
+def test_apply_runtime_ai_settings_applies_integration_mode_from_store(monkeypatch):
+    """The console's ai_runtime.integration_mode is applied to the environment so adapter selection
+    follows the UI, overriding a stale container INTEGRATION_MODE (e.g. a team.env left on 'mcp')."""
+    import continuous_live_runner as runner
+    from types import SimpleNamespace
+
+    monkeypatch.setenv("INTEGRATION_MODE", "mcp")  # stale container value
+    config = SimpleNamespace(
+        runtime=SimpleNamespace(
+            ai_runtime=SimpleNamespace(
+                integration_mode="rest",
+                ai_provider="anthropic",
+                model_name="claude-sonnet-4-6",
+                credential_reference="",
+            )
+        )
+    )
+
+    runner._apply_runtime_ai_environment_settings(config)
+
+    assert os.environ["INTEGRATION_MODE"] == "rest"
+
+
 def test_refresh_rebuilds_validator_and_gap_only_when_ai_config_changes(monkeypatch):
     """GIVEN the runner re-reads AI config each cycle WHEN the configured model/key changes
     THEN BOTH the validator and the gap agent are rebuilt (so a user-entered key takes effect for

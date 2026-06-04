@@ -345,6 +345,15 @@ def _apply_runtime_ai_environment_settings(active_config: AdminConsoleConfig | N
         return None, None
 
     ai_runtime_config = active_config.runtime.ai_runtime
+
+    # The admin console is the source of truth for the integration mode (REST vs MCP). Apply it to
+    # the environment so resolve_integration_mode() — and therefore which Jira/ServiceNow adapter
+    # runs — follows the console, overriding any stale INTEGRATION_MODE baked into the container env
+    # (e.g. a team.env left on "mcp"). REST is the proven live path; MCP can be re-enabled in the UI.
+    configured_integration_mode = ai_runtime_config.integration_mode.strip().lower()
+    if configured_integration_mode in ("rest", "mcp"):
+        os.environ["INTEGRATION_MODE"] = configured_integration_mode
+
     configured_provider = ai_runtime_config.ai_provider.strip().lower()
     if configured_provider not in SUPPORTED_AI_PROVIDER_API_KEY_NAMES:
         return None, None
@@ -662,10 +671,20 @@ def _refresh_runtime_ai_configuration(
         workflow_orchestrator.gap_service = _create_live_service(
             AgentType.GAP, "Gap Agent", gap_question_prompt=gap_prompt, langfuse_client=langfuse_client,
         )
-        logger.info(
-            "Applied runtime AI configuration to validator + gap agent (model=%s).",
-            configured_model or "<none; deterministic rules only>",
-        )
+        if configured_key:
+            logger.info(
+                "Applied runtime AI configuration to validator + gap agent (model=%s).",
+                configured_model or "<none>",
+            )
+        else:
+            # Loud, actionable signal: with no key the validator/gap agent run on deterministic
+            # templates, which is exactly what makes the DoR question look "scripted". The key is
+            # per-user — once the logged-in user enters it in the console it loads on the next cycle.
+            logger.warning(
+                "No LLM API key configured — Definition-of-Ready validation and gap-analysis "
+                "questions are running on deterministic templates (questions will look canned). "
+                "Enter your key in the console (Flowbot / Runtime → AI) and it loads automatically."
+            )
     return current_ai_signature
 
 

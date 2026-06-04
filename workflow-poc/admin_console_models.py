@@ -920,7 +920,7 @@ class ConversationPolicyConfig:
 class AIRuntimeConfig:
     """Runtime controls that define how the workflow invokes AI and integration adapters."""
 
-    integration_mode: str = "mcp"
+    integration_mode: str = "rest"
     ai_provider: str = "anthropic"
     model_name: str = "claude-sonnet-4.5"
     credential_reference: str = ""
@@ -935,7 +935,7 @@ class AIRuntimeConfig:
     def from_dict(cls, payload: dict[str, Any]) -> AIRuntimeConfig:
         """Rehydrate AI runtime settings from a JSON-compatible payload."""
         return cls(
-            integration_mode=str(payload.get("integration_mode", "mcp")),
+            integration_mode=str(payload.get("integration_mode", "rest")),
             ai_provider=str(payload.get("ai_provider", "anthropic")),
             model_name=str(payload.get("model_name", "claude-sonnet-4.5")),
             credential_reference=str(payload.get("credential_reference", "")),

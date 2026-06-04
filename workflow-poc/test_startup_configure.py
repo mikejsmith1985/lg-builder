@@ -78,6 +78,28 @@ def test_escalation_channel_is_escalation_only_not_notify_on_stop(monkeypatch):
     assert "poc-escalation-chat" in deleted
 
 
+def test_runtime_seed_never_injects_an_llm_key_and_defaults_rest(monkeypatch):
+    """The cold-start runtime seed must NOT inject an LLM key — it sends the keep-existing sentinel
+    so the per-user key (entered in the console) is the single source — and it defaults the live
+    integration to REST regardless of a stale container INTEGRATION_MODE."""
+    captured: dict = {}
+
+    def _fake_put(path: str, data: dict) -> dict:
+        captured["path"] = path
+        captured["data"] = data
+        return data
+
+    monkeypatch.setattr(startup_configure, "_put", _fake_put)
+    monkeypatch.setenv("INTEGRATION_MODE", "mcp")  # stale container value must not leak into the seed
+    monkeypatch.delenv("INTEGRATION_MODE_DEFAULT", raising=False)
+
+    startup_configure._configure_runtime()
+
+    ai_runtime = captured["data"]["ai_runtime"]
+    assert ai_runtime["credential_reference"] == "__KEY_STORED__", "must keep existing key, never seed one"
+    assert ai_runtime["integration_mode"] == "rest"
+
+
 def test_no_primary_channel_seeded_without_webhook(monkeypatch):
     """Without a primary webhook, poc-chat is not seeded (nothing to point it at)."""
     posted = _capture_channels(monkeypatch)
