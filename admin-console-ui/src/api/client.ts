@@ -46,6 +46,7 @@ import type {
   Playbook,
   PlaybookNode,
   PlaybookEdge,
+  PlaybookDraftInput,
   AgentRecord,
   AgentRecordInput,
   AgentTestResult,
@@ -1523,4 +1524,43 @@ export async function testAgent(
     output: (data['output'] as Record<string, unknown> | null) ?? null,
     reason: data['reason'] != null ? String(data['reason']) : null,
   };
+}
+
+/** Maps a playbook draft spec to the API's snake_case request body. */
+function mapPlaybookDraftToApi(input: PlaybookDraftInput): Record<string, unknown> {
+  return {
+    name: input.name,
+    trigger: input.trigger,
+    description: input.description,
+    worker_agent_ids: input.workerAgentIds,
+  };
+}
+
+/** Generates + validates a draft playbook from a spec WITHOUT saving it (the preview step). */
+export async function draftPlaybook(input: PlaybookDraftInput): Promise<Playbook> {
+  try {
+    const response = await httpClient.post<Record<string, unknown>>('/playbooks/draft', mapPlaybookDraftToApi(input));
+    return mapPlaybookFromApi(response.data);
+  } catch (error) {
+    throw new Error(buildUserFriendlyErrorMessage(error));
+  }
+}
+
+/** Approves a draft and saves it to the library (the HITL commit step). */
+export async function createPlaybook(input: PlaybookDraftInput): Promise<Playbook> {
+  try {
+    const response = await httpClient.post<Record<string, unknown>>('/playbooks', mapPlaybookDraftToApi(input));
+    return mapPlaybookFromApi(response.data);
+  } catch (error) {
+    throw new Error(buildUserFriendlyErrorMessage(error));
+  }
+}
+
+/** Deletes a generated playbook (built-in playbooks are protected by the backend). */
+export async function deletePlaybook(playbookId: string): Promise<void> {
+  try {
+    await httpClient.delete(`/playbooks/${encodeURIComponent(playbookId)}`);
+  } catch (error) {
+    throw new Error(buildUserFriendlyErrorMessage(error));
+  }
 }

@@ -1387,3 +1387,18 @@ class AgentTestResponse(BaseModel):
     summary: str = Field("", description="One-line human summary of the run.")
     output: dict[str, Any] | None = Field(None, description="The agent's structured output, when it ran.")
     reason: str | None = Field(None, description="Why the agent could not be run offline, when ran is False.")
+
+
+class PlaybookDraftRequest(BaseModel):
+    """Inbound spec to generate a playbook: pick registered worker agents, in order, plus metadata.
+
+    This is the entire generation surface — no code, no free-form graph. The server validates the
+    steps against the registry and assembles the graph deterministically.
+    """
+
+    name: str = Field(..., min_length=1, description="Display name for the playbook.")
+    trigger: str = Field(..., min_length=1, description="The 'run me when…' the supervisor routes on.")
+    description: str = Field("", description="What the playbook does.")
+    worker_agent_ids: list[str] = Field(
+        default_factory=list, description="Ordered list of registered worker agent ids — the steps."
+    )

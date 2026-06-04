@@ -571,3 +571,11 @@ export interface AgentTestResult {
   output: Record<string, unknown> | null;
   reason: string | null;
 }
+
+/** A spec to draft/create a playbook: ordered worker steps + metadata (the generation surface). */
+export interface PlaybookDraftInput {
+  name: string;
+  trigger: string;
+  description: string;
+  workerAgentIds: string[];
+}

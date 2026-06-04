@@ -2130,3 +2130,64 @@ def test_test_connector_agent_reports_not_offline_testable(test_client_and_store
     assert response.status_code == 200
     body = response.json()
     assert body["ran"] is False and body["reason"]
+
+
+# ── Playbook Builder (draft → approve → library) endpoints ────────────────────
+
+
+def test_draft_playbook_validates_without_saving(test_client_and_store):
+    """GIVEN a valid spec WHEN drafting THEN a graph is returned but the library is unchanged."""
+    api_client, store = test_client_and_store
+    before = len(store.list_playbooks())
+
+    response = api_client.post(
+        "/api/playbooks/draft",
+        json={
+            "name": "Quick Triage",
+            "trigger": "Run me when a low-priority request arrives.",
+            "description": "Intake then validate.",
+            "worker_agent_ids": ["worker_intake", "worker_validator"],
+        },
+    )
+    assert response.status_code == 200
+    body = response.json()
+    assert body["source"] == "generated"
+    assert len(body["graph_spec"]["nodes"]) >= 3  # two steps + a terminal
+    # Draft is NOT persisted.
+    assert len(store.list_playbooks()) == before
+
+
+def test_draft_playbook_rejects_a_watcher_step(test_client_and_store):
+    """GIVEN a watcher in the steps WHEN drafting THEN the API rejects it (422)."""
+    api_client, _store = test_client_and_store
+    response = api_client.post(
+        "/api/playbooks/draft",
+        json={"name": "Bad", "trigger": "run me when", "worker_agent_ids": ["watcher_servicenow_poller"]},
+    )
+    assert response.status_code == 422
+
+
+def test_create_then_delete_generated_playbook(test_client_and_store):
+    """GIVEN an approved spec WHEN created THEN it joins the library and can be deleted."""
+    api_client, store = test_client_and_store
+
+    created = api_client.post(
+        "/api/playbooks",
+        json={
+            "name": "Quick Triage",
+            "trigger": "Run me when a low-priority request arrives.",
+            "worker_agent_ids": ["worker_intake", "worker_validator"],
+        },
+    )
+    assert created.status_code == 201
+    playbook_id = created.json()["playbook_id"]
+    assert store.get_playbook(playbook_id) is not None  # persisted (the approval)
+
+    assert api_client.delete(f"/api/playbooks/{playbook_id}").status_code == 204
+    assert store.get_playbook(playbook_id) is None
+
+
+def test_builtin_playbook_cannot_be_deleted(test_client_and_store):
+    """GIVEN Playbook #1 WHEN deleting it THEN the API protects it (400)."""
+    api_client, _store = test_client_and_store
+    assert api_client.delete("/api/playbooks/playbook_1_sdlc").status_code == 400

@@ -6,8 +6,8 @@
 // the library holds Playbook #1 — the live SDLC flow. Authoring playbooks arrives in a later phase.
 
 import { useEffect, useState } from 'react';
-import { getPlaybooks } from '../api/client';
-import type { Playbook, PlaybookNode } from '../types';
+import { getPlaybooks, getAgents, draftPlaybook, createPlaybook, deletePlaybook } from '../api/client';
+import type { Playbook, PlaybookNode, AgentRecord, PlaybookDraftInput } from '../types';
 
 // ── Node rendering ────────────────────────────────────────────────────────────
 
@@ -114,6 +114,152 @@ function PlaybookGraph({ playbook }: { playbook: Playbook }) {
   );
 }
 
+// ── Composer (generate → preview → approve) ─────────────────────────────────
+
+/** Compose a new playbook from ordered worker agents, preview the generated graph, then save it. */
+function PlaybookComposer({ onSaved, onCancel }: { onSaved: (saved: Playbook) => void; onCancel: () => void }) {
+  const [workers, setWorkers] = useState<AgentRecord[]>([]);
+  const [name, setName] = useState('');
+  const [trigger, setTrigger] = useState('');
+  const [description, setDescription] = useState('');
+  const [steps, setSteps] = useState<string[]>([]);
+  const [draft, setDraft] = useState<Playbook | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [isBusy, setIsBusy] = useState(false);
+
+  useEffect(() => {
+    (async () => {
+      try {
+        const agents = await getAgents();
+        setWorkers(agents.filter((agent) => agent.kind === 'worker'));
+      } catch {
+        setError('Could not load worker agents.');
+      }
+    })();
+  }, []);
+
+  const inputClass =
+    'w-full px-3 py-2 rounded-lg text-sm bg-gray-800 border border-gray-700 text-gray-100 focus:outline-none focus:ring-2 focus:ring-cyan-500';
+  const draftInput = (): PlaybookDraftInput => ({ name: name.trim(), trigger: trigger.trim(), description, workerAgentIds: steps });
+  const workerName = (agentId: string) => workers.find((w) => w.agentId === agentId)?.name ?? agentId;
+
+  async function handlePreview() {
+    setIsBusy(true);
+    setError(null);
+    setDraft(null);
+    try {
+      setDraft(await draftPlaybook(draftInput()));
+    } catch (previewError) {
+      setError(previewError instanceof Error ? previewError.message : 'Preview failed.');
+    } finally {
+      setIsBusy(false);
+    }
+  }
+
+  async function handleApprove() {
+    setIsBusy(true);
+    setError(null);
+    try {
+      onSaved(await createPlaybook(draftInput()));
+    } catch (saveError) {
+      setError(saveError instanceof Error ? saveError.message : 'Save failed.');
+    } finally {
+      setIsBusy(false);
+    }
+  }
+
+  // Editing the spec invalidates a stale preview so an operator never approves something they didn't see.
+  function changeSpec(apply: () => void) {
+    apply();
+    setDraft(null);
+  }
+
+  return (
+    <div className="bg-gray-900/40 border border-gray-800 rounded-xl p-5 space-y-4">
+      <h2 className="text-sm font-semibold text-gray-200">New playbook</h2>
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <label className="block">
+          <span className="text-[11px] uppercase tracking-wider text-gray-500">Name</span>
+          <input className={inputClass} value={name} onChange={(e) => changeSpec(() => setName(e.target.value))} />
+        </label>
+        <label className="block">
+          <span className="text-[11px] uppercase tracking-wider text-gray-500">Trigger (run me when…)</span>
+          <input className={inputClass} value={trigger} onChange={(e) => changeSpec(() => setTrigger(e.target.value))} />
+        </label>
+      </div>
+      <label className="block">
+        <span className="text-[11px] uppercase tracking-wider text-gray-500">Description</span>
+        <textarea className={inputClass} rows={2} value={description} onChange={(e) => changeSpec(() => setDescription(e.target.value))} />
+      </label>
+
+      {/* Ordered worker steps */}
+      <div>
+        <span className="text-[11px] uppercase tracking-wider text-gray-500">Steps (worker agents, in order)</span>
+        <div className="mt-1 space-y-1.5">
+          {steps.map((agentId, index) => (
+            <div key={`${agentId}-${index}`} className="flex items-center gap-2 text-sm">
+              <span className="text-gray-500 w-5">{index + 1}.</span>
+              <span className="flex-1 text-gray-200">{workerName(agentId)}</span>
+              <button
+                onClick={() => changeSpec(() => setSteps((prev) => prev.filter((_, i) => i !== index)))}
+                className="text-xs text-rose-300 hover:text-rose-200"
+              >
+                remove
+              </button>
+            </div>
+          ))}
+          {steps.length === 0 && <p className="text-xs text-gray-500">No steps yet — add a worker below.</p>}
+        </div>
+        <select
+          className={`${inputClass} mt-2`}
+          value=""
+          onChange={(e) => {
+            const agentId = e.target.value;
+            if (agentId) changeSpec(() => setSteps((prev) => [...prev, agentId]));
+          }}
+        >
+          <option value="">+ Add a worker step…</option>
+          {workers.map((worker) => (
+            <option key={worker.agentId} value={worker.agentId}>{worker.name}</option>
+          ))}
+        </select>
+      </div>
+
+      {error && <div className="bg-rose-400/10 border border-rose-400/30 text-rose-400 px-3 py-2 rounded-lg text-sm">{error}</div>}
+
+      <div className="flex gap-2">
+        <button
+          onClick={handlePreview}
+          disabled={isBusy || !name.trim() || !trigger.trim() || steps.length === 0}
+          className="bg-gray-700 hover:bg-gray-600 text-gray-100 font-medium px-4 py-2 rounded-lg text-sm disabled:opacity-50"
+        >
+          {isBusy && !draft ? 'Generating…' : 'Preview'}
+        </button>
+        <button type="button" onClick={onCancel} className="px-4 py-2 rounded-lg text-sm text-gray-400 hover:text-gray-200">
+          Cancel
+        </button>
+      </div>
+
+      {/* Generated draft preview + the approval gate. */}
+      {draft && (
+        <div className="space-y-4 border-t border-gray-800 pt-4">
+          <div className="text-xs font-semibold uppercase tracking-wider text-emerald-400">Generated draft — review before saving</div>
+          <div className="bg-gray-950/50 border border-gray-800 rounded-xl p-6 overflow-x-auto">
+            <PlaybookGraph playbook={draft} />
+          </div>
+          <button
+            onClick={handleApprove}
+            disabled={isBusy}
+            className="bg-emerald-500 hover:bg-emerald-400 text-gray-950 font-semibold px-4 py-2 rounded-lg text-sm disabled:opacity-50"
+          >
+            {isBusy ? 'Saving…' : 'Approve & save to library'}
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
 // ── Page ──────────────────────────────────────────────────────────────────────
 
 export default function PlaybookViewer() {
@@ -121,13 +267,18 @@ export default function PlaybookViewer() {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [isComposing, setIsComposing] = useState(false);
+
+  async function loadPlaybooks(selectId?: string) {
+    const loaded = await getPlaybooks();
+    setPlaybooks(loaded);
+    setSelectedId((current) => selectId ?? current ?? loaded[0]?.playbookId ?? null);
+  }
 
   useEffect(() => {
     (async () => {
       try {
-        const loaded = await getPlaybooks();
-        setPlaybooks(loaded);
-        setSelectedId(loaded[0]?.playbookId ?? null);
+        await loadPlaybooks();
       } catch {
         setLoadError('Could not load playbooks — check the server logs.');
       } finally {
@@ -138,14 +289,35 @@ export default function PlaybookViewer() {
 
   const selected = playbooks.find((playbook) => playbook.playbookId === selectedId) ?? null;
 
+  async function handleDelete(playbook: Playbook) {
+    if (!window.confirm(`Delete playbook "${playbook.name}"?`)) return;
+    setLoadError(null);
+    try {
+      await deletePlaybook(playbook.playbookId);
+      const remaining = playbooks.filter((p) => p.playbookId !== playbook.playbookId);
+      setPlaybooks(remaining);
+      setSelectedId(remaining[0]?.playbookId ?? null);
+    } catch (deleteError) {
+      setLoadError(deleteError instanceof Error ? deleteError.message : 'Delete failed.');
+    }
+  }
+
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="text-2xl font-semibold text-gray-50">Playbooks</h1>
-        <p className="text-sm text-gray-400 mt-1">
-          The registered, gated flows the Supervisor routes work to — view-only. Authoring arrives with
-          the agent &amp; playbook builders.
-        </p>
+      <div className="flex items-start justify-between gap-4">
+        <div>
+          <h1 className="text-2xl font-semibold text-gray-50">Playbooks</h1>
+          <p className="text-sm text-gray-400 mt-1">
+            The registered, gated flows the Supervisor routes work to. Compose a new one from worker
+            agents, preview the generated graph, then approve it into the library.
+          </p>
+        </div>
+        <button
+          onClick={() => { setIsComposing(true); }}
+          className="shrink-0 bg-cyan-500 hover:bg-cyan-400 text-gray-950 font-semibold px-4 py-2 rounded-lg text-sm"
+        >
+          + New playbook
+        </button>
       </div>
 
       {isLoading && <div className="text-sm text-gray-400">Loading playbooks…</div>}
@@ -188,10 +360,29 @@ export default function PlaybookViewer() {
             })}
           </aside>
 
-          {/* Selected playbook detail + graph. */}
+          {/* Composer, or the selected playbook detail + graph. */}
           <section className="flex-1 min-w-0">
-            {selected ? (
+            {isComposing ? (
+              <PlaybookComposer
+                onCancel={() => setIsComposing(false)}
+                onSaved={async (saved) => {
+                  setIsComposing(false);
+                  await loadPlaybooks(saved.playbookId);
+                }}
+              />
+            ) : selected ? (
               <div className="space-y-5">
+                <div className="flex items-start justify-between gap-3">
+                  <h2 className="text-lg font-semibold text-gray-100">{selected.name}</h2>
+                  {!selected.isBuiltin && (
+                    <button
+                      onClick={() => handleDelete(selected)}
+                      className="shrink-0 text-sm px-3 py-1.5 rounded-lg border border-rose-500/40 text-rose-300 hover:border-rose-400"
+                    >
+                      Delete
+                    </button>
+                  )}
+                </div>
                 <div className="bg-cyan-400/5 border border-cyan-400/20 rounded-xl px-4 py-3">
                   <div className="text-xs font-semibold uppercase tracking-wider text-cyan-400 mb-1">
                     Runs when

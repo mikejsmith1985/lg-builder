@@ -20,6 +20,7 @@ from typing import Any
 from admin_console_models import AdminConsoleConfig
 from admin_console_store import AdminConsoleStore
 from agent_registry import SUPPORTED_AGENT_KINDS, AgentIoContract, AgentRecord
+from playbook_builder import build_linear_playbook
 
 # ── Tool names ────────────────────────────────────────────────────────────────
 TOOL_GET_CURRENT_CONFIG = "get_current_config"
@@ -27,6 +28,8 @@ TOOL_LIST_WORKFLOW_TEMPLATES = "list_workflow_templates"
 TOOL_APPLY_WORKFLOW_TEMPLATE = "apply_workflow_template"
 TOOL_LIST_AGENTS = "list_agents"
 TOOL_CREATE_AGENT = "create_agent"
+TOOL_DRAFT_PLAYBOOK = "draft_playbook"
+TOOL_SAVE_PLAYBOOK = "save_playbook"
 
 # The full tool list advertised to the model. Order is stable so the cached prompt prefix
 # (tools + system) stays byte-identical across turns.
@@ -75,7 +78,48 @@ CONFIGURATOR_TOOLS: list[dict[str, Any]] = [
             "required": ["name", "kind", "description"],
         },
     },
+    {
+        "name": TOOL_DRAFT_PLAYBOOK,
+        "description": "Draft (preview) a new playbook from an ordered list of worker agents, WITHOUT saving it. Use list_agents first to pick real worker ids. Returns the draft's steps for you and the operator to review. Always draft and get the operator's approval before saving.",
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "name": {"type": "string", "description": "Display name for the playbook."},
+                "trigger": {"type": "string", "description": "The 'run me when…' text the supervisor routes on."},
+                "description": {"type": "string", "description": "What the playbook does (optional)."},
+                "worker_agent_ids": {"type": "array", "items": {"type": "string"},
+                                      "description": "Ordered worker agent ids — the steps, in run order."},
+            },
+            "required": ["name", "trigger", "worker_agent_ids"],
+        },
+    },
+    {
+        "name": TOOL_SAVE_PLAYBOOK,
+        "description": "Save an approved playbook to the library. ONLY call this after the operator has reviewed the draft and explicitly approved it (this is the human approval gate). Same arguments as draft_playbook.",
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "name": {"type": "string", "description": "Display name for the playbook."},
+                "trigger": {"type": "string", "description": "The 'run me when…' text the supervisor routes on."},
+                "description": {"type": "string", "description": "What the playbook does (optional)."},
+                "worker_agent_ids": {"type": "array", "items": {"type": "string"},
+                                      "description": "Ordered worker agent ids — the steps, in run order."},
+            },
+            "required": ["name", "trigger", "worker_agent_ids"],
+        },
+    },
 ]
+
+
+def _build_playbook_from_tool_input(tool_input: dict[str, Any], store: AdminConsoleStore):
+    """Shared draft assembly for the draft/save playbook tools — validates against the registry."""
+    return build_linear_playbook(
+        name=str(tool_input.get("name", "")).strip(),
+        trigger=str(tool_input.get("trigger", "")).strip(),
+        description=str(tool_input.get("description", "")),
+        worker_agent_ids=[str(step) for step in (tool_input.get("worker_agent_ids") or [])],
+        agents=store.list_agent_records(),
+    )
 
 
 def _summarize_config(config: AdminConsoleConfig, store: AdminConsoleStore) -> dict[str, Any]:
@@ -171,6 +215,33 @@ def execute_configurator_tool(
             store.upsert_agent_record(new_agent)
             return json.dumps(
                 {"created_agent_id": new_agent.agent_id, "name": new_agent.name, "kind": new_agent.kind}
+            )
+
+        if tool_name == TOOL_DRAFT_PLAYBOOK:
+            try:
+                draft = _build_playbook_from_tool_input(tool_input, store)
+            except ValueError as build_error:
+                return f"Could not draft the playbook: {build_error}"
+            steps = [n.agent_id for n in draft.graph_spec.nodes if n.agent_id]
+            return json.dumps(
+                {
+                    "draft": True,
+                    "saved": False,
+                    "name": draft.name,
+                    "trigger": draft.trigger,
+                    "steps": steps,
+                    "note": "Draft only — show this to the operator and get explicit approval before save_playbook.",
+                }
+            )
+
+        if tool_name == TOOL_SAVE_PLAYBOOK:
+            try:
+                playbook = _build_playbook_from_tool_input(tool_input, store)
+            except ValueError as build_error:
+                return f"Could not save the playbook, nothing was written: {build_error}"
+            store.upsert_playbook(playbook)
+            return json.dumps(
+                {"saved": True, "playbook_id": playbook.playbook_id, "name": playbook.name}
             )
 
         return f"Unknown tool '{tool_name}'."

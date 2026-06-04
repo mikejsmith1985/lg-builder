@@ -342,12 +342,19 @@ active every LLM call is also traced in the Langfuse dashboard.
 
 ### Playbooks (`/playbooks`)
 
-A **read-only** view of the registered playbooks — the gated, deterministic flows the
-Supervisor routes work to. Each playbook shows its **trigger** ("run me when…"), a
-description, and its graph: the fixed spine (Intake → Validation → Definition-of-Ready
-gate) and the two branches (Ready → Jira; Not ready → gap questions → Product Owner
-pause). Today the library holds **Playbook #1**, the live SDLC flow. You view playbooks
-here; authoring them in plain English arrives with the agent &amp; playbook builders.
+The library of registered playbooks — the gated, deterministic flows the Supervisor routes
+work to. Each playbook shows its **trigger** ("run me when…"), a description, and its graph.
+**Playbook #1** (the live SDLC flow) shows the fixed spine (Intake → Validation →
+Definition-of-Ready gate) and its two branches (Ready → Jira; Not ready → gap questions →
+Product Owner pause).
+
+**Compose a new playbook** with **+ New playbook**: give it a name and trigger, then add
+**worker agents** as ordered steps. Click **Preview** to generate the flow's graph, review
+it, and **Approve & save to library** — saving is gated behind that human approval, and the
+graph is built only from real registered workers (nothing is freeform). Flowbot can also
+draft a playbook for you in plain English and save it once you approve. Generated playbooks
+can be deleted; built-ins (Playbook #1) are protected. Generated playbooks are linear
+sequences for now; branching flows like Playbook #1 stay built-in until generation widens.
 
 ### Agent Builder (`/agents`)
 

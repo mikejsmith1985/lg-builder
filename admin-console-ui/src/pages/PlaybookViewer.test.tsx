@@ -1,6 +1,6 @@
-// Tests for the PlaybookViewer page — the read-only Playbook library + graph.
+// Tests for the PlaybookViewer page — the Playbook library, graph, and compose→approve flow.
 import { describe, it, expect, vi } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import PlaybookViewer from './PlaybookViewer';
 
 const PLAYBOOK_NAME = 'Playbook #1 — SDLC Intake to Delivery';
@@ -35,7 +35,43 @@ vi.mock('../api/client', () => {
       ],
     },
   };
-  return { getPlaybooks: vi.fn().mockResolvedValue([playbook]) };
+  const worker = {
+    agentId: 'worker_intake',
+    name: 'Intake Normalizer',
+    kind: 'worker',
+    description: 'Normalize a ticket.',
+    systemPrompt: '',
+    model: '',
+    connectors: ['servicenow'],
+    ioContract: { inputs: [], outputs: [] },
+    rails: {},
+    isBuiltin: true,
+    createdAt: '2026-06-04T00:00:00Z',
+  };
+  const draft = {
+    playbookId: 'playbook_draft',
+    name: 'Quick Triage',
+    description: '',
+    trigger: 'Run me for triage.',
+    source: 'generated',
+    graphRef: 'generated:linear:worker_intake',
+    isBuiltin: false,
+    createdAt: '2026-06-04T00:00:00Z',
+    graphSpec: {
+      nodes: [
+        { nodeId: 'step_0', label: 'Intake Normalizer', kind: 'agent', lane: 'spine', agentId: 'worker_intake' },
+        { nodeId: 'done', label: 'Complete', kind: 'terminal', lane: 'spine', agentId: null },
+      ],
+      edges: [{ source: 'step_0', target: 'done', label: '' }],
+    },
+  };
+  return {
+    getPlaybooks: vi.fn().mockResolvedValue([playbook]),
+    getAgents: vi.fn().mockResolvedValue([worker]),
+    draftPlaybook: vi.fn().mockResolvedValue(draft),
+    createPlaybook: vi.fn().mockResolvedValue({ ...draft, playbookId: 'playbook_saved' }),
+    deletePlaybook: vi.fn().mockResolvedValue(undefined),
+  };
 });
 
 describe('PlaybookViewer', () => {
@@ -62,5 +98,31 @@ describe('PlaybookViewer', () => {
     await screen.findByText(PLAYBOOK_TRIGGER);
     expect(screen.getAllByText(PLAYBOOK_NAME).length).toBeGreaterThan(0);
     expect(screen.getByText('Built-in')).toBeInTheDocument();
+  });
+
+  it('composes a playbook: add step → preview the generated draft → approve & save', async () => {
+    const client = await import('../api/client');
+    render(<PlaybookViewer />);
+    await screen.findByText(PLAYBOOK_TRIGGER);
+
+    // Open the composer.
+    fireEvent.click(screen.getByRole('button', { name: '+ New playbook' }));
+    await screen.findByText('New playbook');
+
+    // Fill the spec and add a worker step.
+    fireEvent.change(screen.getByRole('combobox'), { target: { value: 'worker_intake' } });
+    const inputs = document.querySelectorAll('input');
+    fireEvent.change(inputs[0], { target: { value: 'Quick Triage' } }); // Name
+    fireEvent.change(inputs[1], { target: { value: 'Run me for triage.' } }); // Trigger
+
+    // Preview generates the draft (no save yet — the HITL gate).
+    fireEvent.click(screen.getByRole('button', { name: 'Preview' }));
+    await screen.findByText('Generated draft — review before saving');
+    expect(client.draftPlaybook).toHaveBeenCalled();
+    expect(client.createPlaybook).not.toHaveBeenCalled();
+
+    // Approve → save to library.
+    fireEvent.click(screen.getByRole('button', { name: 'Approve & save to library' }));
+    await waitFor(() => expect(client.createPlaybook).toHaveBeenCalled());
   });
 });

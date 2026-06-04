@@ -79,6 +79,7 @@ from admin_console_api_models import (
     PipelineEventResponse,
     PipelineWorkItemResponse,
     PlaybookResponse,
+    PlaybookDraftRequest,
     AgentRecordRequest,
     AgentRecordResponse,
     AgentTestRequest,
@@ -92,6 +93,7 @@ import uuid
 
 from agent_registry import AgentIoContract, AgentRecord
 from agent_test_runner import run_agent_offline
+from playbook_builder import build_linear_playbook
 from admin_console_models import (
     ActionStep,
     AdminConsoleConfig,
@@ -3555,6 +3557,63 @@ async def get_playbook(playbook_id: str, store: StoreDep) -> PlaybookResponse:
     if playbook is None:
         raise HTTPException(status_code=404, detail=f"Playbook '{playbook_id}' not found.")
     return PlaybookResponse(**playbook.to_dict())
+
+
+def _draft_playbook_from_request(request: PlaybookDraftRequest, store: AdminConsoleStore) -> Any:
+    """Build a validated draft playbook from a spec, composing only from registered worker agents.
+
+    Raises ValueError (surfaced as 422) when the spec references unknown or non-worker agents.
+    """
+    return build_linear_playbook(
+        name=request.name,
+        trigger=request.trigger,
+        description=request.description,
+        worker_agent_ids=request.worker_agent_ids,
+        agents=store.list_agent_records(),
+    )
+
+
+@app.post("/api/playbooks/draft", response_model=PlaybookResponse)
+async def draft_playbook(request: PlaybookDraftRequest, store: StoreDep) -> PlaybookResponse:
+    """Generate + validate a draft playbook from a spec, WITHOUT saving it.
+
+    This is the 'generate' step: the draft is returned for the viewer to render and the operator to
+    review. Nothing is written to the library until POST /api/playbooks (the approval).
+    """
+    logger.info("POST /api/playbooks/draft — name=%s steps=%s", request.name, request.worker_agent_ids)
+    try:
+        draft = _draft_playbook_from_request(request, store)
+    except ValueError as validation_error:
+        raise HTTPException(status_code=422, detail=str(validation_error))
+    return PlaybookResponse(**draft.to_dict())
+
+
+@app.post("/api/playbooks", response_model=PlaybookResponse, status_code=201)
+async def create_playbook(request: PlaybookDraftRequest, store: StoreDep) -> PlaybookResponse:
+    """Approve a draft and add it to the library (the HITL gate's commit step).
+
+    The graph is re-built server-side from the validated spec — the client never supplies the graph,
+    so an approved playbook is always well-formed and composed only from registered worker agents.
+    """
+    logger.info("POST /api/playbooks — name=%s", request.name)
+    try:
+        playbook = _draft_playbook_from_request(request, store)
+    except ValueError as validation_error:
+        raise HTTPException(status_code=422, detail=str(validation_error))
+    store.upsert_playbook(playbook)
+    return PlaybookResponse(**playbook.to_dict())
+
+
+@app.delete("/api/playbooks/{playbook_id}", status_code=204)
+async def delete_playbook(playbook_id: str, store: StoreDep) -> None:
+    """Delete a generated playbook. Built-in playbooks (e.g. Playbook #1) are protected."""
+    logger.info("DELETE /api/playbooks/%s", playbook_id)
+    existing = store.get_playbook(playbook_id)
+    if existing is None:
+        raise HTTPException(status_code=404, detail=f"Playbook '{playbook_id}' not found.")
+    if existing.is_builtin:
+        raise HTTPException(status_code=400, detail="Built-in playbooks cannot be deleted.")
+    store.delete_playbook(playbook_id)
 
 
 # ── Agent registry (Agent Builder) ────────────────────────────────────────────

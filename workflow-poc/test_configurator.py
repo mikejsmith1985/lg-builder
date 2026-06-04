@@ -194,3 +194,53 @@ def test_create_agent_tool_rejects_bad_kind():
         TOOL_CREATE_AGENT, {"name": "X", "kind": "boss", "description": "d"}, store
     )
     assert "Invalid kind" in result
+
+
+# ── Playbook-authoring tools (draft → approve → save) ──────────────────────────
+
+
+def test_draft_playbook_tool_previews_without_saving():
+    """GIVEN worker steps WHEN drafting via the tool THEN steps are returned and nothing is saved."""
+    from configurator_tools import TOOL_DRAFT_PLAYBOOK
+
+    store = _temp_store()
+    before = len(store.list_playbooks())
+    result = json.loads(
+        execute_configurator_tool(
+            TOOL_DRAFT_PLAYBOOK,
+            {"name": "Triage", "trigger": "Run me for triage.", "worker_agent_ids": ["worker_intake", "worker_validator"]},
+            store,
+        )
+    )
+    assert result["draft"] is True and result["saved"] is False
+    assert result["steps"] == ["worker_intake", "worker_validator"]
+    assert len(store.list_playbooks()) == before  # HITL gate: draft does not persist
+
+
+def test_save_playbook_tool_persists_after_approval():
+    """GIVEN an approved spec WHEN saving via the tool THEN the playbook joins the library."""
+    from configurator_tools import TOOL_SAVE_PLAYBOOK
+
+    store = _temp_store()
+    result = json.loads(
+        execute_configurator_tool(
+            TOOL_SAVE_PLAYBOOK,
+            {"name": "Triage", "trigger": "Run me for triage.", "worker_agent_ids": ["worker_intake"]},
+            store,
+        )
+    )
+    assert result["saved"] is True
+    assert store.get_playbook(result["playbook_id"]) is not None
+
+
+def test_draft_playbook_tool_rejects_a_watcher_step():
+    """GIVEN a watcher step WHEN drafting THEN a recoverable error message is returned."""
+    from configurator_tools import TOOL_DRAFT_PLAYBOOK
+
+    store = _temp_store()
+    result = execute_configurator_tool(
+        TOOL_DRAFT_PLAYBOOK,
+        {"name": "Bad", "trigger": "run", "worker_agent_ids": ["watcher_servicenow_poller"]},
+        store,
+    )
+    assert "Could not draft" in result
