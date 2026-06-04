@@ -1779,7 +1779,9 @@ def test_put_runtime_raw_api_key_is_obfuscated_in_store(test_client_and_store):
     raw_key = "AlzaSyCjewSomeRealKey123"
     payload = _build_runtime_payload()
     payload["ai_runtime"]["credential_reference"] = raw_key
-    response = api_client.put("/api/config/runtime", json=payload)
+    # Mock the live-model fetch so the (real) raw key here never hits the provider network.
+    with patch("admin_console_api._fetch_ai_provider_models", return_value=([], None)):
+        response = api_client.put("/api/config/runtime", json=payload)
     assert response.status_code == 200
     data = response.json()
     # Frontend receives the sentinel, not the raw key.
@@ -1800,21 +1802,23 @@ def test_put_runtime_sentinel_preserves_existing_stored_key(test_client_and_stor
     THEN the existing stored key is preserved unchanged."""
     api_client, store = test_client_and_store
     raw_key = "OriginalRawKey456"
-    # First save — persists the raw key obfuscated.
-    first_payload = _build_runtime_payload()
-    first_payload["ai_runtime"]["credential_reference"] = raw_key
-    api_client.put("/api/config/runtime", json=first_payload)
+    # Mock the live-model fetch so the raw key here never hits the provider network.
+    with patch("admin_console_api._fetch_ai_provider_models", return_value=([], None)):
+        # First save — persists the raw key obfuscated.
+        first_payload = _build_runtime_payload()
+        first_payload["ai_runtime"]["credential_reference"] = raw_key
+        api_client.put("/api/config/runtime", json=first_payload)
 
-    saved_after_first = store.get_active_config()
-    assert saved_after_first is not None
-    stored_obfuscated = saved_after_first.runtime.ai_runtime.credential_reference
-    assert stored_obfuscated.startswith("RAW_KEY:")
+        saved_after_first = store.get_active_config()
+        assert saved_after_first is not None
+        stored_obfuscated = saved_after_first.runtime.ai_runtime.credential_reference
+        assert stored_obfuscated.startswith("RAW_KEY:")
 
-    # Second save — frontend sends sentinel meaning "keep the stored key".
-    sentinel_payload = _build_runtime_payload()
-    sentinel_payload["ai_runtime"]["credential_reference"] = "__KEY_STORED__"
-    response = api_client.put("/api/config/runtime", json=sentinel_payload)
-    assert response.status_code == 200
+        # Second save — frontend sends sentinel meaning "keep the stored key".
+        sentinel_payload = _build_runtime_payload()
+        sentinel_payload["ai_runtime"]["credential_reference"] = "__KEY_STORED__"
+        response = api_client.put("/api/config/runtime", json=sentinel_payload)
+        assert response.status_code == 200
 
     saved_after_second = store.get_active_config()
     assert saved_after_second is not None
@@ -1829,26 +1833,65 @@ def test_put_runtime_empty_credential_preserves_existing_stored_key(test_client_
     silently wiped. Regression guard for the per-user AI key not persisting across runtime edits."""
     api_client, store = test_client_and_store
     raw_key = "KeyThatMustSurvive789"
-    # First save — persist the raw key (obfuscated).
-    first_payload = _build_runtime_payload()
-    first_payload["ai_runtime"]["credential_reference"] = raw_key
-    api_client.put("/api/config/runtime", json=first_payload)
-    stored_obfuscated = store.get_active_config().runtime.ai_runtime.credential_reference
-    assert stored_obfuscated.startswith("RAW_KEY:")
+    # Mock the live-model fetch so the raw key here never hits the provider network.
+    with patch("admin_console_api._fetch_ai_provider_models", return_value=([], None)):
+        # First save — persist the raw key (obfuscated).
+        first_payload = _build_runtime_payload()
+        first_payload["ai_runtime"]["credential_reference"] = raw_key
+        api_client.put("/api/config/runtime", json=first_payload)
+        stored_obfuscated = store.get_active_config().runtime.ai_runtime.credential_reference
+        assert stored_obfuscated.startswith("RAW_KEY:")
 
-    # Second save — model changed, key field left EMPTY (the real-world Flowbot/partial-save case
-    # that was wiping the key).
-    empty_payload = _build_runtime_payload()
-    empty_payload["ai_runtime"]["credential_reference"] = ""
-    empty_payload["ai_runtime"]["model_name"] = "claude-sonnet-4.5"
-    response = api_client.put("/api/config/runtime", json=empty_payload)
-    assert response.status_code == 200
+        # Second save — model changed, key field left EMPTY (the real-world Flowbot/partial-save case
+        # that was wiping the key). Use a real model id so only the empty-key path is under test here.
+        empty_payload = _build_runtime_payload()
+        empty_payload["ai_runtime"]["credential_reference"] = ""
+        empty_payload["ai_runtime"]["model_name"] = "claude-haiku-4-5-20251001"
+        response = api_client.put("/api/config/runtime", json=empty_payload)
+        assert response.status_code == 200
 
     saved = store.get_active_config()
     # The key must survive untouched …
     assert saved.runtime.ai_runtime.credential_reference == stored_obfuscated
     # … and the intended model change must still apply.
-    assert saved.runtime.ai_runtime.model_name == "claude-sonnet-4.5"
+    assert saved.runtime.ai_runtime.model_name == "claude-haiku-4-5-20251001"
+
+
+def test_put_runtime_rejects_model_not_in_live_list(test_client_and_store):
+    """GIVEN a model name the provider does not actually expose (e.g. a hallucinated
+    'claude-sonnet-4.5') WHEN saving runtime config THEN the save is rejected (422) so a fake
+    model can never persist and 404 at call time. Enforces the 'only real models' rule."""
+    api_client, _ = test_client_and_store
+    live_models = ["claude-haiku-4-5-20251001", "claude-sonnet-4-5-20250929"]
+    payload = _build_runtime_payload()  # model defaults to the fake 'claude-sonnet-4.5'
+    with patch("admin_console_api._resolve_ai_api_key", return_value="real-key"), \
+         patch("admin_console_api._fetch_ai_provider_models", return_value=(live_models, None)):
+        response = api_client.put("/api/config/runtime", json=payload)
+    assert response.status_code == 422
+    assert "not a current" in response.json()["detail"]
+
+
+def test_put_runtime_accepts_model_in_live_list(test_client_and_store):
+    """GIVEN a model name that IS in the provider's live list WHEN saving THEN the save succeeds."""
+    api_client, _ = test_client_and_store
+    live_models = ["claude-haiku-4-5-20251001"]
+    payload = _build_runtime_payload()
+    payload["ai_runtime"]["model_name"] = "claude-haiku-4-5-20251001"
+    with patch("admin_console_api._resolve_ai_api_key", return_value="real-key"), \
+         patch("admin_console_api._fetch_ai_provider_models", return_value=(live_models, None)):
+        response = api_client.put("/api/config/runtime", json=payload)
+    assert response.status_code == 200
+
+
+def test_put_runtime_allows_save_when_models_cannot_be_verified(test_client_and_store):
+    """GIVEN the live model list can't be fetched (provider unreachable / no key) WHEN saving THEN
+    the save is NOT blocked on a transient issue — we just don't get to reject."""
+    api_client, _ = test_client_and_store
+    payload = _build_runtime_payload()  # fake model, but we can't verify it
+    with patch("admin_console_api._resolve_ai_api_key", return_value="real-key"), \
+         patch("admin_console_api._fetch_ai_provider_models", return_value=([], "provider unreachable")):
+        response = api_client.put("/api/config/runtime", json=payload)
+    assert response.status_code == 200
 
 
 def test_test_ai_with_stored_sentinel_resolves_from_db(test_client_and_store):

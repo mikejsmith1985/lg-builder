@@ -2694,6 +2694,25 @@ async def update_runtime_config(
         # Raw key typed by the user — obfuscate before writing to SQLite.
         runtime_dict["ai_runtime"]["credential_reference"] = _obfuscate_raw_api_key(incoming_credential)
 
+    # Enforce "only real models": never persist a model the provider doesn't actually expose — a
+    # made-up id (e.g. a hallucinated "claude-sonnet-4.5" from Flowbot) 404s at call time and silently
+    # breaks every run. Validate against the provider's LIVE model list, but only when we can resolve a
+    # key to check with; if we can't verify (no key, or the provider is unreachable) we don't block the
+    # save on a transient issue — we just don't get to reject.
+    resolved_credential = runtime_dict["ai_runtime"].get("credential_reference") or ""
+    incoming_model = (runtime_dict["ai_runtime"].get("model_name") or "").strip()
+    incoming_provider = (runtime_dict["ai_runtime"].get("ai_provider") or "").strip()
+    if incoming_model and incoming_provider and _resolve_ai_api_key(incoming_provider, resolved_credential):
+        live_models, _model_fetch_error = _fetch_ai_provider_models(incoming_provider, resolved_credential)
+        if live_models and incoming_model not in live_models:
+            raise HTTPException(
+                status_code=422,
+                detail=(
+                    f"'{incoming_model}' is not a current {incoming_provider} model. "
+                    f"Pick one from the live model list (e.g. {', '.join(live_models[:5])})."
+                ),
+            )
+
     new_runtime = RuntimeExperienceConfig.from_dict(runtime_dict)
     updated_config = dataclasses.replace(active_config, runtime=new_runtime)
     store.upsert_full_config(updated_config)
