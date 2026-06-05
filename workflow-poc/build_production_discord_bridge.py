@@ -56,6 +56,7 @@ from typing import Optional
 import requests
 
 from admin_console_store import AdminConsoleStore
+from human_response_channel import HumanResponseChannel
 from discord_identity import (
     EXPECTED_BOSSBOT_USERNAME,
     EXPECTED_TESTBOT_USERNAME,
@@ -267,6 +268,94 @@ def _extract_checkpoint_id(audit_log: list) -> Optional[str]:
     return matches[-1] if matches else None
 
 
+# ── Platform-agnostic checkpoint resolver ──────────────────────────────────────
+
+
+def resolve_pending_checkpoints(
+    store: AdminConsoleStore,
+    channel: HumanResponseChannel,
+) -> dict[str, int]:
+    """Resolve build/production HITL checkpoints using ANY comms platform.
+
+    This is the inbound HITL logic with Discord factored out: it iterates the paused build and
+    production runs, asks the supplied ``channel`` whether a human has replied to each run's
+    checkpoint (``channel.fetch_reply``), normalizes the reply into a workflow decision, and writes
+    it to the store's ``resume_pending`` so the runner advances on its next poll. Because it depends
+    only on ``HumanResponseChannel``, Discord / Teams / Webex / an MCP-backed channel all work
+    unchanged — the platform lives entirely behind ``fetch_reply``.
+
+    Returns ``{"build_resolved": n, "production_resolved": n, "errors": n}``.
+    """
+    build_resolved = 0
+    production_resolved = 0
+    errors = 0
+
+    # ── Build runs ────────────────────────────────────────────────────────────
+    for build_state in store.list_build_runs():
+        run_id = build_state.build_run_id
+        status = _status_str(build_state.workflow_status)
+
+        if build_state.assigned_developer is None:
+            continue  # orchestrator hasn't started yet
+        if store.get_build_resume_pending(run_id) is not None:
+            continue  # response already queued
+        if status not in _BUILD_DEV_STATUSES | _BUILD_REVIEW_STATUSES:
+            continue
+
+        checkpoint_id = _extract_checkpoint_id(build_state.audit_log)
+        if not checkpoint_id:
+            continue
+
+        reply_content = channel.fetch_reply(checkpoint_id)
+        if not reply_content:
+            continue
+
+        try:
+            if status in _BUILD_DEV_STATUSES:
+                pr_url = _parse_pr_url(reply_content)
+                store.set_build_resume_pending(run_id, "dev_submitted_pr", pr_url)
+                logger.info("Checkpoint resolver: resolved WAITING_DEV for %s → PR=%s", run_id, pr_url)
+            else:
+                decision = _parse_pr_review_decision(reply_content)
+                store.set_build_resume_pending(run_id, "pr_review_decision", decision)
+                logger.info("Checkpoint resolver: resolved WAITING_PR_REVIEW for %s → %s", run_id, decision)
+            build_resolved += 1
+        except Exception as resolve_error:
+            logger.warning("Checkpoint resolver: failed to resolve build run %s: %s", run_id, resolve_error)
+            errors += 1
+
+    # ── Production runs ─────────────────────────────────────────────────────────
+    for production_state in store.list_production_runs():
+        run_id = production_state.production_run_id
+        status = _status_str(production_state.workflow_status)
+
+        if len(production_state.audit_log) == 0:
+            continue  # orchestrator hasn't started yet
+        if store.get_production_resume_pending(run_id) is not None:
+            continue  # response already queued
+        if status not in _PRODUCTION_VERIFY_STATUSES:
+            continue
+
+        checkpoint_id = _extract_checkpoint_id(production_state.audit_log)
+        if not checkpoint_id:
+            continue
+
+        reply_content = channel.fetch_reply(checkpoint_id)
+        if not reply_content:
+            continue
+
+        try:
+            decision = _parse_production_decision(reply_content)
+            store.set_production_resume_pending(run_id, "production_verified", decision)
+            logger.info("Checkpoint resolver: resolved VERIFYING_PRODUCTION for %s → %s", run_id, decision)
+            production_resolved += 1
+        except Exception as resolve_error:
+            logger.warning("Checkpoint resolver: failed to resolve production run %s: %s", run_id, resolve_error)
+            errors += 1
+
+    return {"build_resolved": build_resolved, "production_resolved": production_resolved, "errors": errors}
+
+
 # ── Bridge ────────────────────────────────────────────────────────────────────
 
 
@@ -304,6 +393,14 @@ class BuildProductionDiscordBridge:
         if self._escalation_own_id is None:
             self._escalation_own_id = _resolve_own_bot_user_id(self._escalation_token)
         return self._escalation_own_id
+
+    def fetch_reply(self, checkpoint_id: str) -> Optional[str]:
+        """Return a human's Discord reply for this checkpoint, or None — the HumanResponseChannel API.
+
+        This is the one method the platform-agnostic ``resolve_pending_checkpoints`` depends on, so
+        the Discord bridge plugs into the same resolver as any future Teams/Webex/MCP channel.
+        """
+        return self._search_for_reply(checkpoint_id)
 
     def _search_for_reply(self, checkpoint_id: str) -> Optional[str]:
         """Search primary then escalation channel for a reply to this checkpoint.
@@ -346,79 +443,15 @@ class BuildProductionDiscordBridge:
         return None
 
     def poll_and_resolve(self) -> dict[str, int]:
-        """One pass: scan pending runs, search Discord, resolve any that have a reply.
+        """One pass: scan pending runs, read Discord replies, resolve any that have a reply.
+
+        Delegates to the platform-agnostic ``resolve_pending_checkpoints``, passing itself as the
+        ``HumanResponseChannel`` (this bridge reads Discord). The resolution logic is shared with
+        every other channel; only the ``fetch_reply`` transport is Discord-specific.
 
         Returns {"build_resolved": n, "production_resolved": n, "errors": n}.
         """
-        build_resolved = 0
-        production_resolved = 0
-        errors = 0
-
-        # ── Build runs ────────────────────────────────────────────────────────
-        for build_state in self._store.list_build_runs():
-            run_id = build_state.build_run_id
-            status = _status_str(build_state.workflow_status)
-
-            if build_state.assigned_developer is None:
-                continue  # orchestrator hasn't started yet
-            if self._store.get_build_resume_pending(run_id) is not None:
-                continue  # response already queued
-
-            if status not in _BUILD_DEV_STATUSES | _BUILD_REVIEW_STATUSES:
-                continue
-
-            checkpoint_id = _extract_checkpoint_id(build_state.audit_log)
-            if not checkpoint_id:
-                continue
-
-            reply_content = self._search_for_reply(checkpoint_id)
-            if not reply_content:
-                continue
-
-            try:
-                if status in _BUILD_DEV_STATUSES:
-                    pr_url = _parse_pr_url(reply_content)
-                    self._store.set_build_resume_pending(run_id, "dev_submitted_pr", pr_url)
-                    logger.info("Discord bridge: resolved WAITING_DEV for %s → PR=%s", run_id, pr_url)
-                else:
-                    decision = _parse_pr_review_decision(reply_content)
-                    self._store.set_build_resume_pending(run_id, "pr_review_decision", decision)
-                    logger.info("Discord bridge: resolved WAITING_PR_REVIEW for %s → %s", run_id, decision)
-                build_resolved += 1
-            except Exception as resolve_error:
-                logger.warning("Discord bridge: failed to resolve build run %s: %s", run_id, resolve_error)
-                errors += 1
-
-        # ── Production runs ───────────────────────────────────────────────────
-        for production_state in self._store.list_production_runs():
-            run_id = production_state.production_run_id
-            status = _status_str(production_state.workflow_status)
-
-            if len(production_state.audit_log) == 0:
-                continue  # orchestrator hasn't started yet
-            if self._store.get_production_resume_pending(run_id) is not None:
-                continue  # response already queued
-            if status not in _PRODUCTION_VERIFY_STATUSES:
-                continue
-
-            checkpoint_id = _extract_checkpoint_id(production_state.audit_log)
-            if not checkpoint_id:
-                continue
-
-            reply_content = self._search_for_reply(checkpoint_id)
-            if not reply_content:
-                continue
-
-            try:
-                decision = _parse_production_decision(reply_content)
-                self._store.set_production_resume_pending(run_id, "production_verified", decision)
-                logger.info("Discord bridge: resolved VERIFYING_PRODUCTION for %s → %s", run_id, decision)
-                production_resolved += 1
-            except Exception as resolve_error:
-                logger.warning("Discord bridge: failed to resolve production run %s: %s", run_id, resolve_error)
-                errors += 1
-
-        return {"build_resolved": build_resolved, "production_resolved": production_resolved, "errors": errors}
+        return resolve_pending_checkpoints(self._store, self)
 
 
 # ── Factory ───────────────────────────────────────────────────────────────────
