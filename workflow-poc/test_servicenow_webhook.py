@@ -39,6 +39,18 @@ def test_signature_accepts_sha256_prefix():
     assert verify_servicenow_signature(body, "sha256=" + _sign(body), _SECRET) is True
 
 
+def test_signature_accepts_base64_hmac():
+    """ServiceNow's GlideCertificateEncryption.generateMac emits base64, not hex — accept it."""
+    import base64 as _b64
+    import hashlib as _h
+    import hmac as _hm
+
+    body = b'{"number":"INC0010092"}'
+    b64_sig = _b64.b64encode(_hm.new(_SECRET.encode(), body, _h.sha256).digest()).decode()
+    assert verify_servicenow_signature(body, b64_sig, _SECRET) is True
+    assert verify_servicenow_signature(body, "sha256=" + b64_sig, _SECRET) is True
+
+
 def test_wrong_signature_fails():
     body = b'{"number":"INC0010092"}'
     assert verify_servicenow_signature(body, _sign(body) + "00", _SECRET) is False

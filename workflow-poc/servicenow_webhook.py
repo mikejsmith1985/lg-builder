@@ -14,6 +14,8 @@ an LLM. The injected-trigger seam mirrors the comms-agnostic ``HumanResponseChan
 
 from __future__ import annotations
 
+import base64
+import binascii
 import hashlib
 import hmac
 import logging
@@ -40,13 +42,28 @@ def verify_servicenow_signature(raw_body: bytes, signature: str, secret: str) ->
     if not secret:
         logger.warning("ServiceNow webhook: no webhook_secret configured — rejecting (fail closed).")
         return False
-    expected = hmac.new(secret.encode("utf-8"), raw_body, hashlib.sha256).hexdigest()
+
+    digest = hmac.new(secret.encode("utf-8"), raw_body, hashlib.sha256)
+    expected_hex = digest.hexdigest()
+    expected_b64 = base64.b64encode(digest.digest()).decode("ascii")
+
     provided = (signature or "").strip()
     if provided.startswith(_SIGNATURE_PREFIX):
         provided = provided[len(_SIGNATURE_PREFIX):]
     if not provided:
         return False
-    return hmac.compare_digest(expected, provided)
+
+    # Accept either hex (our own clients) or base64 (ServiceNow's GlideCertificateEncryption
+    # .generateMac emits base64) so the Business Rule can use the platform's native crypto.
+    if hmac.compare_digest(expected_hex, provided.lower()):
+        return True
+    try:
+        # Normalise the provided base64 to raw bytes and compare against the expected digest bytes,
+        # so padding/charset variants still match.
+        provided_bytes = base64.b64decode(provided, validate=False)
+    except (binascii.Error, ValueError):
+        return False
+    return hmac.compare_digest(digest.digest(), provided_bytes)
 
 
 def extract_incident_identifier(payload: dict[str, Any]) -> Optional[str]:
