@@ -564,14 +564,19 @@ def _seed_servicenow_config_from_environment(store: AdminConsoleStore) -> None:
     base_config = active_config or AdminConsoleConfig(
         config_id=DEFAULT_FULL_CONFIG_ID, config_name=DEFAULT_FULL_CONFIG_NAME
     )
+    # The webhook secret authenticates the ServiceNow push trigger (POST /api/webhooks/servicenow).
+    # Seeding it from the environment makes the push path survive the ephemeral-DB cold start, the
+    # same way the connection creds do — otherwise scale-to-zero would lose it on every restart.
+    webhook_secret = (os.getenv("SERVICE_NOW_WEBHOOK_SECRET") or "").strip()
     seeded_servicenow = ServiceNowConnectionConfig(
-        instance_url=instance_url, username=username, password=password
+        instance_url=instance_url, username=username, password=password, webhook_secret=webhook_secret
     )
     store.upsert_full_config(dataclasses.replace(base_config, servicenow=seeded_servicenow))
     logger.info(
-        "Seeded ServiceNow connection config from environment (instance=%s, username=%s).",
+        "Seeded ServiceNow connection config from environment (instance=%s, username=%s, webhook_secret=%s).",
         instance_url,
         username,
+        "set" if webhook_secret else "unset",
     )
 
 
