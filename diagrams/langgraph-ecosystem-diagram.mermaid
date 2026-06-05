@@ -1,0 +1,130 @@
+---
+title: LangChain / LangGraph Ecosystem — Decision Map
+---
+graph TB
+    subgraph FOUNDATION["🏗️ FOUNDATION LAYER — Build Here First"]
+        direction TB
+        LC["**[LC] LangChain**
+        ────────────────
+        Modular components:
+        prompts · models · tools
+        memory · retrievers · LCEL
+        ────────────────
+        ✅ Use for: linear chains,
+        RAG pipelines, simple agents,
+        LLM integrations, prototyping"]
+
+        LG["**[LG] LangGraph**
+        ────────────────
+        Stateful graph orchestration:
+        nodes · edges · state machine
+        loops · branches · checkpoints
+        human-in-the-loop
+        ────────────────
+        ✅ Use for: multi-agent flows,
+        complex decision trees,
+        durable long-running tasks"]
+    end
+
+    subgraph OBSERVABILITY["🔭 OBSERVABILITY LAYER — Debug & Evaluate"]
+        direction TB
+        LS["**[LS] LangSmith**
+        ────────────────
+        Tracing · Evals · Monitoring
+        Prompt versioning · Datasets
+        Regression testing · Cost metrics
+        ────────────────
+        ✅ Use for: any production app,
+        debugging agent decisions,
+        evaluating output quality"]
+    end
+
+    subgraph DEPLOYMENT["🚀 DEPLOYMENT LAYER — Ship to Production"]
+        direction TB
+        LSD["**[LSD] LangSmith Deployment**
+        (formerly LangGraph Platform)
+        ────────────────
+        Managed infra · Autoscaling
+        GitHub CI/CD · Persistence
+        Cloud · Hybrid · Self-hosted
+        ────────────────
+        ✅ Use for: production agents,
+        teams needing managed infra,
+        sensitive data (self-host)"]
+
+        LSERVE["**[LSV] LangServe**
+        ────────────────
+        FastAPI wrapper for graphs
+        REST endpoints · Streaming
+        Built-in playground UI
+        ────────────────
+        ✅ Use for: prototypes,
+        small-scale deploys,
+        full infra control"]
+    end
+
+    subgraph VISUAL["🎨 VISUAL / NO-CODE LAYER — Design & Iterate"]
+        direction TB
+        STUDIO["**[STU] LangGraph Studio**
+        ────────────────
+        Purpose-built agent IDE
+        Graph visualizer · Debugger
+        Step-through execution
+        ────────────────
+        ✅ Use for: visual debugging,
+        architect reviews, onboarding,
+        catching structural errors"]
+
+        FLOW["**[LF] LangFlow**
+        ────────────────
+        Drag-and-drop flow builder
+        No-code prototyping
+        Exports to Python code
+        ────────────────
+        ✅ Use for: rapid prototyping,
+        non-dev collaboration,
+        workshop demos"]
+    end
+
+    subgraph SCRATCH["🔨 BUILD FROM SCRATCH — When to Skip the Ecosystem"]
+        direction TB
+        CUSTOM["**[BFS] Custom / Scratch**
+        ────────────────
+        Raw LLM API calls
+        Custom orchestration logic
+        Bespoke state management
+        ────────────────
+        ✅ Use for: ultra-low latency,
+        no framework overhead,
+        proprietary infra constraints,
+        simple one-shot prompts"]
+    end
+
+    subgraph DECISION["⚖️ KEY DECISION SIGNALS"]
+        direction LR
+        D1["Simple / linear?
+        → **[LC]** LangChain"]
+        D2["Complex / stateful / looping?
+        → **[LG]** LangGraph"]
+        D3["Need to debug / monitor?
+        → **[LS]** LangSmith"]
+        D4["Shipping to production (managed)?
+        → **[LSD]** LangSmith Deployment"]
+        D5["Small deploy / DIY infra?
+        → **[LSV]** LangServe"]
+        D6["Visual debugging / architect review?
+        → **[STU]** LangGraph Studio"]
+        D7["Non-dev prototyping?
+        → **[LF]** LangFlow"]
+        D8["1-shot prompt / no state needed?
+        → **[BFS]** Build from Scratch"]
+    end
+
+    LC -->|"grows into"| LG
+    LG -->|"observed by"| LS
+    LS -->|"deploys via"| LSD
+    LG -->|"light deploy via"| LSERVE
+    LG -->|"visualized in"| STUDIO
+    LC -->|"visual prototype via"| FLOW
+    CUSTOM -.->|"upgrade path when\ncomplexity grows"| LC
+    CUSTOM -.->|"upgrade path when\nagents needed"| LG
