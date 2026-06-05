@@ -330,6 +330,51 @@ class HITLCoordinator:
                 notification_error,
             )
 
+        # Also post clickable decision buttons (push-based reply path). A reviewer clicks Approve /
+        # Reject / Verified instead of typing a reply a bot has to poll for; the click POSTs to the
+        # interactions endpoint, which resumes the run. No-op for non-decision checkpoints (intake /
+        # PR-URL) and when the bot token / channel aren't configured.
+        self._post_decision_buttons(checkpoint)
+
+    def _post_decision_buttons(self, checkpoint: WorkflowCheckpoint) -> None:
+        """Post Approve/Reject (or Verified/Issue) buttons for a build/production decision checkpoint."""
+        task_name = (checkpoint.task_name or "").lower()
+        if "pr_review" in task_name:
+            status = "WAITING_PR_REVIEW"
+        elif "production" in task_name and "verif" in task_name:
+            status = "VERIFYING_PRODUCTION"
+        else:
+            return  # WAITING_DEV (PR URL) and intake free-text need a modal, not buttons
+
+        bot_token = (
+            os.getenv("DBAI_TESTBOT")
+            or os.getenv("DISCORD_TEST_BOT_TOKEN")
+            or os.getenv("DISCORD_BOT_TOKEN")
+            or ""
+        ).strip()
+        channel_id = os.getenv("DISCORD_CHANNEL_ID", "").strip()
+        if not bot_token or not channel_id:
+            return
+
+        try:
+            from discord_hitl_buttons import post_checkpoint_buttons
+
+            content = (
+                f"**Decision needed** — {checkpoint.task_name}\n"
+                f"Pick an option below. (checkpoint `{checkpoint.checkpoint_id}`)"
+            )
+            posted = post_checkpoint_buttons(
+                bot_token, channel_id, content, checkpoint.checkpoint_id, status
+            )
+            if posted:
+                logger.info("Posted HITL decision buttons for checkpoint %s", checkpoint.checkpoint_id)
+        except Exception as button_error:
+            logger.warning(
+                "Failed to post HITL buttons for checkpoint %s: %s",
+                checkpoint.checkpoint_id,
+                button_error,
+            )
+
     def _save_hitl_request_to_disk(self, hitl_request: HITLRequest) -> None:
         """Save human request to disk for audit trail"""
         filepath = os.path.join(
