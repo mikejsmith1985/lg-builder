@@ -22,7 +22,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Annotated
 
-from fastapi import Depends, FastAPI, HTTPException, Query
+from fastapi import Depends, FastAPI, HTTPException, Query, Request
+from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from fastapi.staticfiles import StaticFiles
@@ -3773,6 +3774,57 @@ async def test_agent(agent_id: str, request: AgentTestRequest, store: StoreDep) 
     if store.get_agent_record(agent_id) is None:
         raise HTTPException(status_code=404, detail=f"Agent '{agent_id}' not found.")
     return AgentTestResponse(**run_agent_offline(agent_id, request.sample_input))
+
+
+# ── ServiceNow push webhook — event-driven intake trigger (replaces polling) ──
+
+_SERVICENOW_WEBHOOK_SIGNATURE_HEADER = "X-DBAI-Signature"
+
+
+@app.post("/api/webhooks/servicenow")
+async def servicenow_incident_webhook(request: Request, store: StoreDep) -> JSONResponse:
+    """Receive a ServiceNow incident push (Business Rule → Outbound REST) and start intake.
+
+    The inbound request cold-starts the (scale-to-zero) container; the handler drives intake to its
+    first interrupt() and returns. HMAC-SHA256 over the raw body is verified against the configured
+    ServiceNow ``webhook_secret``. Returns 401 (bad signature), 200 (ignored / duplicate), 202
+    (accepted — intake started), or 503 (no webhook_secret configured).
+    """
+    from servicenow_webhook import handle_servicenow_incident_webhook
+    from servicenow_push_trigger import start_intake_for_ticket, ticket_has_active_run
+
+    raw_body = await request.body()
+    signature = request.headers.get(_SERVICENOW_WEBHOOK_SIGNATURE_HEADER, "")
+
+    active_config = store.get_active_config()
+    secret = (
+        active_config.servicenow.webhook_secret.strip()
+        if active_config is not None and active_config.servicenow is not None
+        else ""
+    )
+    if not secret:
+        logger.warning("ServiceNow webhook hit but no webhook_secret is configured — returning 503.")
+        return JSONResponse(
+            status_code=503,
+            content={"status": "not_configured", "detail": "ServiceNow webhook_secret is not set."},
+        )
+
+    try:
+        payload = json.loads(raw_body.decode("utf-8")) if raw_body else {}
+    except (ValueError, UnicodeDecodeError):
+        payload = {}
+
+    result = await handle_servicenow_incident_webhook(
+        raw_body=raw_body,
+        signature=signature,
+        secret=secret,
+        payload=payload,
+        trigger=start_intake_for_ticket,
+        already_processed=ticket_has_active_run,
+    )
+
+    status_to_http = {"unauthorized": 401, "ignored": 200, "duplicate": 200, "accepted": 202}
+    return JSONResponse(status_code=status_to_http.get(result.get("status"), 200), content=result)
 
 
 # ── Static file mount — SDLC Diagram Viewer ───────────────────────────────────

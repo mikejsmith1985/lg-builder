@@ -1060,9 +1060,17 @@ async def run_single_poll_iteration(
                         iteration_outcomes=iteration_outcomes,
                     )
 
-    recent_ticket_payloads = service_now_api_client.fetch_recent_tickets(
-        limit=poll_ticket_limit,
-        query=poll_query_filter,
+    # When intake is driven by the ServiceNow push webhook (INTAKE_TRIGGER_MODE=push), the runner
+    # stops polling for NEW tickets — that eliminates the constant Table-API chatter and lets the
+    # app scale to zero. The runner still resumes already-interrupted runs (above) and drives
+    # build/production, so push-triggered runs are carried to completion during the cutover.
+    recent_ticket_payloads = (
+        []
+        if os.getenv("INTAKE_TRIGGER_MODE", "poll").strip().lower() == "push"
+        else service_now_api_client.fetch_recent_tickets(
+            limit=poll_ticket_limit,
+            query=poll_query_filter,
+        )
     )
 
     for raw_ticket_payload in recent_ticket_payloads:

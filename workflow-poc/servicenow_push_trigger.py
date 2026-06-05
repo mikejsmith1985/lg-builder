@@ -1,0 +1,172 @@
+"""In-process intake trigger for the ServiceNow push webhook (Phase 1b).
+
+Builds — once, lazily — a live LangGraph intake orchestrator and runs intake for a pushed ticket to
+its first ``interrupt()``, persisting state via the **same** durable checkpointer, checkpoint
+directory, admin store, and active-run registry the continuous runner uses. Sharing that state is
+deliberate: during the coexistence period (push live, polling runner still running) the runner must
+be able to resume the webhook-started run, and idempotency must be shared so a ticket is never
+processed twice.
+
+It reuses the runner's building blocks (live agent services, durable checkpointer, HITL coordinator,
+active-run registry); only the small assembly lives here, so the proven runner startup is untouched.
+The orchestrator and its checkpointer are held for the API process lifetime via a module-level
+``AsyncExitStack`` entered on first use.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import os
+from contextlib import AsyncExitStack
+from typing import Any, Optional
+
+logger = logging.getLogger(__name__)
+
+_build_lock = asyncio.Lock()
+_orchestrator: Any = None
+_resource_stack: Optional[AsyncExitStack] = None
+_active_run_registry: Any = None
+
+
+async def _ensure_orchestrator() -> tuple[Any, Any]:
+    """Build (once) and return the shared intake orchestrator + active-run registry."""
+    global _orchestrator, _resource_stack, _active_run_registry
+    if _orchestrator is not None:
+        return _orchestrator, _active_run_registry
+
+    async with _build_lock:
+        if _orchestrator is not None:
+            return _orchestrator, _active_run_registry
+
+        from admin_console_store import AdminConsoleStore
+        from agent_service import AgentType
+        from checkpointer_factory import build_checkpointer
+        from hitl_coordinator import HITLCoordinator
+        from langgraph_orchestrator import LangGraphWorkflowOrchestrator
+        from runtime_ai_settings import apply_runtime_ai_environment_settings
+        from servicenow_integration import ServiceNowOutboundIntegration
+        from continuous_live_runner import (
+            LANGGRAPH_CHECKPOINT_DATABASE_FILE_NAME,
+            WORKFLOW_STATE_DATABASE_FILE_NAME,
+            SQLiteActiveWorkflowRunRegistry,
+            _apply_runtime_live_integration_environment_settings,
+            _build_hitl_notification_adapter,
+            _create_live_service,
+            resolve_checkpoint_directory,
+        )
+
+        store = AdminConsoleStore()
+        active_config = store.get_active_config()
+
+        # Apply the console-selected AI key/model (so DoR + gap run the LLM, not templates) and the
+        # live Jira/ServiceNow integration env — exactly as the runner does at startup.
+        apply_runtime_ai_environment_settings(active_config)
+        try:
+            _apply_runtime_live_integration_environment_settings(active_config)
+        except Exception as integration_env_error:  # best-effort; intake-to-interrupt still works
+            logger.warning("push trigger: could not apply live integration env: %s", integration_env_error)
+
+        configured_checkpoint_directory = (
+            active_config.runner.checkpoint_directory
+            if active_config is not None and active_config.runner is not None
+            else None
+        )
+        checkpoint_directory = resolve_checkpoint_directory(configured_checkpoint_directory)
+        os.makedirs(checkpoint_directory, exist_ok=True)
+
+        _resource_stack = AsyncExitStack()
+        workflow_checkpointer = await _resource_stack.enter_async_context(
+            build_checkpointer(
+                database_path=os.path.join(checkpoint_directory, LANGGRAPH_CHECKPOINT_DATABASE_FILE_NAME)
+            )
+        )
+
+        validation_config = active_config.validation if active_config is not None else None
+        dor_prompt = getattr(validation_config, "dor_llm_prompt", None)
+        gap_prompt = getattr(validation_config, "gap_question_prompt", None)
+
+        _orchestrator = LangGraphWorkflowOrchestrator(
+            intake_service=_create_live_service(AgentType.INTAKE, "Intake Agent"),
+            validator_service=_create_live_service(AgentType.VALIDATOR, "Validator Agent", dor_llm_prompt=dor_prompt),
+            gap_service=_create_live_service(AgentType.GAP, "Gap Agent", gap_question_prompt=gap_prompt),
+            jira_service=_create_live_service(AgentType.JIRA, "Jira Agent"),
+            workflow_checkpointer=workflow_checkpointer,
+            hitl_coordinator=HITLCoordinator(
+                checkpoint_directory=checkpoint_directory,
+                notification_adapter=_build_hitl_notification_adapter(checkpoint_directory),
+                admin_console_store=store,
+            ),
+            servicenow_outbound=ServiceNowOutboundIntegration(),
+            admin_console_store=store,
+        )
+        _active_run_registry = SQLiteActiveWorkflowRunRegistry(
+            database_path=os.path.join(checkpoint_directory, WORKFLOW_STATE_DATABASE_FILE_NAME)
+        )
+        logger.info(
+            "push trigger: intake orchestrator ready (checkpoint_dir=%s) — driven by ServiceNow webhook.",
+            checkpoint_directory,
+        )
+
+    return _orchestrator, _active_run_registry
+
+
+def ticket_has_active_run(ticket_id: str) -> bool:
+    """Idempotency predicate: True when an active (interrupted) run already exists for this ticket.
+
+    Reads the shared active-run registry the runner also uses, so a webhook retry — or an overlap
+    with the runner during coexistence — never starts a duplicate intake. Returns False when the
+    orchestrator hasn't been built yet (no runs could exist) or on any read error (fail open to a
+    fresh attempt rather than silently dropping a real incident)."""
+    if _active_run_registry is None:
+        return False
+    try:
+        return any(
+            record.ticket_identifier == ticket_id
+            for record in _active_run_registry.list_active_runs()
+        )
+    except Exception as registry_error:
+        logger.warning("push trigger: active-run lookup failed for %s: %s", ticket_id, registry_error)
+        return False
+
+
+async def start_intake_for_ticket(ticket_id: str) -> dict[str, Any]:
+    """Run intake for a pushed ticket to its first interrupt and record it for resume.
+
+    Returns a JSON-able summary the webhook route relays back to ServiceNow. When intake pauses at a
+    HITL checkpoint, the run is recorded in the shared active-run registry so the (coexisting) runner
+    resumes it; once the reply webhooks land (Phase 3) the resume becomes push-driven too.
+    """
+    orchestrator, active_run_registry = await _ensure_orchestrator()
+
+    execution = await orchestrator.run_workflow(
+        ticket_identifier=ticket_id,
+        intake_fetch_raw_data=True,
+    )
+
+    run_id = getattr(execution, "run_id", None)
+    is_interrupted = bool(getattr(execution, "is_interrupted", False))
+    route_name = getattr(execution, "route_name", None)
+    checkpoint_id = getattr(execution, "checkpoint_id", None)
+
+    if is_interrupted and run_id and checkpoint_id and active_run_registry is not None:
+        try:
+            active_run_registry.upsert_active_run(
+                ticket_identifier=ticket_id,
+                run_id=run_id,
+                checkpoint_id=checkpoint_id,
+                route_name=route_name or "",
+            )
+        except Exception as registry_error:
+            logger.warning("push trigger: could not record active run for %s: %s", ticket_id, registry_error)
+
+    logger.info(
+        "push trigger: intake for %s -> run=%s interrupted=%s route=%s",
+        ticket_id, run_id, is_interrupted, route_name,
+    )
+    return {
+        "run_id": run_id,
+        "interrupted": is_interrupted,
+        "route": route_name,
+        "checkpoint_id": checkpoint_id,
+    }
