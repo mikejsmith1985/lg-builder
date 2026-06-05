@@ -92,6 +92,16 @@ vi.mock('../api/client', () => ({
   saveRunnerConfig: vi.fn().mockResolvedValue(mockAdminConfig.runner),
   testServiceNowConnection: vi.fn().mockResolvedValue({ success: true, message: 'Connected' }),
   testJiraConnection: vi.fn().mockResolvedValue({ success: true, message: 'Connected' }),
+  // The AI tab renders the shared <AiSettingsPanel>, which loads/saves the runtime config itself.
+  saveRuntimeConfig: vi.fn().mockResolvedValue(mockAdminConfig.runtime),
+  testAiConnection: vi.fn().mockResolvedValue({
+    isReachable: true,
+    isModelMatch: true,
+    configuredModel: 'claude-sonnet-4.5',
+    actualModelUsed: 'claude-sonnet-4-5-20251101',
+    statusMessage: 'Connected.',
+  }),
+  getAvailableModels: vi.fn().mockResolvedValue({ models: ['claude-opus-4-8', 'claude-sonnet-4.5'], errorMessage: null }),
   getStopEvents: vi.fn().mockResolvedValue([
     {
       id: 'se-001',
@@ -183,6 +193,15 @@ describe('WatcherManager (System Configuration) page', () => {
 
     await userEvent.click(screen.getByRole('tab', { name: 'Runner Settings' }));
     expect(await screen.findByLabelText(/Poll Interval/i)).toBeInTheDocument();
+  });
+
+  it('clicking AI tab shows the shared AI Runtime panel', async () => {
+    renderPage();
+    await screen.findByText('System Configuration');
+
+    await userEvent.click(screen.getByRole('tab', { name: 'AI' }));
+    expect(await screen.findByText('AI Runtime')).toBeInTheDocument();
+    expect(await screen.findByLabelText('API Token')).toBeInTheDocument();
   });
 
   it('Save Settings button calls saveServiceNowConfig', async () => {

@@ -1,7 +1,6 @@
 // Tests for the Runtime page — verifies PO-friendly runtime controls and lifecycle timeline rendering.
 import { describe, it, expect, vi } from 'vitest';
 import { render, screen } from '@testing-library/react';
-import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 import Runtime from './Runtime';
 
@@ -163,41 +162,16 @@ describe('Runtime page', () => {
     expect(await screen.findByText('QUESTIONS_SENT')).toBeInTheDocument();
   });
 
-  it('shows API Token field and populates the model dropdown from the provider API', async () => {
-    const user = userEvent.setup();
+  // The AI/LLM settings (API Token, live model dropdown, provider switch) were extracted into the
+  // shared <AiSettingsPanel>; those behaviors are now covered by AiSettingsPanel.test.tsx. The
+  // panel still renders on this page, so the Runtime page keeps loading without it.
+  it('renders the shared AI Runtime panel', async () => {
     render(
       <MemoryRouter>
         <Runtime />
       </MemoryRouter>,
     );
-
-    await screen.findByText('Runtime');
-    expect(screen.getByLabelText('API Token')).toBeInTheDocument();
-
-    // Entering a credential triggers a dynamic model fetch for the selected provider.
-    await user.type(screen.getByLabelText('API Token'), 'sk-test-key');
-    expect(await screen.findByRole('option', { name: 'claude-opus-4-8' })).toBeInTheDocument();
-
-    // Switching providers refetches and shows that provider's models instead.
-    await user.selectOptions(screen.getByLabelText('AI provider'), 'openai');
-    expect(await screen.findByRole('option', { name: 'gpt-4.1' })).toBeInTheDocument();
-    expect(screen.getByRole('option', { name: 'gpt-5.3-codex' })).toBeInTheDocument();
-  });
-
-  it('surfaces an error message when the model list cannot be loaded', async () => {
-    const user = userEvent.setup();
-    render(
-      <MemoryRouter>
-        <Runtime />
-      </MemoryRouter>,
-    );
-
-    await screen.findByText('Runtime');
-    await user.type(screen.getByLabelText('API Token'), 'sk-test-key');
-    // The gemini provider mock returns an error rather than a model list.
-    await user.selectOptions(screen.getByLabelText('AI provider'), 'gemini');
-
-    expect(await screen.findByText(/Could not load models/i)).toBeInTheDocument();
-    expect(screen.getByText(/Gemini API error \(HTTP 401\)/i)).toBeInTheDocument();
+    expect(await screen.findByText('AI Runtime')).toBeInTheDocument();
+    expect(await screen.findByLabelText('API Token')).toBeInTheDocument();
   });
 });

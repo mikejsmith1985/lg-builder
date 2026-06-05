@@ -7,8 +7,6 @@ import {
   getRuntimeStatus,
   getStopEvents,
   saveRuntimeConfig,
-  testAiConnection,
-  getAvailableModels,
   getLangfuseConfig,
   saveLangfuseConfig,
   testLangfuseConnection,
@@ -19,17 +17,12 @@ import type {
   StopEvent,
   LifecycleTimelineEntry,
   NotificationPlatform,
-  AiConnectionTestResult,
   LangfuseConfig,
 } from '../types';
 import { InfoTip } from '../components/Tooltip';
+import AiSettingsPanel from '../components/config/AiSettingsPanel';
 
 const SUPPORTED_PLATFORM_OPTIONS: NotificationPlatform[] = ['discord', 'teams', 'slack', 'webex'];
-const AI_PROVIDER_LABEL_BY_KEY: Record<string, string> = {
-  anthropic: 'Anthropic',
-  openai: 'OpenAI',
-  gemini: 'Google Gemini',
-};
 
 const DEFAULT_RUNTIME_CONFIG: RuntimeExperienceConfig = {
   isEnabled: true,
@@ -198,31 +191,12 @@ export default function Runtime() {
   const [isSaving, setIsSaving] = useState<boolean>(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
-  const [isTestingAiConnection, setIsTestingAiConnection] = useState<boolean>(false);
-  const [aiConnectionTestResult, setAiConnectionTestResult] = useState<AiConnectionTestResult | null>(null);
-  const [hasStoredApiKey, setHasStoredApiKey] = useState<boolean>(false);
-
-  const configuredProviderKey = runtimeConfig.aiRuntime.aiProvider.trim().toLowerCase();
-  const availableProviderKeys = Object.keys(AI_PROVIDER_LABEL_BY_KEY);
-  const hasCustomProvider = Boolean(configuredProviderKey) && !availableProviderKeys.includes(configuredProviderKey);
-  const providerOptionKeys = !configuredProviderKey || availableProviderKeys.includes(configuredProviderKey)
-    ? availableProviderKeys
-    : [configuredProviderKey, ...availableProviderKeys];
-
-  const [availableModels, setAvailableModels] = useState<string[]>([]);
-  const [isLoadingModels, setIsLoadingModels] = useState<boolean>(false);
-  const [modelsErrorMessage, setModelsErrorMessage] = useState<string | null>(null);
 
   const DEFAULT_LANGFUSE: LangfuseConfig = { isEnabled: true, publicKey: '', secretKey: '', host: 'https://cloud.langfuse.com', dashboardUrl: 'https://cloud.langfuse.com' };
   const [langfuseConfig, setLangfuseConfig] = useState<LangfuseConfig>(DEFAULT_LANGFUSE);
   const [isSavingLangfuse, setIsSavingLangfuse] = useState(false);
   const [langfuseSaveStatus, setLangfuseSaveStatus] = useState<'idle' | 'saved' | 'testing' | 'connected' | 'bad_keys' | 'error'>('idle');
   const [langfuseTestMessage, setLangfuseTestMessage] = useState('');
-
-  const configuredModelName = runtimeConfig.aiRuntime.modelName.trim();
-  const modelOptionNames = configuredModelName && !availableModels.includes(configuredModelName)
-    ? [configuredModelName, ...availableModels]
-    : availableModels;
 
   async function loadRuntimePageData(): Promise<void> {
     setErrorMessage(null);
@@ -234,16 +208,10 @@ export default function Runtime() {
         getStopEvents(),
         getLangfuseConfig(),
       ]);
-      const loadedRuntime = adminConfig.runtime ?? DEFAULT_RUNTIME_CONFIG;
-      const isKeyAlreadyStored = loadedRuntime.aiRuntime.credentialReference === '__KEY_STORED__';
-      setHasStoredApiKey(isKeyAlreadyStored);
-      setRuntimeConfig({
-        ...loadedRuntime,
-        aiRuntime: {
-          ...loadedRuntime.aiRuntime,
-          credentialReference: isKeyAlreadyStored ? '' : loadedRuntime.aiRuntime.credentialReference,
-        },
-      });
+      // The AI section is owned by <AiSettingsPanel> (which loads/saves it itself); this page only
+      // manages the conversation policy. The loaded aiRuntime is still kept on runtimeConfig so the
+      // policy save below can read-modify-write without it, but the panel is the editor of record.
+      setRuntimeConfig(adminConfig.runtime ?? DEFAULT_RUNTIME_CONFIG);
       setRuntimeStatus(loadedRuntimeStatus);
       setTimelineStopEvents(stopEvents.slice(0, 5));
       // If no keys are stored yet in the DB the server returns is_enabled=false as its default;
@@ -265,55 +233,6 @@ export default function Runtime() {
     loadRuntimePageData();
   }, []);
 
-  useEffect(() => {
-    const credentialForModelFetch = (hasStoredApiKey && !runtimeConfig.aiRuntime.credentialReference)
-      ? '__KEY_STORED__'
-      : runtimeConfig.aiRuntime.credentialReference;
-
-    const canFetchModels = Boolean(runtimeConfig.aiRuntime.aiProvider) && Boolean(credentialForModelFetch);
-    if (!canFetchModels) {
-      setAvailableModels([]);
-      setModelsErrorMessage(null);
-      return;
-    }
-
-    let isCurrentRequest = true;
-    setIsLoadingModels(true);
-    setModelsErrorMessage(null);
-    getAvailableModels(runtimeConfig.aiRuntime.aiProvider, credentialForModelFetch)
-      .then((result) => {
-        if (!isCurrentRequest) return;
-        setAvailableModels(result.models);
-        setModelsErrorMessage(result.errorMessage);
-      })
-      .finally(() => {
-        if (isCurrentRequest) setIsLoadingModels(false);
-      });
-    return () => { isCurrentRequest = false; };
-  }, [runtimeConfig.aiRuntime.aiProvider, runtimeConfig.aiRuntime.credentialReference, hasStoredApiKey]);
-
-  const handleRuntimeFieldChange = (
-    fieldName: keyof RuntimeExperienceConfig['aiRuntime'],
-    fieldValue: string | number,
-  ): void => {
-    setRuntimeConfig((prev) => ({
-      ...prev,
-      aiRuntime: { ...prev.aiRuntime, [fieldName]: fieldValue },
-    }));
-    setSuccessMessage(null);
-  };
-
-  const handleRuntimeProviderChange = (selectedProviderKey: string): void => {
-    const normalizedProviderKey = selectedProviderKey.trim().toLowerCase();
-    setRuntimeConfig((prev) => ({
-      ...prev,
-      aiRuntime: { ...prev.aiRuntime, aiProvider: normalizedProviderKey, modelName: '' },
-    }));
-    setAvailableModels([]);
-    setModelsErrorMessage(null);
-    setSuccessMessage(null);
-  };
-
   const handleConversationFieldChange = (
     fieldName: keyof RuntimeExperienceConfig['conversationPolicy'],
     fieldValue: string | number | boolean,
@@ -323,32 +242,6 @@ export default function Runtime() {
       conversationPolicy: { ...prev.conversationPolicy, [fieldName]: fieldValue },
     }));
     setSuccessMessage(null);
-  };
-
-  const handleTestAiConnection = async (): Promise<void> => {
-    setIsTestingAiConnection(true);
-    setAiConnectionTestResult(null);
-    const credentialForTest = (hasStoredApiKey && !runtimeConfig.aiRuntime.credentialReference)
-      ? '__KEY_STORED__'
-      : runtimeConfig.aiRuntime.credentialReference;
-    try {
-      const testResult = await testAiConnection(
-        runtimeConfig.aiRuntime.aiProvider,
-        runtimeConfig.aiRuntime.modelName,
-        credentialForTest,
-      );
-      setAiConnectionTestResult(testResult);
-    } catch (testError) {
-      setAiConnectionTestResult({
-        isReachable: false,
-        isModelMatch: false,
-        configuredModel: runtimeConfig.aiRuntime.modelName,
-        actualModelUsed: null,
-        statusMessage: testError instanceof Error ? testError.message : 'Connection test failed.',
-      });
-    } finally {
-      setIsTestingAiConnection(false);
-    }
   };
 
   const handleSaveLangfuse = async () => {
@@ -394,23 +287,19 @@ export default function Runtime() {
     setErrorMessage(null);
     setSuccessMessage(null);
     try {
-      const credentialToSave = (hasStoredApiKey && !runtimeConfig.aiRuntime.credentialReference)
-        ? '__KEY_STORED__'
-        : runtimeConfig.aiRuntime.credentialReference;
-      const configToSave: typeof runtimeConfig = {
-        ...runtimeConfig,
-        aiRuntime: { ...runtimeConfig.aiRuntime, credentialReference: credentialToSave },
+      // Read-modify-write: pull the CURRENT runtime so the AI section (owned by <AiSettingsPanel>,
+      // which may have just been edited) is preserved verbatim — including the `__KEY_STORED__`
+      // sentinel, which the server treats as "keep the existing key". This page only writes the
+      // conversation policy, so the two surfaces never clobber each other's section.
+      const currentConfig = await getAdminConfig();
+      const baseRuntime = currentConfig.runtime ?? DEFAULT_RUNTIME_CONFIG;
+      const configToSave: RuntimeExperienceConfig = {
+        ...baseRuntime,
+        isEnabled: runtimeConfig.isEnabled,
+        conversationPolicy: runtimeConfig.conversationPolicy,
       };
       const savedRuntimeConfig = await saveRuntimeConfig(configToSave);
-      const isKeyNowStored = savedRuntimeConfig.aiRuntime?.credentialReference === '__KEY_STORED__';
-      setHasStoredApiKey(isKeyNowStored);
-      setRuntimeConfig({
-        ...savedRuntimeConfig,
-        aiRuntime: {
-          ...savedRuntimeConfig.aiRuntime,
-          credentialReference: isKeyNowStored ? '' : (savedRuntimeConfig.aiRuntime?.credentialReference ?? ''),
-        },
-      });
+      setRuntimeConfig(savedRuntimeConfig);
       const refreshedRuntimeStatus = await getRuntimeStatus();
       setRuntimeStatus(refreshedRuntimeStatus);
       setSuccessMessage('Runtime settings saved successfully.');
@@ -646,192 +535,6 @@ export default function Runtime() {
           </div>
         </div>
 
-        {/* AI Runtime Section */}
-        <div className="bg-white dark:bg-gray-900 rounded-xl border border-gray-200 dark:border-gray-800 p-5 shadow-lg shadow-black/20">
-          <div className="mb-4">
-            <h2 className="text-xs font-medium text-gray-400 uppercase tracking-wider flex items-center">
-              AI Runtime
-              <InfoTip tip="This section controls which AI brain the system uses and how to talk to it. Think of it like choosing a calculator and its settings." />
-            </h2>
-            <p className="text-xs text-gray-500 mt-1">
-              Controls which runtime mode and model are used when AI processes workflow clarifications.
-            </p>
-          </div>
-          <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-            <div>
-              <label className="block text-xs font-medium text-gray-400 mb-1.5 flex items-center" htmlFor="runtime-integration-mode">
-                Integration mode
-                <InfoTip tip="MCP is the newer, recommended way to connect. REST is the older but still reliable method. Unless you have a reason, use MCP." />
-              </label>
-              <DarkSelect
-                id="runtime-integration-mode"
-                value={runtimeConfig.aiRuntime.integrationMode}
-                onChange={(e) => handleRuntimeFieldChange('integrationMode', e.target.value as 'mcp' | 'rest')}
-                disabled={isSaving}
-              >
-                <option value="mcp">MCP (recommended)</option>
-                <option value="rest">REST</option>
-              </DarkSelect>
-            </div>
-            <div>
-              <label className="block text-xs font-medium text-gray-400 mb-1.5 flex items-center" htmlFor="runtime-ai-provider">
-                AI provider
-                <InfoTip tip="Which company makes the AI brain. Anthropic makes Claude, OpenAI makes ChatGPT, Google makes Gemini." />
-              </label>
-              <DarkSelect
-                id="runtime-ai-provider"
-                aria-label="AI provider"
-                value={runtimeConfig.aiRuntime.aiProvider}
-                onChange={(e) => handleRuntimeProviderChange(e.target.value)}
-                disabled={isSaving}
-              >
-                {providerOptionKeys.map((key) => (
-                  <option key={key} value={key}>
-                    {AI_PROVIDER_LABEL_BY_KEY[key] ??
-                      (hasCustomProvider ? `Current value (${key})` : key)}
-                  </option>
-                ))}
-              </DarkSelect>
-            </div>
-            <div>
-              <label className="block text-xs font-medium text-gray-400 mb-1.5 flex items-center" htmlFor="runtime-model-name">
-                Model name
-                <InfoTip tip="Which specific AI version to use. More powerful models cost more but give better answers. When in doubt, use the default." />
-              </label>
-              <DarkSelect
-                id="runtime-model-name"
-                value={runtimeConfig.aiRuntime.modelName}
-                onChange={(e) => handleRuntimeFieldChange('modelName', e.target.value)}
-                disabled={isSaving || isLoadingModels}
-              >
-                {isLoadingModels ? (
-                  <option>Loading models...</option>
-                ) : modelOptionNames.length === 0 ? (
-                  <option>No models available</option>
-                ) : (
-                  modelOptionNames.map((name) => (
-                    <option key={name} value={name}>{name}</option>
-                  ))
-                )}
-              </DarkSelect>
-              {modelsErrorMessage && (
-                <p className="mt-1 text-xs text-rose-400" role="alert">
-                  Could not load models: {modelsErrorMessage}
-                </p>
-              )}
-            </div>
-            <div>
-              <label className="block text-xs font-medium text-gray-400 mb-1.5 flex items-center" htmlFor="runtime-credential-reference">
-                API Token
-                <InfoTip tip="A secret password that lets our system talk to the AI provider. Keep it safe — never share it publicly." />
-              </label>
-              {hasStoredApiKey && (
-                <div className="mb-2 flex items-center gap-2">
-                  <span className="inline-flex items-center gap-1 rounded-full bg-emerald-400/10 border border-emerald-400/30 px-2.5 py-0.5 text-xs font-medium text-emerald-400">
-                    Key stored
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => { setHasStoredApiKey(false); handleRuntimeFieldChange('credentialReference', ''); }}
-                    className="text-xs text-rose-400 hover:underline"
-                    disabled={isSaving}
-                  >
-                    Remove stored key
-                  </button>
-                </div>
-              )}
-              <DarkInput
-                id="runtime-credential-reference"
-                aria-label="API Token"
-                type="password"
-                value={runtimeConfig.aiRuntime.credentialReference}
-                onChange={(e) => { handleRuntimeFieldChange('credentialReference', e.target.value); }}
-                disabled={isSaving}
-                placeholder={hasStoredApiKey ? 'Type a new key to replace the stored one' : 'Paste your API key here'}
-                autoComplete="off"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-medium text-gray-400 mb-1.5 flex items-center" htmlFor="runtime-temperature">
-                Temperature
-                <InfoTip tip="How creative the AI is allowed to be. 0 = very precise and predictable. 1 = more creative but less consistent. Use 0.2 for business tasks." />
-              </label>
-              <DarkInput
-                id="runtime-temperature"
-                type="number"
-                min={0}
-                max={1}
-                step={0.1}
-                value={runtimeConfig.aiRuntime.temperature}
-                onChange={(e) => handleRuntimeFieldChange('temperature', Number(e.target.value))}
-                disabled={isSaving}
-              />
-            </div>
-            <div className="md:col-span-2">
-              <label className="block text-xs font-medium text-gray-400 mb-1.5 flex items-center" htmlFor="runtime-system-prompt">
-                System prompt
-                <InfoTip tip="Hidden instructions you give to the AI before every conversation. This shapes its personality and how it talks to users." />
-              </label>
-              <DarkTextarea
-                id="runtime-system-prompt"
-                rows={3}
-                value={runtimeConfig.aiRuntime.systemPrompt}
-                onChange={(e) => handleRuntimeFieldChange('systemPrompt', e.target.value)}
-                disabled={isSaving}
-              />
-            </div>
-
-            {/* AI Connection Test */}
-            <div className="md:col-span-2">
-              <div className="flex flex-wrap items-center gap-3">
-                <button
-                  type="button"
-                  onClick={handleTestAiConnection}
-                  disabled={isTestingAiConnection || isSaving || (!hasStoredApiKey && !runtimeConfig.aiRuntime.credentialReference)}
-                  className="bg-gray-800 hover:bg-gray-700 border border-gray-300 dark:border-gray-700 text-gray-200 px-4 py-2 rounded-lg text-sm font-medium transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
-                >
-                  {isTestingAiConnection ? 'Testing connection...' : 'Test AI Connection'}
-                </button>
-                {!hasStoredApiKey && !runtimeConfig.aiRuntime.credentialReference && (
-                  <span className="text-xs text-gray-500">Enter or save an API Token above to enable this test.</span>
-                )}
-              </div>
-              {aiConnectionTestResult && (
-                <div
-                  className={`mt-3 rounded-xl border px-4 py-3 text-sm ${
-                    aiConnectionTestResult.isReachable && aiConnectionTestResult.isModelMatch
-                      ? 'border-emerald-400/30 bg-emerald-400/5 text-emerald-300'
-                      : aiConnectionTestResult.isReachable && !aiConnectionTestResult.isModelMatch
-                        ? 'border-amber-400/30 bg-amber-400/5 text-amber-300'
-                        : 'border-rose-400/30 bg-rose-400/5 text-rose-300'
-                  }`}
-                >
-                  {aiConnectionTestResult.isReachable && aiConnectionTestResult.isModelMatch ? (
-                    <p>
-                      <span className="font-semibold">Connected</span> — model confirmed:{' '}
-                      <span className="font-mono text-xs">{aiConnectionTestResult.actualModelUsed}</span>
-                    </p>
-                  ) : aiConnectionTestResult.isReachable && !aiConnectionTestResult.isModelMatch ? (
-                    <>
-                      <p className="font-semibold">Connected but wrong model</p>
-                      <p className="mt-1 text-xs">
-                        Requested: <span className="font-mono">{aiConnectionTestResult.configuredModel}</span>
-                        {' · '}
-                        Provider used: <span className="font-mono">{aiConnectionTestResult.actualModelUsed ?? 'unknown'}</span>
-                      </p>
-                    </>
-                  ) : (
-                    <p>
-                      <span className="font-semibold">Connection failed</span> —{' '}
-                      {aiConnectionTestResult.statusMessage}
-                    </p>
-                  )}
-                </div>
-              )}
-            </div>
-          </div>
-        </div>
-
         <div className="flex items-center gap-3">
           <button
             type="submit"
@@ -850,6 +553,10 @@ export default function Runtime() {
           </button>
         </div>
       </form>
+
+      {/* AI runtime settings — shared editor, also surfaced on the Config page. It loads and saves
+          itself (read-modify-write), so it sits outside the conversation-policy form above. */}
+      <AiSettingsPanel />
 
       {/* ── Langfuse Observability ── */}
       <div className="bg-gray-50 dark:bg-gray-800/30 border border-gray-200 dark:border-gray-800 rounded-xl p-5 space-y-5">

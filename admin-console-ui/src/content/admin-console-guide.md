@@ -197,7 +197,9 @@ The AI + conversation control panel. Configure:
 - **AI runtime** — provider, model (populated live from the provider), system
   prompt, temperature, and the credential (entered as a password, stored
   obfuscated; never displayed back). You can also set your key here after
-  skipping Flowbot onboarding.
+  skipping Flowbot onboarding. This is the **same panel** that appears on the
+  **Config → AI** tab — edit it from whichever page you're on; both read and
+  write the one stored setting, so they never conflict.
 - **Conversation policy** — the primary HITL channel platform, **response SLA**
   and **escalation SLA** (minutes), auto-reject on timeout, reopen allowed, and
   the multi-response policy (first-response-wins).
@@ -220,6 +222,9 @@ Integration configuration, organized into tabs:
   explaining it in plain English.
 - **Jira** — base URL, account email, API token, and **project key** (e.g.
   `SBRO`). LG-Builder is the source of truth for the project key.
+- **AI** — the AI provider, model (loaded live), API key, integration mode,
+  system prompt, and temperature. This is the same editor as **Runtime → AI
+  runtime**; saving from either page updates the one shared setting.
 - **GitHub** — repository (`owner/repo`), Personal Access Token (stored masked),
   and branch pattern (default: `{jira_id}`). Once saved, the build runner polls
   GitHub every ~15 s and auto-advances the build when a matching PR is found. This
@@ -254,9 +259,10 @@ What this means for you today:
   **ServiceNow close-on-production** settings are all part of the stored Playbook #1
   configuration. They keep working at runtime, but their dedicated editors moved with the
   builder and **return with the agent & playbook builders** in an upcoming release.
-- **What you can still edit now** lives on the **Config** page (ServiceNow, Jira, and the
-  read-only GitHub PR-detection connection) and the **Runtime** page (AI provider,
-  conversation policy, Langfuse).
+- **What you can still edit now** lives on the **Config** page (ServiceNow, Jira, the AI
+  provider, and the read-only GitHub PR-detection connection) and the **Runtime** page (the
+  same AI provider panel, conversation policy, Langfuse). The AI settings are intentionally
+  reachable from both.
 
 The blueprint is still readable via `GET /api/config` (so monitoring views and the runtime
 share one picture); it is simply no longer edited from the console in this release.
