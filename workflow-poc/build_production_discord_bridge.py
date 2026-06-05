@@ -492,7 +492,11 @@ def build_discord_bridge_from_environment(store: AdminConsoleStore) -> Optional[
     if is_sim_hitl_mode():
         verify_bot_identity(bot_token, EXPECTED_TESTBOT_USERNAME, fail_fast=True)
 
-    allow_bot_replies = os.getenv("DISCORD_TEST_ALLOW_BOT_REPLIES", "").lower() in ("1", "true", "yes")
+    # In SimHITL mode the build/production decisions (PR URL, approve, verified) are posted by the
+    # DBAI-TestBot / DBAI-BossBot — bots — so the bridge MUST accept bot replies or build_waiting_dev /
+    # PR-review / production-verify checkpoints never resolve. SimHITL mode is authoritative (matching
+    # the runner and the intake reply bridge); the env var stays an explicit override for non-SimHITL.
+    allow_bot_replies = is_sim_hitl_mode() or os.getenv("DISCORD_TEST_ALLOW_BOT_REPLIES", "").lower() in ("1", "true", "yes")
 
     # Resolve escalation bot token: explicit env var > vault entries > primary bot token.
     escalation_bot_token = (
