@@ -94,6 +94,35 @@ class WebhookCommsSender:
             return False
 
 
+# ── Registry assembly (multi-platform, credential-gated) ────────────────────────
+
+
+def build_channel_registry_from_environment(store: "AdminConsoleStore") -> ChannelRegistry:
+    """Assemble the inbound channel registry from whatever platforms are configured.
+
+    Each platform contributes a ``HumanResponseChannel`` only when its credentials are present, so a
+    deployment running on Discord alone, Teams alone, or both, all work with no code change — the
+    registry simply contains the platforms that are wired. This is the concrete payoff of the
+    comms-agnostic seam: adding Teams here is one ``if`` over an env-gated builder, not a workflow edit.
+    """
+    from build_production_discord_bridge import build_discord_bridge_from_environment
+    from teams_response_channel import build_teams_response_channel_from_environment
+
+    registry: ChannelRegistry = {}
+
+    discord_channel = build_discord_bridge_from_environment(store)
+    if discord_channel is not None:
+        registry["discord"] = discord_channel
+
+    teams_channel = build_teams_response_channel_from_environment()
+    if teams_channel is not None:
+        registry["teams"] = teams_channel
+
+    if not registry:
+        logger.warning("comms MCP: no comms platforms configured; reply registry is empty")
+    return registry
+
+
 # ── FastMCP server factory ──────────────────────────────────────────────────────
 
 

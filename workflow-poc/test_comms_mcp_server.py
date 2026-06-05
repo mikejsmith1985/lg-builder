@@ -14,7 +14,10 @@ RED first: ``comms_mcp_server`` does not exist yet.
 
 from __future__ import annotations
 
+import tempfile
+
 from comms_mcp_server import (
+    build_channel_registry_from_environment,
     build_comms_mcp_server,
     fetch_reply_via_registry,
     post_message_via_sender,
@@ -71,6 +74,41 @@ def test_post_message_dispatches_to_the_sender():
 
 
 # ── server wiring ───────────────────────────────────────────────────────────────
+
+
+# ── registry assembly from environment ───────────────────────────────────────────
+
+
+def _store_in(tmpdir):
+    from admin_console_store import AdminConsoleStore
+
+    return AdminConsoleStore(database_path=f"{tmpdir}/admin.sqlite3")
+
+
+def test_registry_from_environment_is_empty_when_no_platform_configured(monkeypatch):
+    for var in (
+        "DISCORD_BOT_TOKEN",
+        "DISCORD_CHANNEL_ID",
+        "TEAMS_GRAPH_ACCESS_TOKEN",
+        "TEAMS_TEAM_ID",
+        "TEAMS_CHANNEL_ID",
+    ):
+        monkeypatch.delenv(var, raising=False)
+    with tempfile.TemporaryDirectory() as tmpdir:
+        registry = build_channel_registry_from_environment(_store_in(tmpdir))
+    assert registry == {}
+
+
+def test_registry_from_environment_includes_teams_when_credentials_present(monkeypatch):
+    for var in ("DISCORD_BOT_TOKEN", "DISCORD_CHANNEL_ID"):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("TEAMS_GRAPH_ACCESS_TOKEN", "tok")
+    monkeypatch.setenv("TEAMS_TEAM_ID", "team-1")
+    monkeypatch.setenv("TEAMS_CHANNEL_ID", "chan-1")
+    with tempfile.TemporaryDirectory() as tmpdir:
+        registry = build_channel_registry_from_environment(_store_in(tmpdir))
+    assert "teams" in registry
+    assert "discord" not in registry
 
 
 def test_build_comms_mcp_server_registers_both_tools():
