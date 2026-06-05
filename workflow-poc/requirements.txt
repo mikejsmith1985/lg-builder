@@ -33,6 +33,11 @@ langfuse>=2.0.0
 # for the write connector (create/comment/label/close issues).
 PyJWT[crypto]>=2.8.0
 
+# Discord gateway client for the SimHITL persona bots (discord_hitl_bot.py). Without this
+# the bots crash at `import discord` ("No module named 'discord'") and never connect, so
+# simulated HITL responses never post — the package was missing from the image.
+discord.py>=2.4,<3.0
+
 # Optional: for advanced features later
 # langchain>=0.1.0
 # llama-index>=0.9.0

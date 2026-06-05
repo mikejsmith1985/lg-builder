@@ -67,7 +67,7 @@ def _extract_instance_base_url(instance_value: str) -> str:
 
 
 class ServiceNowApiClient:
-    """HTTP client for reading ServiceNow tickets from a configured table API."""
+    """REST client for interacting with ServiceNow ticket records through the Table API."""
 
     def __init__(
         self,
@@ -166,6 +166,42 @@ class ServiceNowApiClient:
             ) from http_error
         except error.URLError as url_error:
             raise ServiceNowApiError(f"ServiceNow ticket update connection failed: {url_error.reason}") from url_error
+
+        parsed_response = json.loads(response_payload)
+        return parsed_response.get("result", {})
+
+    def create_incident(
+        self,
+        short_description: str,
+        description: str = "",
+        priority_code: str = "3",
+        category: str = "software",
+    ) -> dict[str, Any]:
+        """Create a new ServiceNow incident record and return the raw API result including number and sys_id."""
+        endpoint_url = f"{self.instance_base_url}/api/now/table/{self.table_name}"
+        request_headers = self._build_headers()
+        incident_payload = {
+            "short_description": short_description,
+            "description": description,
+            "priority": priority_code,
+            "category": category,
+        }
+        request_body = json.dumps(incident_payload).encode("utf-8")
+        http_request = request.Request(
+            endpoint_url, headers=request_headers, data=request_body, method="POST"
+        )
+
+        try:
+            with request.urlopen(http_request, timeout=DEFAULT_SERVICENOW_REQUEST_TIMEOUT_SECONDS) as response:
+                response_payload = response.read().decode("utf-8")
+        except error.HTTPError as http_error:
+            raise ServiceNowApiError(
+                f"ServiceNow incident creation failed with status {http_error.code}."
+            ) from http_error
+        except error.URLError as url_error:
+            raise ServiceNowApiError(
+                f"ServiceNow incident creation connection failed: {url_error.reason}"
+            ) from url_error
 
         parsed_response = json.loads(response_payload)
         return parsed_response.get("result", {})

@@ -100,3 +100,105 @@ def test_servicenow_api_client_rejects_mcp_mode(monkeypatch):
             username="service-now-user",
             password="service-now-password",
         )
+
+
+# ── create_incident tests ─────────────────────────────────────────────────────
+
+
+def _make_rest_mode_client(monkeypatch) -> ServiceNowApiClient:
+    """Build a ServiceNowApiClient in REST mode with fake credentials."""
+    monkeypatch.setenv("INTEGRATION_MODE", "rest")
+    return ServiceNowApiClient(
+        instance_url="https://dev275188.service-now.com",
+        username="admin",
+        password="secret",
+    )
+
+
+def test_create_incident_sends_post_request_with_correct_payload(monkeypatch):
+    """GIVEN valid incident fields WHEN create_incident called THEN POST is sent with correct JSON payload."""
+    import urllib.request
+    from unittest.mock import MagicMock, patch
+
+    client = _make_rest_mode_client(monkeypatch)
+    mock_created_record = {
+        "sys_id": "abc123",
+        "number": "INC0012345",
+        "short_description": "Login page error",
+    }
+
+    with patch("intake_logic.request.urlopen") as mock_urlopen:
+        mock_response = MagicMock()
+        mock_response.read.return_value = json.dumps({"result": mock_created_record}).encode("utf-8")
+        mock_response.__enter__ = lambda s: s
+        mock_response.__exit__ = MagicMock(return_value=False)
+        mock_urlopen.return_value = mock_response
+
+        result = client.create_incident(
+            short_description="Login page error",
+            description="Mobile login button unresponsive",
+            priority_code="2",
+            category="Software",
+        )
+
+    assert result["number"] == "INC0012345"
+    assert result["sys_id"] == "abc123"
+
+    posted_request = mock_urlopen.call_args[0][0]
+    assert posted_request.method == "POST"
+    posted_body = json.loads(posted_request.data.decode("utf-8"))
+    assert posted_body["short_description"] == "Login page error"
+    assert posted_body["description"] == "Mobile login button unresponsive"
+    assert posted_body["priority"] == "2"
+    assert posted_body["category"] == "Software"
+
+
+def test_create_incident_uses_correct_table_endpoint(monkeypatch):
+    """GIVEN a client with default table WHEN create_incident called THEN POST targets the incident table URL."""
+    from unittest.mock import MagicMock, patch
+
+    client = _make_rest_mode_client(monkeypatch)
+
+    with patch("intake_logic.request.urlopen") as mock_urlopen:
+        mock_response = MagicMock()
+        mock_response.read.return_value = json.dumps({"result": {"number": "INC001", "sys_id": "x"}}).encode("utf-8")
+        mock_response.__enter__ = lambda s: s
+        mock_response.__exit__ = MagicMock(return_value=False)
+        mock_urlopen.return_value = mock_response
+
+        client.create_incident(short_description="title", description="desc")
+
+    posted_request = mock_urlopen.call_args[0][0]
+    assert "/api/now/table/incident" in posted_request.full_url
+
+
+def test_create_incident_raises_api_error_on_http_failure(monkeypatch):
+    """GIVEN a 401 HTTP error WHEN create_incident called THEN ServiceNowApiError is raised."""
+    from unittest.mock import patch
+    from urllib.error import HTTPError
+
+    client = _make_rest_mode_client(monkeypatch)
+
+    with patch("intake_logic.request.urlopen", side_effect=HTTPError("url", 401, "Unauthorized", {}, None)):
+        with pytest.raises(ServiceNowApiError, match="401"):
+            client.create_incident(short_description="title", description="desc")
+
+
+def test_create_incident_applies_default_priority_and_category(monkeypatch):
+    """GIVEN a call with no optional fields WHEN create_incident called THEN defaults are sent in payload."""
+    from unittest.mock import MagicMock, patch
+
+    client = _make_rest_mode_client(monkeypatch)
+
+    with patch("intake_logic.request.urlopen") as mock_urlopen:
+        mock_response = MagicMock()
+        mock_response.read.return_value = json.dumps({"result": {"number": "INC002", "sys_id": "y"}}).encode("utf-8")
+        mock_response.__enter__ = lambda s: s
+        mock_response.__exit__ = MagicMock(return_value=False)
+        mock_urlopen.return_value = mock_response
+
+        client.create_incident(short_description="Quick bug report", description="Something broke")
+
+    posted_body = json.loads(mock_urlopen.call_args[0][0].data.decode("utf-8"))
+    assert posted_body["priority"] == "3"  # Medium default
+    assert posted_body["category"] == "software"  # Default

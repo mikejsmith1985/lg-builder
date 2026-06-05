@@ -50,5 +50,27 @@ def servicenow_patch_ticket_record(ticket_record_identifier: str, field_updates:
     return service_now_api_client.patch_ticket_record(ticket_record_identifier, field_updates)
 
 
+@mcp.tool()
+def servicenow_create_incident(
+    short_description: str,
+    description: str = "",
+    priority_code: str = "3",
+    category: str = "software",
+) -> dict[str, Any]:
+    """
+    Create a new ServiceNow incident record and return the created record.
+
+    priority_code maps to ServiceNow's priority field: "1"=Critical, "2"=High,
+    "3"=Medium (default), "4"=Low. Returns the raw record including number and sys_id.
+    """
+    service_now_api_client = create_service_now_api_client()
+    return service_now_api_client.create_incident(
+        short_description=short_description,
+        description=description,
+        priority_code=priority_code,
+        category=category,
+    )
+
+
 if __name__ == "__main__":
     mcp.run(transport="stdio")
