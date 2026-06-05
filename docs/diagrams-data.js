@@ -309,7 +309,7 @@ const DIAGRAMS_DATA = {
     },
     "layout": {
       "name": "dagre",
-      "rankDir": "TB",
+      "rankDir": "LR",
       "nodeSep": 60,
       "rankSep": 130,
       "padding": 50

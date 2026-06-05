@@ -57,7 +57,7 @@ Drills into the AI Refinement Agent's iterative loop with the requestor / produc
 For the full lifecycle context, see [lifecycle-overview.md](./lifecycle-overview.md).
 
 ```mermaid
-flowchart TB
+flowchart LR
     %% Entry
     Start([Jira Ticket marked 'Not Ready'<br/>by AI Validator])
 
