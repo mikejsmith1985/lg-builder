@@ -4,7 +4,10 @@ uvicorn>=0.24.0
 aiofiles>=23.0.0
 
 # LLM providers (choose one or both)
-anthropic>=0.18.0
+# Floor raised from >=0.18.0: langchain-anthropic (below) requires anthropic>=0.96.0, and the
+# installed/tested SDK is 0.104.1. The old floor predated the current Claude models and the
+# structured-outputs support the LangChain DoR path relies on.
+anthropic>=0.96.0
 openai>=1.12.0
 
 # Utilities
@@ -17,6 +20,11 @@ pydantic>=2.0.0
 # the one compatible with langgraph 1.x (2.x pins langgraph-checkpoint<3 and conflicts).
 langgraph>=1.0,<2.0
 langgraph-checkpoint-sqlite>=3.0,<4.0
+# LangChain Anthropic integration — schema-enforced `.with_structured_output()` for the DoR
+# validation path (selected via DOR_STRUCTURED_OUTPUT=langchain). langchain-core is already pulled
+# transitively by langgraph 1.x; this adds only the Anthropic chat-model wrapper (one pure-Python
+# wheel), replacing the hand-rolled markdown-fence stripping + json.loads parsing.
+langchain-anthropic>=1.0,<2.0
 requests>=2.31.0
 mcp>=1.27.1
 

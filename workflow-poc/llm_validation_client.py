@@ -24,6 +24,7 @@ import urllib.request
 from typing import Any, Optional
 
 from observability import start_langfuse_generation
+from schemas import ValidationResult
 
 logger = logging.getLogger(__name__)
 
@@ -34,6 +35,13 @@ MODEL_NAME_ENV_VAR = "MODEL_NAME"
 ANTHROPIC_API_KEY_ENV_VAR = "ANTHROPIC_API_KEY"
 OPENAI_API_KEY_ENV_VAR = "OPENAI_API_KEY"
 GEMINI_API_KEY_ENV_VAR = "GEMINI_API_KEY"
+
+# Opt-in flag (set by the operator/runner): when its value is "langchain", the Anthropic DoR
+# validation path is routed through LangChain's schema-enforced `.with_structured_output()` instead
+# of the raw-HTTP client + hand-rolled JSON parsing below. Any other value (or unset) keeps the
+# raw-HTTP client as the default, so this is a safe, reversible cutover.
+STRUCTURED_OUTPUT_MODE_ENV_VAR = "DOR_STRUCTURED_OUTPUT"
+STRUCTURED_OUTPUT_MODE_LANGCHAIN = "langchain"
 
 _ANTHROPIC_MESSAGES_URL = "https://api.anthropic.com/v1/messages"
 _ANTHROPIC_VERSION_HEADER = "2023-06-01"
@@ -332,6 +340,85 @@ class GeminiValidationLlmClient:
             raise
 
 
+class LangChainValidationLlmClient:
+    """Judge Definition of Ready via LangChain's schema-enforced structured output (Anthropic).
+
+    Functionally equivalent to AnthropicValidationLlmClient — the configured model is sent verbatim,
+    output stays bounded, and the same ``dict`` contract is returned to the caller — but the verdict
+    is parsed by LangChain into a ValidationResult instead of by hand-rolled markdown-fence stripping
+    plus ``json.loads``. That removes the fragile parsing path and lets the schema be enforced at the
+    provider via tool-calling.
+
+    A pre-built structured runnable may be injected (used by tests); in production it is constructed
+    lazily from ``langchain_anthropic.ChatAnthropic`` so this module still imports cleanly when the
+    ``langchain-anthropic`` package is absent — it is only required when this path is selected at runtime.
+    """
+
+    def __init__(
+        self,
+        model_name: str,
+        api_key: str,
+        system_prompt_template: Optional[str] = None,
+        langfuse_client: Optional[Any] = None,
+        structured_runnable: Optional[Any] = None,
+    ):
+        self.model_name = model_name
+        self.api_key = api_key
+        self._system_prompt_template = system_prompt_template or _SYSTEM_PROMPT_TEMPLATE
+        self._langfuse_client = langfuse_client
+        # Injected by tests; built on first use in production so the module imports without the package.
+        self._structured_runnable = structured_runnable
+
+    def _build_structured_runnable(self) -> Any:
+        """Construct the schema-enforced Anthropic runnable (lazy import keeps the package optional)."""
+        from langchain_anthropic import ChatAnthropic
+
+        chat_model = ChatAnthropic(
+            # Enforced: exactly the operator-configured model, never a default substitute.
+            model=self.model_name,
+            api_key=self.api_key,
+            max_tokens=_MAX_VALIDATION_OUTPUT_TOKENS,
+            timeout=_VALIDATION_REQUEST_TIMEOUT_SECONDS,
+        )
+        # function_calling is the most robust, model-agnostic structured-output method across current
+        # Claude models: it forces a single tool call shaped exactly like ValidationResult.
+        return chat_model.with_structured_output(ValidationResult, method="function_calling")
+
+    def generate_validation(self, prompt_text: str, schema_payload: dict[str, Any]) -> dict[str, Any]:
+        """Send the DoR prompt through the structured runnable and return the parsed verdict as a dict."""
+        # The schema text is still rendered into the system prompt for parity with the raw-HTTP client;
+        # it reinforces each field's meaning. The actual format is enforced by the structured runnable.
+        system_prompt = self._system_prompt_template.format(schema=json.dumps(schema_payload))
+        langfuse_span = start_langfuse_generation(
+            self._langfuse_client,
+            generation_name="dor-validation",
+            model_name=self.model_name,
+            model_parameters={"max_tokens": _MAX_VALIDATION_OUTPUT_TOKENS},
+            input_messages=[
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": prompt_text},
+            ],
+        )
+        try:
+            if self._structured_runnable is None:
+                self._structured_runnable = self._build_structured_runnable()
+            # LangChain chat models accept (role, content) tuples; the runnable returns a validated
+            # ValidationResult instance, so no fence-stripping or json.loads is needed.
+            validation_result = self._structured_runnable.invoke(
+                [("system", system_prompt), ("human", prompt_text)]
+            )
+            logger.info(
+                "DoR LLM validation call: configured_model=%s provider=anthropic mode=langchain",
+                self.model_name,
+            )
+            result_payload = validation_result.model_dump()
+            langfuse_span.end(output=result_payload)
+            return result_payload
+        except Exception as call_error:
+            langfuse_span.end(level="ERROR", status_message=str(call_error))
+            raise
+
+
 # Any provider client exposes the same generate_validation contract; the union documents the options.
 ValidationLlmClient = Any
 
@@ -360,6 +447,17 @@ def build_validation_llm_client_from_environment(
 
     anthropic_api_key = (os.getenv(ANTHROPIC_API_KEY_ENV_VAR) or "").strip()
     if anthropic_api_key:
+        structured_output_mode = (os.getenv(STRUCTURED_OUTPUT_MODE_ENV_VAR) or "").strip().lower()
+        if structured_output_mode == STRUCTURED_OUTPUT_MODE_LANGCHAIN:
+            logger.info(
+                "Semantic DoR validation enabled with configured model %s "
+                "(provider=anthropic, mode=langchain structured output).",
+                configured_model_name,
+            )
+            return LangChainValidationLlmClient(
+                model_name=configured_model_name, api_key=anthropic_api_key,
+                system_prompt_template=system_prompt_template, langfuse_client=langfuse_client,
+            )
         logger.info(
             "Semantic DoR validation enabled with configured model %s (provider=anthropic).",
             configured_model_name,
