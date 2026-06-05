@@ -1093,7 +1093,11 @@ def build_discord_reply_bridge_from_environment() -> DiscordReplyBridge | None:
         verify_bot_identity(bot_token, EXPECTED_TESTBOT_USERNAME, fail_fast=True)
     else:
         verify_bot_identity(bot_token, EXPECTED_TESTBOT_USERNAME, fail_fast=False)
-    allow_bot_replies = os.getenv("DISCORD_TEST_ALLOW_BOT_REPLIES", "").lower() in ("1", "true", "yes")
+    # In SimHITL mode the PO answer is posted by the DBAI-TestBot (a bot), so the bridge MUST accept
+    # bot-authored replies — otherwise the testbot's answer is skipped and intake never resumes.
+    # SimHITL mode is authoritative here (matching the runner, which scopes on SIM_HITL_MODE); the
+    # explicit DISCORD_TEST_ALLOW_BOT_REPLIES env still force-enables it for non-SimHITL test setups.
+    allow_bot_replies = is_sim_hitl_mode() or os.getenv("DISCORD_TEST_ALLOW_BOT_REPLIES", "").lower() in ("1", "true", "yes")
     allow_self_replies = os.getenv("DISCORD_ALLOW_SELF_REPLY", "").lower() in ("1", "true", "yes")
     admin_console_store = _build_admin_console_store_from_environment()
     return DiscordReplyBridge(
@@ -1125,7 +1129,8 @@ def build_escalation_discord_reply_bridge_from_environment() -> DiscordReplyBrid
     if is_sim_hitl_mode():
         verify_bot_identity(bot_token, EXPECTED_BOSSBOT_USERNAME, fail_fast=True)
     # In POC SimHITL mode DBAI-BossBot posts the reply — allow bot replies on this bridge.
-    allow_bot_replies = os.getenv("DISCORD_TEST_ALLOW_BOT_REPLIES", "").lower() in ("1", "true", "yes")
+    # SimHITL mode is authoritative (matching the runner); the env still force-enables it otherwise.
+    allow_bot_replies = is_sim_hitl_mode() or os.getenv("DISCORD_TEST_ALLOW_BOT_REPLIES", "").lower() in ("1", "true", "yes")
     allow_self_replies = os.getenv("DISCORD_ALLOW_SELF_REPLY", "").lower() in ("1", "true", "yes")
     admin_console_store = _build_admin_console_store_from_environment()
     return DiscordReplyBridge(
