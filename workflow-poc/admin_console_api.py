@@ -3832,6 +3832,41 @@ async def servicenow_incident_webhook(request: Request, store: StoreDep) -> JSON
     return JSONResponse(status_code=status_to_http.get(result.get("status"), 200), content=result)
 
 
+# ── Discord Interactions webhook — push-based HITL replies (button clicks) ────
+
+
+@app.post("/api/webhooks/discord-interactions")
+async def discord_interactions_webhook(request: Request) -> JSONResponse:
+    """Receive a Discord interaction (button click / registration PING) and resume the run.
+
+    Verifies Discord's Ed25519 signature against ``DISCORD_APP_PUBLIC_KEY`` (fail-closed → 401 when
+    the key is unset or the signature is bad), answers the PING handshake, and on a HITL button click
+    resolves the checkpoint via the shared resolver. Returns Discord's expected response envelope.
+    """
+    from discord_interactions import handle_discord_interaction
+    from discord_interactions_resume import resume_checkpoint_from_button
+
+    raw_body = await request.body()
+    timestamp = request.headers.get("X-Signature-Timestamp", "")
+    signature = request.headers.get("X-Signature-Ed25519", "")
+    public_key = (os.getenv("DISCORD_APP_PUBLIC_KEY") or "").strip()
+
+    try:
+        payload = json.loads(raw_body.decode("utf-8")) if raw_body else {}
+    except (ValueError, UnicodeDecodeError):
+        payload = {}
+
+    result = await handle_discord_interaction(
+        public_key_hex=public_key,
+        timestamp=timestamp,
+        signature_hex=signature,
+        raw_body=raw_body,
+        payload=payload,
+        resume=resume_checkpoint_from_button,
+    )
+    return JSONResponse(status_code=result["http_status"], content=result["response"])
+
+
 # ── Static file mount — SDLC Diagram Viewer ───────────────────────────────────
 
 # Mounted last so it never shadows /api/* routes.
