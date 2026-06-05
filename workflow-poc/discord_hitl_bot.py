@@ -468,10 +468,6 @@ if __name__ == "__main__":
     # ANTHROPIC_API_KEY is present without requiring an extra env-var from the operator.
     os.environ.setdefault("MODEL_NAME", "claude-sonnet-4-6")
 
-    # The testbot needs a live LLM client to generate genuine PO answers; bossbot
-    # uses a scripted escalation-override reply so its client stays None.
-    _po_answer_llm_client = build_text_llm_client_from_environment() if _bot_role == "testbot" else None
-
     # Admin-console store: the bot reads the SimHITL toggle (Runtime → Simulated HITL) from here on
     # each checkpoint, so an operator can enable/disable auto-responses live for real HITL testing.
     try:
@@ -483,6 +479,32 @@ if __name__ == "__main__":
             "SimHITL auto-responses stay OFF until it is reachable."
         )
         _admin_console_store = None
+
+    # The testbot generates GENUINE LLM PO answers, so it needs the provider key in this process's
+    # env. The key follows the bring-your-own-key model — it lives in the admin console's active
+    # config (RAW_KEY:<base64>, or a FORGE_VAULT:VAR reference to a vault-injected env var), NOT in a
+    # raw env var baked into the image. The background runner resolves it the same way at startup; the
+    # bot is a SEPARATE process, so it must resolve it here too (there is no shared in-process env).
+    if _bot_role == "testbot" and _admin_console_store is not None:
+        try:
+            from runtime_ai_settings import apply_runtime_ai_environment_settings
+            _provider, _credential_label = apply_runtime_ai_environment_settings(
+                _admin_console_store.get_active_config()
+            )
+            print(
+                f"[discord-hitl-bot] AI runtime resolved from admin console: "
+                f"provider={_provider or 'none'} credential={_credential_label or 'none'}"
+            )
+        except Exception as ai_settings_error:
+            print(
+                f"[discord-hitl-bot] WARNING: could not apply admin-console AI settings "
+                f"({ai_settings_error}); the testbot will be unable to generate PO answers until a key "
+                "is configured in the console."
+            )
+
+    # The testbot needs a live LLM client to generate genuine PO answers; bossbot
+    # uses a scripted escalation-override reply so its client stays None.
+    _po_answer_llm_client = build_text_llm_client_from_environment() if _bot_role == "testbot" else None
 
     # SIM_HITL_TESTBOT_RESPONDS controls the demo path:
     #   true  (default) → DBAI-TestBot answers in poc-chat; no escalation (happy path)

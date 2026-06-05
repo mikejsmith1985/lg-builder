@@ -6,7 +6,6 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-import base64
 from contextlib import AsyncExitStack, closing
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -26,6 +25,10 @@ from admin_console_notifications import (
     build_escalation_notifier_from_environment,
 )
 from admin_console_store import AdminConsoleStore
+from runtime_ai_settings import (
+    SUPPORTED_AI_PROVIDER_API_KEY_NAMES,
+    apply_runtime_ai_environment_settings as _apply_runtime_ai_environment_settings,
+)
 from discord_identity import is_sim_hitl_mode
 from sim_hitl_e2e import build_sim_hitl_poll_query
 from agent_service import AgentServiceConfig, AgentType
@@ -146,11 +149,6 @@ PROCESSED_TICKETS_TABLE_NAME = "processed_tickets"
 ACTIVE_WORKFLOW_RUNS_TABLE_NAME = "active_workflow_runs"
 DEFAULT_HUMAN_DECISION_WAIT_SECONDS = 0.0
 MAX_AUTO_RESUME_ATTEMPTS = 0
-SUPPORTED_AI_PROVIDER_API_KEY_NAMES = {
-    "anthropic": "ANTHROPIC_API_KEY",
-    "openai": "OPENAI_API_KEY",
-    "gemini": "GEMINI_API_KEY",
-}
 
 
 def _build_external_resolution_refresh_callback(
@@ -342,61 +340,6 @@ class SQLiteActiveWorkflowRunRegistry:
                 (ticket_identifier,),
             )
             database_connection.commit()
-
-
-def _apply_runtime_ai_environment_settings(active_config: AdminConsoleConfig | None) -> tuple[str | None, str | None]:
-    """Apply active runtime AI settings so provider/model selection follows admin UI config."""
-    if active_config is None:
-        return None, None
-
-    ai_runtime_config = active_config.runtime.ai_runtime
-
-    # The admin console is the source of truth for the integration mode (REST vs MCP). Apply it to
-    # the environment so resolve_integration_mode() — and therefore which Jira/ServiceNow adapter
-    # runs — follows the console, overriding any stale INTEGRATION_MODE baked into the container env
-    # (e.g. a team.env left on "mcp"). REST is the proven live path; MCP can be re-enabled in the UI.
-    configured_integration_mode = ai_runtime_config.integration_mode.strip().lower()
-    if configured_integration_mode in ("rest", "mcp"):
-        os.environ["INTEGRATION_MODE"] = configured_integration_mode
-
-    configured_provider = ai_runtime_config.ai_provider.strip().lower()
-    if configured_provider not in SUPPORTED_AI_PROVIDER_API_KEY_NAMES:
-        return None, None
-
-    configured_model_name = ai_runtime_config.model_name.strip()
-    if configured_model_name:
-        os.environ["MODEL_NAME"] = configured_model_name
-
-    configured_credential_reference = ai_runtime_config.credential_reference.strip()
-
-    selected_provider_api_key_name = SUPPORTED_AI_PROVIDER_API_KEY_NAMES[configured_provider]
-
-    if configured_credential_reference.startswith("RAW_KEY:"):
-        # Obfuscated raw key stored in the admin console DB — decode and apply directly.
-        encoded_part = configured_credential_reference[len("RAW_KEY:"):]
-        raw_api_key = base64.b64decode(encoded_part.encode()).decode()
-        os.environ[selected_provider_api_key_name] = raw_api_key
-        credential_log_label = "[key: stored]"
-    elif configured_credential_reference == "__KEY_STORED__":
-        # Sentinel should never reach the runner, but guard gracefully if it does.
-        credential_log_label = "[key: pending]"
-    else:
-        # Legacy env-var reference (e.g. FORGE_VAULT:VAR_NAME or bare VAR_NAME).
-        configured_credential_environment_name = (
-            configured_credential_reference.split(":")[-1].strip() if configured_credential_reference else None
-        )
-        if configured_credential_environment_name:
-            configured_credential_value = os.getenv(configured_credential_environment_name)
-            if configured_credential_value:
-                os.environ[selected_provider_api_key_name] = configured_credential_value
-        credential_log_label = configured_credential_environment_name
-
-    for provider_name, provider_api_key_name in SUPPORTED_AI_PROVIDER_API_KEY_NAMES.items():
-        if provider_name == configured_provider:
-            continue
-        os.environ.pop(provider_api_key_name, None)
-
-    return configured_provider, credential_log_label
 
 
 def _apply_runtime_live_integration_environment_settings(active_config: AdminConsoleConfig | None) -> dict[str, bool]:
