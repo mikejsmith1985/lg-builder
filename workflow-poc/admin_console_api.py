@@ -3849,7 +3849,12 @@ async def discord_interactions_webhook(request: Request) -> JSONResponse:
     raw_body = await request.body()
     timestamp = request.headers.get("X-Signature-Timestamp", "")
     signature = request.headers.get("X-Signature-Ed25519", "")
-    public_key = (os.getenv("DISCORD_APP_PUBLIC_KEY") or "").strip()
+    # Every Discord application that posts HITL buttons targets this one endpoint and signs with its
+    # own key — DBAI-TestBot (primary path) and DBAI-BossBot (escalation). Verify against any.
+    public_keys = [
+        (os.getenv("DISCORD_APP_PUBLIC_KEY") or "").strip(),
+        (os.getenv("DISCORD_BOSSBOT_PUBLIC_KEY") or "").strip(),
+    ]
 
     try:
         payload = json.loads(raw_body.decode("utf-8")) if raw_body else {}
@@ -3857,7 +3862,7 @@ async def discord_interactions_webhook(request: Request) -> JSONResponse:
         payload = {}
 
     result = await handle_discord_interaction(
-        public_key_hex=public_key,
+        public_key_hex=public_keys,
         timestamp=timestamp,
         signature_hex=signature,
         raw_body=raw_body,

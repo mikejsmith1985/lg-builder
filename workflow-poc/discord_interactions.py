@@ -15,7 +15,7 @@ ServiceNow-webhook design.
 from __future__ import annotations
 
 import logging
-from typing import Any, Awaitable, Callable, Optional
+from typing import Any, Awaitable, Callable, Iterable, Optional, Union
 
 logger = logging.getLogger(__name__)
 
@@ -82,9 +82,28 @@ def parse_hitl_custom_id(custom_id: str) -> Optional[tuple[str, str]]:
     return None
 
 
+def _verify_against_any_key(
+    public_keys: Iterable[str],
+    timestamp: str,
+    raw_body: bytes,
+    signature_hex: str,
+) -> bool:
+    """True if the signature verifies under ANY configured app public key.
+
+    Multiple Discord *applications* (e.g. DBAI-TestBot for the primary path, DBAI-BossBot for
+    escalation) post buttons and all route to this one endpoint; each signs with its own key. Trying
+    each key lets a single route serve every app without per-app routes.
+    """
+    return any(
+        verify_discord_signature(key, timestamp, raw_body, signature_hex)
+        for key in public_keys
+        if key
+    )
+
+
 async def handle_discord_interaction(
     *,
-    public_key_hex: str,
+    public_key_hex: Union[str, Iterable[str]],
     timestamp: str,
     signature_hex: str,
     raw_body: bytes,
@@ -93,12 +112,16 @@ async def handle_discord_interaction(
 ) -> dict[str, Any]:
     """Verify + dispatch a Discord interaction. Returns ``{"http_status", "response"}``.
 
+    ``public_key_hex`` accepts a single key or an iterable of keys (one per Discord application that
+    targets this endpoint — e.g. TestBot + BossBot). The request is accepted if it verifies under any.
+
     - bad signature → 401 (Discord requires this for unverified requests)
     - PING (type 1) → 200 + ``{"type": 1}`` (PONG) — the endpoint-registration handshake
     - button click (type 3) with a HITL custom_id → resume the run, 200 + an ephemeral-style ack
     - anything else → 200 + a benign message (never 5xx for an expected shape)
     """
-    if not verify_discord_signature(public_key_hex, timestamp, raw_body, signature_hex):
+    public_keys = [public_key_hex] if isinstance(public_key_hex, str) else list(public_key_hex)
+    if not _verify_against_any_key(public_keys, timestamp, raw_body, signature_hex):
         return {"http_status": 401, "response": {"error": "invalid request signature"}}
 
     interaction_type = payload.get("type")

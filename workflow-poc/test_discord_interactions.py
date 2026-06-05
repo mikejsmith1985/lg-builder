@@ -134,6 +134,44 @@ async def test_bad_signature_is_401_and_does_not_resume():
 
 
 @pytest.mark.asyncio
+async def test_accepts_request_signed_by_any_configured_app_key():
+    """Multiple apps (TestBot + BossBot) target one endpoint; a list of keys accepts any of them."""
+    other_key = Ed25519PrivateKey.generate().public_key().public_bytes_raw().hex()
+    resume = _RecordingResume()
+    custom_id = build_hitl_custom_id("verified", "production_waiting_verify_20260605_120000_003")
+    payload = {"type": 3, "data": {"custom_id": custom_id}}
+    ts = "1700000000"
+    raw = __import__("json").dumps(payload).encode()
+    # Signed by the real test key; verified against a list where it's the SECOND key.
+    result = await handle_discord_interaction(
+        public_key_hex=[other_key, _PUBLIC_HEX],
+        timestamp=ts,
+        signature_hex=_sign(ts, raw),
+        raw_body=raw,
+        payload=payload,
+        resume=resume,
+    )
+    assert result["http_status"] == 200
+    assert resume.calls == [("production_waiting_verify_20260605_120000_003", "verified")]
+
+
+@pytest.mark.asyncio
+async def test_rejects_when_no_configured_key_matches():
+    other_key = Ed25519PrivateKey.generate().public_key().public_bytes_raw().hex()
+    resume = _RecordingResume()
+    ts, raw = "1700000000", b'{"type":1}'
+    result = await handle_discord_interaction(
+        public_key_hex=[other_key],
+        timestamp=ts,
+        signature_hex=_sign(ts, raw),
+        raw_body=raw,
+        payload={"type": 1},
+        resume=resume,
+    )
+    assert result["http_status"] == 401
+
+
+@pytest.mark.asyncio
 async def test_foreign_component_does_not_resume():
     resume = _RecordingResume()
     payload = {"type": 3, "data": {"custom_id": "not_ours"}}
