@@ -1758,6 +1758,22 @@ async def run_continuous_live_runner(
     ai_configuration_signature: str | None = None
     try:
         while True:
+            # Re-read the SLA config from the store EACH cycle so console changes (response/escalation
+            # SLA, auto-reject) take effect live with no restart. Previously these were read once at
+            # startup, so changing the Response SLA in the UI never reached the running runner — and
+            # the escalation path's SLA breach never fired at the configured (e.g. 1 min) threshold.
+            try:
+                _live_config = execution_log_store.get_active_config()
+                if _live_config is not None and _live_config.runtime is not None:
+                    _conversation_policy = _live_config.runtime.conversation_policy
+                    sla_response_minutes = _conversation_policy.response_sla_minutes
+                    sla_total_minutes = resolve_response_sla_total_minutes(
+                        _conversation_policy.response_sla_minutes,
+                        _conversation_policy.escalation_sla_minutes,
+                    )
+                    sla_auto_reject_enabled = bool(_conversation_policy.is_auto_reject_enabled)
+            except Exception as sla_reload_error:
+                logger.debug("Live SLA config re-read failed; keeping last values: %s", sla_reload_error)
             # Pick up an AI key/model the operator may have entered in the console this session.
             ai_configuration_signature = _refresh_runtime_ai_configuration(
                 workflow_orchestrator, ai_configuration_signature, langfuse_client=shared_langfuse_client,
