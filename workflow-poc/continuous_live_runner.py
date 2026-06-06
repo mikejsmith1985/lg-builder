@@ -647,6 +647,146 @@ def _build_product_owner_response(gap_questions: list[str]) -> str:
     )
 
 
+# ── In-process SimHITL intake resolution ─────────────────────────────────────
+# Build and production HITL gates already resolve IN-PROCESS via sim_hitl.py when the operator has
+# the admin-console "Simulated HITL" toggle on. Intake (the waiting_po_input gate) historically
+# relied on a separate Discord gateway bot posting a reply that a reply-bridge then classified —
+# a fragile multi-hop chain that silently stalls the whole workflow when any hop fails. To make the
+# chain robust, the runner answers intake gates in-process too: when SimHITL is on, it generates a
+# genuine LLM Product-Owner answer to the actual clarifying questions and resumes the run directly,
+# with no Discord round-trip. Bounded by a round cap so a pathological re-interrupt cannot loop.
+
+# Checkpoint IDs are "{task_name}_{timestamp}"; intake PO-input gates start with this task name.
+INTAKE_CHECKPOINT_PREFIX = "waiting_po_input"
+
+# Safety net: how many times the in-process simulated PO will answer an intake gate for one ticket
+# before it stops auto-driving (and the normal wait/auto-reject path takes over). The genuine answer
+# leads with "Approved." so the orchestrator advances on the first round; this cap only guards against
+# an unexpected re-interrupt loop.
+DEFAULT_MAX_SIM_HITL_INTAKE_ROUNDS = 3
+
+# The text LLM client used by the in-process simulated PO. Built once (lazily) and cached, because
+# constructing it reads provider config and we answer many checkpoints over the process lifetime.
+_sim_hitl_text_llm_client: Any = None
+_sim_hitl_text_llm_client_built = False
+
+
+def _get_sim_hitl_text_llm_client() -> Any:
+    """Return the cached text LLM client for simulated PO answers, building it once on first use.
+
+    Returns None (and logs a warning) when no client can be built — callers then fall back to the
+    deterministic Product-Owner response so intake still proceeds without a live model.
+    """
+    global _sim_hitl_text_llm_client, _sim_hitl_text_llm_client_built
+    if not _sim_hitl_text_llm_client_built:
+        _sim_hitl_text_llm_client_built = True
+        try:
+            from llm_text_client import build_text_llm_client_from_environment
+
+            _sim_hitl_text_llm_client = build_text_llm_client_from_environment()
+        except Exception as client_build_error:
+            logger.warning(
+                "SimHITL intake: could not build LLM text client (%s); using deterministic PO answers.",
+                client_build_error,
+            )
+            _sim_hitl_text_llm_client = None
+    return _sim_hitl_text_llm_client
+
+
+def _is_sim_hitl_intake_enabled() -> bool:
+    """Return True when the admin-console 'Simulated HITL' toggle is on, read LIVE each call.
+
+    Reading the toggle fresh (not at startup) lets an operator switch between simulated and real-human
+    HITL from the console with no runner restart — the same authority the Discord SimHITL bot honours.
+    Fails safe to False on any store/config error so a transient misread never auto-answers a gate a
+    human meant to handle.
+    """
+    try:
+        from admin_console_store import AdminConsoleStore
+        from discord_hitl_bot import is_sim_hitl_response_enabled
+
+        return is_sim_hitl_response_enabled(AdminConsoleStore())
+    except Exception:
+        return False
+
+
+def _generate_sim_hitl_intake_answer(ticket_state: TicketState) -> str:
+    """Compose a genuine LLM Product-Owner answer to a ticket's gap questions (deterministic fallback).
+
+    Mirrors the Discord SimHITL bot's PO persona so the simulated answer addresses the ACTUAL
+    clarifying questions rather than a generic template. The reply leads with "Approved." so the
+    orchestrator's explicit-approval bypass advances the ticket to Jira creation instead of
+    re-validating and looping. Any model failure degrades to the deterministic Product-Owner
+    response so intake still proceeds.
+    """
+    gap_questions = list(getattr(ticket_state, "po_questions", None) or [])
+    deterministic_answer = _build_product_owner_response(gap_questions)
+    llm_text_client = _get_sim_hitl_text_llm_client()
+    if llm_text_client is None or not gap_questions:
+        return f"Approved. {deterministic_answer}"
+
+    try:
+        from discord_hitl_bot import build_po_answer_prompt
+
+        normalized_ticket_data = getattr(ticket_state, "normalized_data", None)
+        ticket_title = (
+            getattr(normalized_ticket_data, "title", "") if normalized_ticket_data else ""
+        ) or getattr(ticket_state, "raw_title", "")
+        ticket_description = (
+            getattr(normalized_ticket_data, "description", "") if normalized_ticket_data else ""
+        ) or getattr(ticket_state, "raw_description", "")
+        ticket_context = f"Ticket: {ticket_title}\nDescription: {ticket_description}"
+        po_answer_prompt = build_po_answer_prompt(ticket_context, gap_questions)
+        generated_answer = (llm_text_client.generate_text(po_answer_prompt) or "").strip()
+        if generated_answer:
+            return f"Approved. {generated_answer}"
+    except Exception as answer_generation_error:
+        logger.warning(
+            "SimHITL intake: LLM PO answer generation failed (%s); using deterministic fallback.",
+            answer_generation_error,
+        )
+    return f"Approved. {deterministic_answer}"
+
+
+def _resolve_sim_hitl_intake_stop_event(checkpoint_id: str | None) -> None:
+    """Mark the admin-console stop event for a SimHITL-answered intake gate as resolved.
+
+    Without this, the runner resumes the LangGraph run but the dashboard / review-queue /
+    pipeline status (which read the ``workflow_stop_events`` table) keep showing the gate as
+    "pending" forever, even though it was answered. Best-effort and fail-safe: a store error is
+    logged, never raised, so it can't break the resume loop.
+    """
+    if not checkpoint_id:
+        return
+    try:
+        from admin_console_store import AdminConsoleStore
+
+        AdminConsoleStore().resolve_stop_event(checkpoint_id)
+    except Exception as resolve_error:
+        logger.warning("SimHITL intake: could not resolve stop event %s: %s", checkpoint_id, resolve_error)
+
+
+def _maybe_sim_hitl_intake_answer(
+    checkpoint_id: str | None,
+    ticket_state: TicketState,
+    rounds_used: int,
+    max_rounds: int = DEFAULT_MAX_SIM_HITL_INTAKE_ROUNDS,
+) -> str | None:
+    """Return an in-process simulated PO answer for an intake gate, or None to skip.
+
+    Skips (returns None) when the checkpoint is not an intake gate, the per-ticket round cap is
+    reached, or SimHITL is toggled off — leaving the gate for the normal wait/human-review path.
+    Isolated from the resume loop so it can be unit-tested and monkeypatched directly.
+    """
+    if not checkpoint_id or not checkpoint_id.startswith(INTAKE_CHECKPOINT_PREFIX):
+        return None
+    if rounds_used >= max_rounds:
+        return None
+    if not _is_sim_hitl_intake_enabled():
+        return None
+    return _generate_sim_hitl_intake_answer(ticket_state)
+
+
 def _extract_ticket_identifier(raw_ticket_payload: dict[str, Any]) -> str | None:
     """Extract a stable ticket identifier from ServiceNow payload fields."""
     identifier_candidates = (
@@ -796,8 +936,44 @@ async def _resolve_interrupted_execution(
     selected_execution = initial_execution
     was_auto_resumed = False
     auto_resume_attempt_count = 0
+    sim_hitl_intake_rounds_used = 0
 
     while selected_execution.is_interrupted:
+        # In-process SimHITL: when the operator has the admin-console "Simulated HITL" toggle on,
+        # answer the intake (waiting_po_input) gate here with a genuine LLM Product-Owner reply and
+        # resume directly — no dependency on the Discord gateway bot / reply-bridge chain. Resolving
+        # intake the same way build/production already resolve keeps the whole workflow moving to
+        # production reliably. Returns None (and we fall through to the normal path) when SimHITL is
+        # off, the gate is not an intake gate, or the per-ticket round cap is reached.
+        sim_hitl_intake_answer = _maybe_sim_hitl_intake_answer(
+            checkpoint_id=selected_execution.checkpoint_id,
+            ticket_state=selected_execution.ticket_state,
+            rounds_used=sim_hitl_intake_rounds_used,
+        )
+        if sim_hitl_intake_answer is not None:
+            sim_hitl_intake_rounds_used += 1
+            answered_checkpoint_id = selected_execution.checkpoint_id
+            print(
+                f"[{datetime.now(timezone.utc).strftime('%H:%M:%S')}] ticket={ticket_identifier} "
+                f"route=waiting_po_input checkpoint_id={answered_checkpoint_id} "
+                f"sim_hitl=auto_answered round={sim_hitl_intake_rounds_used}"
+            )
+            selected_execution = await workflow_orchestrator.resume_workflow(
+                run_id=selected_execution.run_id,
+                product_owner_response_text=sim_hitl_intake_answer,
+            )
+            # Mark the answered gate resolved so the dashboard/pipeline status stop showing it pending.
+            _resolve_sim_hitl_intake_stop_event(answered_checkpoint_id)
+            was_auto_resumed = True
+            if active_workflow_run_registry is not None and selected_execution.is_interrupted and selected_execution.checkpoint_id:
+                active_workflow_run_registry.upsert_active_run(
+                    ticket_identifier=ticket_identifier,
+                    run_id=selected_execution.run_id,
+                    checkpoint_id=selected_execution.checkpoint_id,
+                    route_name=selected_execution.route_name,
+                )
+            continue
+
         is_non_blocking_human_review_check = (
             not auto_resume_not_ready and human_decision_wait_seconds <= 0
         )

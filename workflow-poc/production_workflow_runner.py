@@ -497,10 +497,22 @@ async def run_production_workflow_runner(
                     logger.warning("Discord bridge poll failed: %s", bridge_error)
 
             else:
-                # Discord bridge is not configured — DBAI-TestBot and DBAI-BossBot bots
-                # must be running for HITL checkpoints to be resolved. SimHITL store
-                # shortcuts are not used here; they exist only in pytest unit tests.
-                logger.debug("Discord bridge not configured — HITL checkpoints await Discord bot replies.")
+                # Discord bridge is not configured — a real human (or the in-process SimHITL pass
+                # below) resolves HITL checkpoints. The Discord gateway bots are no longer required.
+                logger.debug("Discord bridge not configured — relying on in-process SimHITL / human review.")
+
+            # In-process SimHITL — resolve the production verification gate here when the operator has
+            # the admin-console "Simulated HITL" toggle on, instead of depending on a live Discord
+            # gateway bot reply. Runs every cycle BEFORE the production poll so the queued decision is
+            # in place when the poll advances the run.
+            try:
+                from sim_hitl import run_sim_hitl_if_enabled
+
+                sim_summary = run_sim_hitl_if_enabled(active_store, checkpoint_directory=resolved_checkpoint_dir)
+                if any(sim_summary.values()):
+                    print(f"[{_now_str()}] in-process SimHITL: {sim_summary}")
+            except Exception as sim_hitl_error:
+                logger.warning("In-process SimHITL pass failed: %s", sim_hitl_error)
 
             try:
                 summary = await run_single_production_poll(active_store, orchestrator)

@@ -115,6 +115,33 @@ def _checkpoint_is_escalated(
     return False
 
 
+def _resolve_pending_stop_events_for_run(
+    store: AdminConsoleStore,
+    build_run_id: str | None,
+    checkpoint_prefix: str,
+) -> None:
+    """Mark the admin-console stop events for a SimHITL-resolved build/production gate as resolved.
+
+    The runners advance a run by consuming a resume-pending decision, but the ``workflow_stop_events``
+    rows the dashboard / review-queue / pipeline status read are NOT touched by that path — so a
+    resolved gate keeps showing "pending" forever. Each build/production checkpoint carries its
+    originating ``build_run_id`` in its stop-event payload (production runs link back via
+    ``production_state.build_run_id``), so resolve every pending stop event that matches this run and
+    the given checkpoint-id prefix (``build_`` or ``production_``). Best-effort and fail-safe.
+    """
+    if not build_run_id:
+        return
+    try:
+        for stop_event in store.list_pending_stop_events():
+            if (stop_event.payload or {}).get("build_run_id") != build_run_id:
+                continue
+            if not str(stop_event.checkpoint_id or "").startswith(checkpoint_prefix):
+                continue
+            store.resolve_stop_event(stop_event.stop_event_id)
+    except Exception as resolve_error:
+        logger.warning("SimHITL: could not resolve stop events for run %s: %s", build_run_id, resolve_error)
+
+
 def run_sim_hitl_primary_pass(
     store: AdminConsoleStore,
     webhook_url: str = "",
@@ -152,6 +179,7 @@ def run_sim_hitl_primary_pass(
         if status in _BUILD_DEV_STATUSES:
             fake_pr_url = f"https://github.com/sim-hitl/pr/auto-{run_id[-8:]}"
             store.set_build_resume_pending(run_id, "dev_submitted_pr", fake_pr_url)
+            _resolve_pending_stop_events_for_run(store, run_id, "build_")
             logger.info("SimHITL: auto-submitted PR for build run %s", run_id)
             _post_to_webhook(
                 webhook_url,
@@ -162,6 +190,7 @@ def run_sim_hitl_primary_pass(
 
         elif status in _BUILD_REVIEW_STATUSES:
             store.set_build_resume_pending(run_id, "pr_review_decision", "approve")
+            _resolve_pending_stop_events_for_run(store, run_id, "build_")
             logger.info("SimHITL: auto-approved PR review for build run %s", run_id)
             _post_to_webhook(
                 webhook_url,
@@ -192,6 +221,9 @@ def run_sim_hitl_primary_pass(
 
         if status in _PRODUCTION_VERIFY_STATUSES:
             store.set_production_resume_pending(run_id, "production_verified", "verified")
+            _resolve_pending_stop_events_for_run(
+                store, getattr(production_state, "build_run_id", None), "production_"
+            )
             logger.info("SimHITL: auto-verified production run %s", run_id)
             _post_to_webhook(
                 webhook_url,
@@ -244,6 +276,7 @@ def run_sim_hitl_escalation_pass(
         if status in _BUILD_DEV_STATUSES:
             boss_pr_url = f"https://github.com/sim-hitl/escalation-boss/{run_id[-8:]}"
             store.set_build_resume_pending(run_id, "dev_submitted_pr", boss_pr_url)
+            _resolve_pending_stop_events_for_run(store, run_id, "build_")
             logger.info("SimHITL: BossBot escalation-submitted PR for build run %s", run_id)
             _post_to_webhook(
                 webhook_url,
@@ -254,6 +287,7 @@ def run_sim_hitl_escalation_pass(
 
         elif status in _BUILD_REVIEW_STATUSES:
             store.set_build_resume_pending(run_id, "pr_review_decision", "approve")
+            _resolve_pending_stop_events_for_run(store, run_id, "build_")
             logger.info("SimHITL: BossBot escalation-approved PR review for build run %s", run_id)
             _post_to_webhook(
                 webhook_url,
@@ -282,6 +316,9 @@ def run_sim_hitl_escalation_pass(
 
         if status in _PRODUCTION_VERIFY_STATUSES:
             store.set_production_resume_pending(run_id, "production_verified", "verified")
+            _resolve_pending_stop_events_for_run(
+                store, getattr(production_state, "build_run_id", None), "production_"
+            )
             logger.info("SimHITL: BossBot escalation-verified production run %s", run_id)
             _post_to_webhook(
                 webhook_url,
@@ -300,3 +337,42 @@ def run_sim_hitl_pass(
 ) -> dict[str, int]:
     """Backward-compatible wrapper — calls primary_pass only (responds to everything)."""
     return run_sim_hitl_primary_pass(store, webhook_url, checkpoint_directory)
+
+
+def run_sim_hitl_if_enabled(
+    store: AdminConsoleStore,
+    checkpoint_directory: str | None = None,
+    webhook_url: str = "",
+) -> dict[str, int]:
+    """Resolve build/production HITL gates in-process when the admin-console SimHITL toggle is on.
+
+    This is what lets a simulated workflow reach production WITHOUT a live Discord gateway bot: the
+    build and production runners call this each cycle, and when the operator has "Simulated HITL"
+    switched on it auto-submits PRs, approves reviews, and verifies deployments directly in the store
+    (the runners already consume those resume-pending decisions). Runs the primary pass for normal
+    checkpoints and the escalation pass for any already-escalated ones, so neither the happy path nor
+    an SLA-escalated checkpoint can stall.
+
+    No-op (returns zero counts) when the toggle is off, so real human-in-the-loop testing is
+    unaffected. Reads the toggle live each call, mirroring the Discord bot, so an operator can switch
+    simulated/real HITL from the console with no runner restart. Fails safe on any error.
+    """
+    empty_counts = {"build_auto_responded": 0, "production_auto_responded": 0}
+    try:
+        # Imported lazily so this module does not pull in the Discord SDK at import time.
+        from discord_hitl_bot import is_sim_hitl_response_enabled
+
+        if not is_sim_hitl_response_enabled(store):
+            return empty_counts
+
+        primary_counts = run_sim_hitl_primary_pass(store, webhook_url, checkpoint_directory)
+        escalation_counts = run_sim_hitl_escalation_pass(store, webhook_url, checkpoint_directory)
+        return {
+            "build_auto_responded": primary_counts.get("build_auto_responded", 0)
+            + escalation_counts.get("build_auto_responded", 0),
+            "production_auto_responded": primary_counts.get("production_auto_responded", 0)
+            + escalation_counts.get("production_auto_responded", 0),
+        }
+    except Exception as sim_hitl_error:
+        logger.warning("In-process SimHITL pass failed: %s", sim_hitl_error)
+        return empty_counts
