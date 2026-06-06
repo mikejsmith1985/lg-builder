@@ -32,6 +32,10 @@ class WorkflowStatus(str, Enum):
     WAITING_DEV = "WAITING_DEV"
     WAITING_PR_REVIEW = "WAITING_PR_REVIEW"
     DEPLOYING = "DEPLOYING"
+    # Terminal state for the SDLC ticket: deploy succeeded and the ticket is done. The build graph
+    # ends at DEPLOYING (deploy in progress); the runner stamps DEPLOYED once it finalizes the
+    # ticket (Jira → Done), so the pipeline can show "complete" rather than a perpetual "deploying".
+    DEPLOYED = "DEPLOYED"
     # ── Production workflow states ──
     VERIFYING_PRODUCTION = "VERIFYING_PRODUCTION"
     MONITORING = "MONITORING"

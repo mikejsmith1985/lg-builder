@@ -276,7 +276,7 @@ def _transition_jira_to_done(jira_issue_id: Optional[str]) -> bool:
     return False
 
 
-def _finalize_deployed_sdlc_ticket(build_state: BuildState) -> None:
+def _finalize_deployed_sdlc_ticket(store: AdminConsoleStore, build_state: BuildState) -> None:
     """Deterministic SDLC terminal — deploy is 'done'.
 
     When a build run reaches DEPLOYING (its code is live in production), the SDLC ticket is COMPLETE.
@@ -294,8 +294,14 @@ def _finalize_deployed_sdlc_ticket(build_state: BuildState) -> None:
     """
     try:
         _transition_jira_to_done(build_state.jira_issue_id)
+        # Stamp the terminal DEPLOYED status so the pipeline shows "complete" instead of a perpetual
+        # "deploying" (the build graph's last state is DEPLOYING = deploy-in-progress). Idempotent.
+        if build_state.workflow_status != WorkflowStatus.DEPLOYED:
+            build_state.workflow_status = WorkflowStatus.DEPLOYED
+            build_state.updated_timestamp = datetime.now(timezone.utc).isoformat()
+            store.upsert_build_run(build_state)
         logger.info(
-            "SDLC terminal: build_run_id=%s deployed → ticket complete (no production workflow spawned).",
+            "SDLC terminal: build_run_id=%s deployed → ticket complete (status=DEPLOYED, no production workflow spawned).",
             build_state.build_run_id,
         )
     except Exception as finalize_error:
@@ -350,7 +356,7 @@ async def run_single_build_poll(
                         _now_str(), run_id, result.build_state.workflow_status,
                     )
                     if result.build_state.workflow_status in (WorkflowStatus.DEPLOYING, "DEPLOYING"):
-                        _finalize_deployed_sdlc_ticket(result.build_state)
+                        _finalize_deployed_sdlc_ticket(store, result.build_state)
                 resumed += 1
             except Exception as resume_error:
                 logger.error("[%s] build run=%s resume failed: %s", _now_str(), run_id, resume_error)
@@ -384,7 +390,7 @@ async def run_single_build_poll(
                         _now_str(), run_id, result.build_state.workflow_status,
                     )
                     if result.build_state.workflow_status in (WorkflowStatus.DEPLOYING, "DEPLOYING"):
-                        _finalize_deployed_sdlc_ticket(result.build_state)
+                        _finalize_deployed_sdlc_ticket(store, result.build_state)
                 started += 1
             except Exception as start_error:
                 logger.error("[%s] build run=%s start failed: %s", _now_str(), run_id, start_error)

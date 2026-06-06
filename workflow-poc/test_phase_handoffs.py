@@ -155,9 +155,12 @@ class TestHandoff2BuildToProduction:
                 updated_timestamp=_now_iso(),
             )
 
-            bwr._finalize_deployed_sdlc_ticket(build_state)
+            store.upsert_build_run(build_state)
+            bwr._finalize_deployed_sdlc_ticket(store, build_state)
 
             assert store.list_production_runs() == [], "Deploy must be the terminal — no production run"
+            # The terminal stamps DEPLOYED so the pipeline shows "complete", not a perpetual "deploying".
+            assert store.list_build_runs()[0].workflow_status == WorkflowStatus.DEPLOYED
 
     def test_deploying_transitions_jira_to_done(self, monkeypatch):
         """GIVEN a deployed build WHEN finalized THEN the Jira issue is transitioned toward Done
@@ -172,16 +175,19 @@ class TestHandoff2BuildToProduction:
                 transitions.append((issue_id, transition_name))
 
         monkeypatch.setattr(bwr, "_build_jira_adapter", lambda: _FakeAdapter())
-        bwr._finalize_deployed_sdlc_ticket(
-            BuildState(
-                build_run_id="build_run_deploying_done",
-                intake_ticket_id="SNow-006",
-                jira_issue_id="PROJ-12",
-                workflow_status=WorkflowStatus.DEPLOYING,
-                created_timestamp=_now_iso(),
-                updated_timestamp=_now_iso(),
+        with tempfile.TemporaryDirectory() as tmpdir:
+            store = _store(tmpdir)
+            bwr._finalize_deployed_sdlc_ticket(
+                store,
+                BuildState(
+                    build_run_id="build_run_deploying_done",
+                    intake_ticket_id="SNow-006",
+                    jira_issue_id="PROJ-12",
+                    workflow_status=WorkflowStatus.DEPLOYING,
+                    created_timestamp=_now_iso(),
+                    updated_timestamp=_now_iso(),
+                ),
             )
-        )
         assert transitions and transitions[0] == ("PROJ-12", "Done")
 
     @pytest.mark.asyncio

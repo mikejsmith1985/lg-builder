@@ -3338,6 +3338,10 @@ def _derive_overall_status(
         return "in_production"
     if build is not None:
         status_val = str(build.workflow_status)
+        # DEPLOYED is the deterministic SDLC terminal (deploy succeeded, Jira → Done) — the ticket is
+        # complete. Check it BEFORE the "DEPLOY" substring so DEPLOYED isn't mislabeled "deploying".
+        if "DEPLOYED" in status_val:
+            return "complete"
         if "DEPLOY" in status_val:
             return "deploying"
         if "ERROR" in status_val:
