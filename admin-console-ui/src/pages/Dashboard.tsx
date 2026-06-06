@@ -78,6 +78,84 @@ function RecentCompletions() {
   );
 }
 
+// ── In Progress ──
+// Shows pipeline runs that are currently in flight (not yet complete) so the dashboard reflects
+// active work — including ready-path tickets that never pause for HITL and so never appear in the
+// "Recent Activity" (HITL) table. Self-contained: fetches its own data, hidden when empty.
+
+const IN_PROGRESS_STATUS_LABELS: Record<string, string> = {
+  intake: 'Intake',
+  pending_hitl: 'Pending review',
+  building: 'Building',
+  deploying: 'Deploying',
+  in_production: 'In production',
+  error: 'Error',
+};
+
+function InProgressItems() {
+  const navigate = useNavigate();
+  const [items, setItems] = useState<PipelineWorkItem[] | null>(null);
+
+  useEffect(() => {
+    let isCancelled = false;
+    const load = () =>
+      getPipelineWorkItems()
+        .then((all) => {
+          if (!isCancelled) setItems(all.filter((i) => i.overallStatus !== 'complete').slice(0, 10));
+        })
+        .catch(() => {
+          if (!isCancelled) setItems([]);
+        });
+    void load();
+    const timer = window.setInterval(load, DASHBOARD_REFRESH_INTERVAL_MS);
+    return () => {
+      isCancelled = true;
+      window.clearInterval(timer);
+    };
+  }, []);
+
+  if (items === null || items.length === 0) return null;
+
+  return (
+    <div className="bg-white dark:bg-gray-900 rounded-xl border border-gray-200 dark:border-gray-800 shadow-lg shadow-black/20">
+      <div className="px-6 py-4 border-b border-gray-200 dark:border-gray-800">
+        <h2 className="text-xs font-medium text-gray-400 uppercase tracking-wider">In Progress</h2>
+      </div>
+      <ul className="divide-y divide-gray-200 dark:divide-gray-800">
+        {items.map((item) => (
+          <li
+            key={item.ticketId}
+            onClick={() => navigate('/pipeline')}
+            className="px-6 py-3 flex items-center gap-3 cursor-pointer hover:bg-gray-50 dark:hover:bg-gray-800/40 transition-colors"
+          >
+            <span className="text-sm font-medium text-gray-900 dark:text-gray-100">{item.ticketId}</span>
+            {item.jiraIssueId && (
+              item.jiraIssueUrl ? (
+                <a
+                  href={item.jiraIssueUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  onClick={(e) => e.stopPropagation()}
+                  className="text-xs text-cyan-400 hover:underline"
+                >
+                  {item.jiraIssueId}
+                </a>
+              ) : (
+                <span className="text-xs text-gray-400">{item.jiraIssueId}</span>
+              )
+            )}
+            <span className="flex-1 text-xs text-gray-500 truncate">{item.ticketTitle}</span>
+            <span className="text-[10px] uppercase tracking-wide px-2 py-0.5 rounded bg-cyan-400/10 text-cyan-300">
+              {IN_PROGRESS_STATUS_LABELS[item.overallStatus] ?? item.overallStatus}
+            </span>
+            <span className="text-xs text-gray-500 whitespace-nowrap">{formatDate(item.updatedAt)}</span>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
 // ── Constants ──
 
 const STATUS_BADGE_CLASS_MAP: Record<StopEvent['status'], string> = {
@@ -403,6 +481,8 @@ export default function Dashboard() {
           </div>
         )}
       </div>
+
+      <InProgressItems />
 
       <RecentCompletions />
     </div>

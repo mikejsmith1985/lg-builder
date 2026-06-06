@@ -113,7 +113,10 @@ describe('Dashboard page', () => {
 
   it('shows Recent Completions when completed work items exist (A3)', async () => {
     const { getPipelineWorkItems } = await import('../api/client');
-    vi.mocked(getPipelineWorkItems).mockResolvedValueOnce([
+    // Both the In Progress and Recent Completions sections call getPipelineWorkItems, so use a
+    // persistent mock (not Once). The completed item is filtered out of In Progress and shown in
+    // Recent Completions.
+    vi.mocked(getPipelineWorkItems).mockResolvedValue([
       {
         ticketId: 'INC0010050',
         ticketTitle: 'Invoice line-item API',

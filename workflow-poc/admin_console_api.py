@@ -2480,10 +2480,11 @@ async def get_runtime_status(store: StoreDep) -> RuntimeStatusResponse:
 @app.post("/api/config/test-jira", response_model=ConnectionTestResponse)
 async def test_jira_connection(store: StoreDep) -> ConnectionTestResponse:
     """
-    Ping the configured Jira base URL to verify network connectivity.
+    Verify the configured Jira connection by making an AUTHENTICATED read (`/rest/api/3/myself`).
 
-    Returns 400 if Jira settings have not been saved yet.
-    HTTP error codes still count as reachable — the server responded.
+    Returns 400 if Jira settings have not been saved yet. A 401/403 means the stored email/API token
+    are invalid and the test FAILS — consistent with the ServiceNow and GitHub tests, so a green
+    result genuinely means "authenticated", not just "the URL responded".
     """
     logger.info("POST /api/config/test-jira")
     active_config = store.get_active_config()
@@ -2492,7 +2493,15 @@ async def test_jira_connection(store: StoreDep) -> ConnectionTestResponse:
             status_code=400,
             detail="No Jira configuration found. Save Jira settings first.",
         )
-    is_reachable, status_message, http_status_code = _ping_url(active_config.jira.base_url)
+    jira = active_config.jira
+    # Jira Cloud uses HTTP Basic auth with the account email as the username and an API token as the
+    # password. /rest/api/3/myself is the cheapest authenticated endpoint (returns the current user).
+    credentials = base64.b64encode(f"{jira.username}:{jira.api_token}".encode()).decode()
+    probe_url = f"{jira.base_url.rstrip('/')}/rest/api/3/myself"
+    is_reachable, status_message, http_status_code = _authenticated_check(
+        probe_url,
+        {"Authorization": f"Basic {credentials}", "Accept": "application/json"},
+    )
     return ConnectionTestResponse(
         is_reachable=is_reachable,
         status_message=status_message,
@@ -3368,10 +3377,20 @@ def _aggregate_pipeline_work_items(store: "AdminConsoleStore") -> list[PipelineW
         jira_entry = next(
             (e for e in sorted_entries if e.event_type == "workflow_completed"), None
         )
-        jira_issue_id = (build.jira_issue_id if build else None) or (
-            (jira_entry.detail or {}).get("jira_issue_id") if jira_entry else None
+        # The intake completion event records the Jira reference under detail keys "jira_id"/"jira_url"
+        # (see langgraph_orchestrator); accept the legacy "jira_issue_*" names too. Falling back to the
+        # event detail surfaces the Jira link even before a build run exists (push ready-path tickets).
+        completion_detail = (jira_entry.detail or {}) if jira_entry else {}
+        jira_issue_id = (
+            (build.jira_issue_id if build else None)
+            or completion_detail.get("jira_id")
+            or completion_detail.get("jira_issue_id")
         )
-        jira_issue_url = (build.jira_issue_url if build else None)
+        jira_issue_url = (
+            (build.jira_issue_url if build else None)
+            or completion_detail.get("jira_url")
+            or completion_detail.get("jira_issue_url")
+        )
 
         events: list[PipelineEventResponse] = [
             _execution_log_to_event(e) for e in sorted_entries

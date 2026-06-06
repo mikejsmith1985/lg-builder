@@ -27,11 +27,14 @@ _build_lock = asyncio.Lock()
 _orchestrator: Any = None
 _resource_stack: Optional[AsyncExitStack] = None
 _active_run_registry: Any = None
+# The shared admin store, kept so the intake→build handoff can create a BuildState (mirrors the
+# poll runner) when a pushed ticket completes intake on the ready path.
+_store: Any = None
 
 
 async def _ensure_orchestrator() -> tuple[Any, Any]:
     """Build (once) and return the shared intake orchestrator + active-run registry."""
-    global _orchestrator, _resource_stack, _active_run_registry
+    global _orchestrator, _resource_stack, _active_run_registry, _store
     if _orchestrator is not None:
         return _orchestrator, _active_run_registry
 
@@ -57,6 +60,7 @@ async def _ensure_orchestrator() -> tuple[Any, Any]:
         )
 
         store = AdminConsoleStore()
+        _store = store
         active_config = store.get_active_config()
 
         # Apply the console-selected AI key/model (so DoR + gap run the LLM, not templates) and the
@@ -159,6 +163,30 @@ async def start_intake_for_ticket(ticket_id: str) -> dict[str, Any]:
             )
         except Exception as registry_error:
             logger.warning("push trigger: could not record active run for %s: %s", ticket_id, registry_error)
+
+    # Intake → Build handoff. When intake completes on the ready path (no HITL) and created a Jira
+    # issue, create the BuildState so the build runner advances it — mirroring what the poll runner
+    # does via _maybe_trigger_build_run. Without this, push-mode ready-path tickets created a Jira
+    # issue but never entered the build phase (the pipeline showed "building" with no build run).
+    ticket_state = getattr(execution, "ticket_state", None)
+    jira_issue_id = getattr(ticket_state, "jira_issue_id", None) if ticket_state is not None else None
+    jira_issue_url = getattr(ticket_state, "jira_issue_url", None) if ticket_state is not None else None
+    if not is_interrupted and jira_issue_id and _store is not None:
+        try:
+            from types import SimpleNamespace
+
+            from continuous_live_runner import _maybe_trigger_build_run
+
+            _maybe_trigger_build_run(
+                _store,
+                SimpleNamespace(
+                    jira_issue_id=jira_issue_id,
+                    jira_issue_url=jira_issue_url,
+                    ticket_identifier=ticket_id,
+                ),
+            )
+        except Exception as handoff_error:  # never fail the webhook over the handoff
+            logger.warning("push trigger: intake→build handoff failed for %s: %s", ticket_id, handoff_error)
 
     logger.info(
         "push trigger: intake for %s -> run=%s interrupted=%s route=%s",
