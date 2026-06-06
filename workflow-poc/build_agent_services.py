@@ -160,25 +160,42 @@ class AIPlanningAgentService(BaseAgentService):
         self,
         config: AgentServiceConfig,
         build_workflow_config: Optional[BuildWorkflowConfig] = None,
-        llm_text_client: Optional[Any] = None,
+        plan_chat_model: Optional[Any] = None,
+        plan_structured_runnable: Optional[Any] = None,
     ) -> None:
-        """Initialise with an optional LLM text client.
+        """Initialise with an optional LangChain chat model for structured plan generation.
 
-        When llm_text_client is None the service operates in deterministic fallback mode,
-        which guarantees plan output even when no AI provider key is configured.
-        This keeps the workflow unblocked in development environments.
+        When neither plan_chat_model nor plan_structured_runnable is provided the service operates
+        in deterministic fallback mode, which guarantees plan output even when no AI provider key is
+        configured — keeping the workflow unblocked in development environments. When a chat model is
+        supplied, the plan is produced via ``chat_model.with_structured_output(ImplementationPlan)``,
+        so LangChain enforces the schema and returns a validated model (no hand-rolled JSON parsing).
+        A pre-built structured runnable may be injected directly (used by tests).
         """
         super().__init__(config)
         self._build_workflow_config: BuildWorkflowConfig = (
             build_workflow_config if build_workflow_config is not None else BuildWorkflowConfig()
         )
-        # Store as an attribute so subclasses or tests can inspect or swap it.
-        self._llm_text_client: Optional[Any] = llm_text_client
+        # A chat model (built lazily into a structured runnable) or an injected runnable enables the
+        # LLM path; both absent means deterministic-only.
+        self._plan_chat_model: Optional[Any] = plan_chat_model
+        self._plan_structured_runnable: Optional[Any] = plan_structured_runnable
+
+    def _get_structured_runnable(self) -> Optional[Any]:
+        """Return the schema-enforced ImplementationPlan runnable, or None for deterministic mode."""
+        if self._plan_structured_runnable is not None:
+            return self._plan_structured_runnable
+        if self._plan_chat_model is not None:
+            self._plan_structured_runnable = self._plan_chat_model.with_structured_output(
+                ImplementationPlan
+            )
+            return self._plan_structured_runnable
+        return None
 
     async def process_request(self, request_data: Dict[str, Any]) -> Dict[str, Any]:
         """Generate an ImplementationPlan for the given Jira story and return it as a dict.
 
-        Attempts LLM-based generation when a client is present; falls back to a
+        Uses LangChain structured output when a chat model/runnable is present; falls back to a
         deterministic template plan on any failure so the workflow never stalls.
         The returned dict always contains 'success': True and 'implementation_plan'.
         """
@@ -188,32 +205,26 @@ class AIPlanningAgentService(BaseAgentService):
         acceptance_criteria: List[str] = request_data.get("acceptance_criteria", [])
 
         plan: ImplementationPlan
+        structured_runnable = self._get_structured_runnable()
 
-        if self._llm_text_client is not None:
-            # Build a single combined prompt so the model receives full context.
-            prompt = self._build_planning_prompt(
+        if structured_runnable is not None:
+            human_prompt = self._build_planning_prompt(
                 jira_issue_id=jira_issue_id,
                 jira_summary=jira_summary,
                 jira_description=jira_description,
                 acceptance_criteria=acceptance_criteria,
             )
             try:
-                # generate_text is synchronous per the llm_text_client interface.
-                raw_response: str = self._llm_text_client.generate_text(prompt)
-                # Extract JSON from the response — the model may wrap it in markdown fences.
-                json_text = self._extract_json_from_response(raw_response)
-                payload: Dict[str, Any] = json.loads(json_text)
-                plan = ImplementationPlan(
-                    summary=payload.get("summary", jira_summary),
-                    approach=payload.get("approach", ""),
-                    task_breakdown=payload.get("task_breakdown", []),
-                    technical_notes=payload.get("technical_notes", []),
-                    suggested_test_cases=payload.get("suggested_test_cases", []),
-                    estimated_complexity=payload.get("estimated_complexity"),
-                    generated_timestamp=datetime.now(timezone.utc).isoformat(),
+                # The runnable returns a validated ImplementationPlan — no fence-stripping / json.loads.
+                generated_plan = structured_runnable.invoke(
+                    [("system", self.SYSTEM_PROMPT), ("human", human_prompt)]
+                )
+                # The model can't know the current time; stamp it server-side for auditability.
+                plan = generated_plan.model_copy(
+                    update={"generated_timestamp": datetime.now(timezone.utc).isoformat()}
                 )
             except Exception as llm_error:
-                # Any failure — timeout, parse error, network issue — triggers the fallback
+                # Any failure — timeout, schema error, network issue — triggers the fallback
                 # so a transient LLM outage cannot block the entire build workflow.
                 logger.warning(
                     f"LLM planning failed for {jira_issue_id}, using deterministic fallback: {llm_error}"
@@ -240,39 +251,18 @@ class AIPlanningAgentService(BaseAgentService):
         jira_description: str,
         acceptance_criteria: List[str],
     ) -> str:
-        """Compose a single prompt string that combines the system instruction and story content.
+        """Compose the human-message prompt with the story content for the planner.
 
-        Keeping the prompt assembly in one place makes it easy to adjust wording or
-        add new fields without touching the main process_request logic.
+        The output format is enforced by the structured runnable, so this only conveys the story
+        context — the SYSTEM_PROMPT carries the role instruction.
         """
         criteria_text = "\n".join(f"- {criterion}" for criterion in acceptance_criteria)
         return (
-            f"{self.SYSTEM_PROMPT}\n\n"
             f"Jira Issue: {jira_issue_id}\n"
             f"Summary: {jira_summary}\n"
             f"Description: {jira_description}\n"
-            f"Acceptance Criteria:\n{criteria_text}\n\n"
-            "Respond with a JSON object containing these exact keys: "
-            "summary, approach, task_breakdown (array), technical_notes (array), "
-            "suggested_test_cases (array), estimated_complexity (low|medium|high)."
+            f"Acceptance Criteria:\n{criteria_text}"
         )
-
-    def _extract_json_from_response(self, raw_response: str) -> str:
-        """Strip markdown code fences from the LLM response and return the raw JSON string.
-
-        Some models wrap JSON in ```json ... ``` blocks; others return bare JSON.
-        This method handles both forms so downstream parsing is always clean.
-        """
-        stripped = raw_response.strip()
-        # Remove leading ```json or ``` fence if present.
-        if stripped.startswith("```"):
-            lines = stripped.split("\n")
-            # Drop the opening fence line and any trailing fence line.
-            inner_lines = lines[1:]
-            if inner_lines and inner_lines[-1].strip().startswith("```"):
-                inner_lines = inner_lines[:-1]
-            stripped = "\n".join(inner_lines).strip()
-        return stripped
 
     def _generate_deterministic_plan(
         self,
@@ -452,7 +442,7 @@ def create_build_agent_service(
     agent_role: str,
     build_config: BuildWorkflowConfig,
     production_config: Optional[ProductionWorkflowConfig] = None,
-    llm_text_client: Optional[Any] = None,
+    plan_chat_model: Optional[Any] = None,
     monitoring_provider: Optional[MonitoringProvider] = None,
 ) -> BaseAgentService:
     """Factory that instantiates the correct build/production agent service by role name.
@@ -492,7 +482,7 @@ def create_build_agent_service(
         return AIPlanningAgentService(
             service_config,
             build_workflow_config=build_config,
-            llm_text_client=llm_text_client,
+            plan_chat_model=plan_chat_model,
         )
 
     if agent_role == "production_verify":

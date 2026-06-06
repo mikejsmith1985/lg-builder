@@ -22,6 +22,7 @@ from build_agent_services import (
     MonitoringScanAgentService,
     ProductionVerifyAgentService,
 )
+from schemas import ImplementationPlan
 
 
 # ── Shared fixture ────────────────────────────────────────────────────────────
@@ -316,22 +317,26 @@ class TestAIPlanningAgentService:
         self, base_planning_config
     ):
         """
-        GIVEN a mock LLM client that returns a well-formed JSON plan
+        GIVEN a structured runnable that returns a validated ImplementationPlan
         WHEN process_request is called with a Jira story
         THEN success=True and implementation_plan contains all required fields.
         """
-        mock_llm_client = MagicMock()
-        mock_llm_client.generate_text.return_value = (
-            '{"summary": "Add OAuth login", '
-            '"approach": "Use PKCE flow", '
-            '"task_breakdown": ["Step 1", "Step 2"], '
-            '"technical_notes": ["Use existing middleware"], '
-            '"suggested_test_cases": ["Happy path", "Invalid token"], '
-            '"estimated_complexity": "medium"}'
+        # LangChain's with_structured_output returns a validated model directly — inject a fake
+        # runnable so the test needs no API key or provider package.
+        planned = ImplementationPlan(
+            summary="Add OAuth login",
+            approach="Use PKCE flow",
+            task_breakdown=["Step 1", "Step 2"],
+            technical_notes=["Use existing middleware"],
+            suggested_test_cases=["Happy path", "Invalid token"],
+            estimated_complexity="medium",
+            generated_timestamp="",
         )
+        fake_runnable = MagicMock()
+        fake_runnable.invoke.return_value = planned
 
         service = AIPlanningAgentService(
-            base_planning_config, llm_text_client=mock_llm_client
+            base_planning_config, plan_structured_runnable=fake_runnable
         )
 
         request_data = {
@@ -368,7 +373,7 @@ class TestAIPlanningAgentService:
         THEN success=True and a deterministic fallback plan is returned
         so the workflow is never blocked by a missing AI provider key.
         """
-        service = AIPlanningAgentService(base_planning_config, llm_text_client=None)
+        service = AIPlanningAgentService(base_planning_config, plan_chat_model=None)
 
         request_data = {
             "jira_issue_id": "PROJ-2",
@@ -394,17 +399,17 @@ class TestAIPlanningAgentService:
         self, base_planning_config
     ):
         """
-        GIVEN a mock LLM client whose generate_text raises an exception
+        GIVEN a structured runnable whose invoke raises an exception
         WHEN process_request is called
         THEN success=True (NOT False) because the service must fall back
         to a deterministic plan rather than propagating the error upstream.
         The workflow should never stall because an LLM call timed out.
         """
-        failing_llm_client = MagicMock()
-        failing_llm_client.generate_text.side_effect = Exception("LLM service timeout")
+        failing_runnable = MagicMock()
+        failing_runnable.invoke.side_effect = Exception("LLM service timeout")
 
         service = AIPlanningAgentService(
-            base_planning_config, llm_text_client=failing_llm_client
+            base_planning_config, plan_structured_runnable=failing_runnable
         )
 
         request_data = {

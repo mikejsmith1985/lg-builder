@@ -267,7 +267,7 @@ def _build_orchestrator(env: dict) -> BuildWorkflowOrchestrator:
         planning_service=AIPlanningAgentService(
             config=_cfg("e2e_plan", AgentType.AI_PLANNING),
             build_workflow_config=build_config,
-            llm_text_client=None,   # deterministic fallback plan — no LLM key needed
+            plan_chat_model=None,   # deterministic fallback plan — no LLM key needed
         ),
         hitl_coordinator=HITLCoordinator(
             checkpoint_directory=checkpoint_dir,

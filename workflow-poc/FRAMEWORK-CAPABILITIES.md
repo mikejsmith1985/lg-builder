@@ -19,7 +19,7 @@ LangGraph owns workflow control flow and state. Reach for these before hand-roll
 | Human-in-the-loop pause/resume | `interrupt()` + `Command(resume=...)` | ❌ flag-based pause polling inside the graph |
 | Conditional control flow / routing | `add_conditional_edges` | ❌ hand-rolled if/else dispatch between nodes |
 | Workflow state | `StateGraph` + `TypedDict` state (+ reducers if needed) | ❌ a parallel state object outside the graph |
-| Tool-calling agent loop | prebuilt `create_react_agent` | ❌ a bespoke ReAct loop (see candidate drift below) |
+| Tool-calling agent loop | prebuilt `create_react_agent` | ❌ a bespoke ReAct loop (the streaming dock's loop is the one documented exception below) |
 | Streaming | LangGraph native streaming | ❌ custom stream plumbing |
 | Cross-thread memory | the built-in store | ❌ a side store for the same purpose |
 
@@ -27,30 +27,33 @@ LangGraph owns workflow control flow and state. Reach for these before hand-roll
 (`checkpointer_factory.py`). New persisted state types must be added to that allowlist — that is a
 configuration of the framework's seam, not a reason to write custom serialization.
 
-## LangChain — available if/when adopted (NOT yet a dependency)
+## LangChain — adopted for the non-streaming LLM paths
 
-LangChain is **not currently installed**. It is recorded here so that if/when it is adopted, these
-capabilities are reached for instead of being hand-rolled. Adoption is a deliberate, separately
-planned decision (see `plans/langchain-adoption-scope.md`) — do not add it ad hoc.
+LangChain (`langchain-anthropic` / `langchain-openai` / `langchain-google-genai`) is a dependency and
+is the framework for LLM calls. All non-streaming LLM features go through the unified
+`chat_model_factory.build_chat_model()` (one `BaseChatModel` per configured provider) — use it; do
+not hand-roll new HTTP clients.
 
-| Capability | LangChain feature |
-|------------|-------------------|
-| Multi-provider LLM calls | `init_chat_model` / `ChatAnthropic` / `ChatOpenAI` |
-| Schema-enforced model output | `.with_structured_output(PydanticModel)` |
-| Tool definitions & binding | `@tool` decorator |
-| Prompt templating | `ChatPromptTemplate` |
-| Retrieval / RAG | retrievers + vector stores (net-new capability) |
+| Capability | Use the native feature | Where |
+|------------|------------------------|-------|
+| Multi-provider LLM calls | `chat_model_factory.build_chat_model()` (wraps `ChatAnthropic`/`ChatOpenAI`/`ChatGoogleGenerativeAI`) | validation, text, planning |
+| Schema-enforced model output | `.with_structured_output(PydanticModel)` | `llm_validation_client.py` (`ValidationResult`), `build_agent_services.py` (`ImplementationPlan`) |
+| Free-text generation | `chat_model.invoke([...])` | `llm_text_client.py` (`generate_text` contract preserved for callers) |
+| Tool definitions & binding | `bind_tools` / `@tool` | (only needed by the streaming dock — see exception) |
+| Prompt templating | `ChatPromptTemplate` | not yet needed; current prompts are static |
 
-## Candidate drift in this repo today (visible, not hidden)
+Provider integration packages are imported **lazily** in `chat_model_factory._load_provider_class`,
+so modules import without a given wheel; the import is required only when that provider is selected.
 
-These are hand-rolled today and are the kind of thing the framework-first gate exists to scrutinize.
-They are flagged for awareness; replacing them is the subject of the LangChain adoption analysis,
-not an automatic action:
+## Deliberate exception — the streaming assistant dock
 
-- **Three raw-HTTP LLM clients** — `llm_text_client.py` (`urllib`), `llm_validation_client.py`
-  (raw HTTP + manual JSON / markdown-fence parsing), `streaming_llm_client.py` (raw `httpx` SSE +
-  hand-assembled tool-use). Candidate for `init_chat_model` + `.with_structured_output()`.
-- **Hand-rolled tool-calling loop** — `configurator_agent.py` (the `respond` ReAct loop) +
-  `configurator_tools.py` (manual tool-schema dicts). Candidate for `@tool` / `create_react_agent`.
+`streaming_llm_client.py` (+ the `configurator_agent.py` tool loop and `configurator_tools.py`
+schema dicts) remains a hand-rolled `httpx` SSE adapter **on purpose**. It needs three things behind
+one stable, well-tested canonical event interface (`text_delta` / `tool_use` / `final`): token
+streaming for the chat UI, native tool use, and Anthropic **prompt caching** of the large frozen
+system prompt + tool list. The LangChain equivalent (`ChatAnthropic.astream()` + `bind_tools`) is
+viable, but migrating the live dock would re-shape the persisted chat-history format and the caching
+seam across three providers for marginal gain. Reviewed and intentionally kept (2026-06-06). If this
+is revisited, the path is `bind_tools` + `astream`; do not add a *new* hand-rolled client beside it.
 
-See `plans/langchain-adoption-scope.md` for the ROI/risk analysis and phased recommendation.
+See `plans/langchain-adoption-scope.md` for the ROI/risk analysis and phased history.

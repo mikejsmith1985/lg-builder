@@ -1,7 +1,16 @@
 # LangChain Adoption Scope — Analysis & Phased Recommendation
 
-> **Status: DOCUMENTED FOR A FUTURE SESSION — not yet greenlit, nothing executed.**
-> Captured 2026-06-05. Decide which tier (if any) to act on in a later session.
+> **Status (updated 2026-06-06): Tier 1 EXECUTED.** Validation, free-text, and planning now go
+> through LangChain via the unified `chat_model_factory.build_chat_model()`
+> (`.with_structured_output()` for `ValidationResult` and `ImplementationPlan`; `.invoke()` for text).
+> The three raw-HTTP non-streaming clients + markdown-fence/json parsing are removed. The **streaming
+> assistant dock** (`streaming_llm_client.py` + the configurator tool loop, the Tier-2 item) is
+> **kept as a deliberate, documented exception** — see `workflow-poc/FRAMEWORK-CAPABILITIES.md`
+> (streaming + native tools + prompt caching behind a tested canonical interface; migrating it would
+> re-shape the persisted chat history + caching across 3 providers for marginal gain). Tier 3
+> (prompt templating) remains low-value/deferred.
+>
+> Original analysis below (captured 2026-06-05) is retained for context.
 
 ## Why this exists
 

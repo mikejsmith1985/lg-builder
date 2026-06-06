@@ -20,11 +20,14 @@ pydantic>=2.0.0
 # the one compatible with langgraph 1.x (2.x pins langgraph-checkpoint<3 and conflicts).
 langgraph>=1.0,<2.0
 langgraph-checkpoint-sqlite>=3.0,<4.0
-# LangChain Anthropic integration — schema-enforced `.with_structured_output()` for the DoR
-# validation path (selected via DOR_STRUCTURED_OUTPUT=langchain). langchain-core is already pulled
-# transitively by langgraph 1.x; this adds only the Anthropic chat-model wrapper (one pure-Python
-# wheel), replacing the hand-rolled markdown-fence stripping + json.loads parsing.
+# LangChain provider integrations — the unified chat_model_factory builds a BaseChatModel per
+# selected provider, so every LLM feature (validation/text/planning/streaming/tools) goes through
+# the framework (.invoke/.astream/.with_structured_output/.bind_tools) instead of hand-rolled HTTP.
+# langchain-core is already pulled transitively by langgraph 1.x; these add the provider chat-model
+# wrappers (pure-Python wheels). Each is imported lazily, only when its provider is selected.
 langchain-anthropic>=1.0,<2.0
+langchain-openai>=0.3,<1.0
+langchain-google-genai>=2.0,<3.0
 requests>=2.31.0
 mcp>=1.27.1
 

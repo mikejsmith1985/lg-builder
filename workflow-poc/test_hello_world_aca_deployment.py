@@ -223,7 +223,7 @@ async def test_build_orchestrator_calls_aca_deploy_on_merge() -> None:
             planning_service=AIPlanningAgentService(
                 config=_cfg("test_plan", AgentType.AI_PLANNING),
                 build_workflow_config=build_config,
-                llm_text_client=None,
+                plan_chat_model=None,
             ),
             hitl_coordinator=HITLCoordinator(
                 checkpoint_directory=checkpoint_dir,

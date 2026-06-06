@@ -1,11 +1,10 @@
 """
 Unit tests for the LangChain-backed Definition of Ready validation client.
 
-These prove the LangChain structured-output path is a drop-in for the raw-HTTP Anthropic client:
-it honors the same `generate_validation(prompt, schema) -> dict` contract, returns a payload the
-orchestrator can `ValidationResult.model_validate()`, and is selected only behind the
-`DOR_STRUCTURED_OUTPUT=langchain` opt-in flag. A fake structured runnable is injected so the tests
-need neither a live API key nor the `langchain-anthropic` package installed.
+The validation client uses LangChain structured output for ANY configured provider. These tests
+inject a fake structured runnable so they need neither a live API key nor the provider integration
+packages installed, and verify: the (system, human) message shape, the caller-compatible dict
+contract, error propagation, model-selection enforcement, and rules-only fallback when unconfigured.
 """
 
 from __future__ import annotations
@@ -16,15 +15,14 @@ from unittest.mock import patch
 import pytest
 
 from llm_validation_client import (
-    AnthropicValidationLlmClient,
-    LangChainValidationLlmClient,
+    StructuredValidationLlmClient,
     build_validation_llm_client_from_environment,
 )
 from schemas import ValidationResult
 
 
 class _FakeStructuredRunnable:
-    """Stand-in for `ChatAnthropic.with_structured_output(ValidationResult)`.
+    """Stand-in for ``chat_model.with_structured_output(ValidationResult)``.
 
     Records the messages it was invoked with and returns a preset ValidationResult (mirroring how
     LangChain returns a validated model instance), or raises a preset error to exercise the failure path.
@@ -57,7 +55,8 @@ def _sample_validation_result() -> ValidationResult:
 def test_generate_validation_returns_caller_compatible_dict():
     """The client returns the model's dict, and that dict round-trips back to a ValidationResult."""
     expected = _sample_validation_result()
-    client = LangChainValidationLlmClient(
+    client = StructuredValidationLlmClient(
+        provider="anthropic",
         model_name="claude-sonnet-4-6",
         api_key="sk-test",
         structured_runnable=_FakeStructuredRunnable(result=expected),
@@ -74,8 +73,8 @@ def test_generate_validation_returns_caller_compatible_dict():
 def test_generate_validation_invokes_runnable_with_system_and_human_messages():
     """The configured prompt reaches the runnable as a (system, human) message pair."""
     fake = _FakeStructuredRunnable(result=_sample_validation_result())
-    client = LangChainValidationLlmClient(
-        model_name="claude-sonnet-4-6", api_key="sk-test", structured_runnable=fake
+    client = StructuredValidationLlmClient(
+        provider="anthropic", model_name="claude-sonnet-4-6", api_key="sk-test", structured_runnable=fake
     )
 
     client.generate_validation("PROMPT_BODY_MARKER", {"properties": {}})
@@ -90,7 +89,8 @@ def test_generate_validation_invokes_runnable_with_system_and_human_messages():
 def test_generate_validation_propagates_runnable_errors():
     """A runnable failure surfaces to the caller (the orchestrator catches it for the rules fallback)."""
     boom = RuntimeError("provider unavailable")
-    client = LangChainValidationLlmClient(
+    client = StructuredValidationLlmClient(
+        provider="anthropic",
         model_name="claude-sonnet-4-6",
         api_key="sk-test",
         structured_runnable=_FakeStructuredRunnable(error=boom),
@@ -100,36 +100,39 @@ def test_generate_validation_propagates_runnable_errors():
         client.generate_validation("prompt", {"properties": {}})
 
 
-def _anthropic_env(**overrides: str) -> dict:
+def _provider_env(**overrides: str) -> dict:
     """Base environment that selects the Anthropic provider for DoR validation."""
     env = {
         "MODEL_NAME": "claude-sonnet-4-6",
         "ANTHROPIC_API_KEY": "sk-anthropic",
         "OPENAI_API_KEY": "",
         "GEMINI_API_KEY": "",
-        "DOR_STRUCTURED_OUTPUT": "",
     }
     env.update(overrides)
     return env
 
 
-def test_factory_selects_langchain_client_when_flag_set():
-    """With the opt-in flag, the factory returns the LangChain client for the configured model."""
-    with patch.dict(os.environ, _anthropic_env(DOR_STRUCTURED_OUTPUT="langchain"), clear=False):
+def test_factory_builds_structured_client_for_anthropic():
+    """The factory returns a StructuredValidationLlmClient for the configured Anthropic model."""
+    with patch.dict(os.environ, _provider_env(), clear=False):
         client = build_validation_llm_client_from_environment()
-    assert isinstance(client, LangChainValidationLlmClient)
+    assert isinstance(client, StructuredValidationLlmClient)
+    assert client.provider == "anthropic"
     assert client.model_name == "claude-sonnet-4-6"
 
 
-def test_factory_flag_is_case_insensitive():
-    """The flag comparison is case-insensitive so 'LangChain' also selects the path."""
-    with patch.dict(os.environ, _anthropic_env(DOR_STRUCTURED_OUTPUT="LangChain"), clear=False):
+def test_factory_builds_structured_client_for_openai():
+    """When only an OpenAI key is present, the factory selects the OpenAI provider."""
+    env = _provider_env(MODEL_NAME="gpt-5.4", ANTHROPIC_API_KEY="", OPENAI_API_KEY="sk-oai")
+    with patch.dict(os.environ, env, clear=False):
         client = build_validation_llm_client_from_environment()
-    assert isinstance(client, LangChainValidationLlmClient)
+    assert isinstance(client, StructuredValidationLlmClient)
+    assert client.provider == "openai"
 
 
-def test_factory_defaults_to_raw_http_client_without_flag():
-    """Default (flag unset) keeps the raw-HTTP Anthropic client — the cutover is opt-in and reversible."""
-    with patch.dict(os.environ, _anthropic_env(), clear=False):
+def test_factory_returns_none_when_unconfigured():
+    """No model configured → None, so validation stays deterministic with no LLM call."""
+    env = _provider_env(MODEL_NAME="", ANTHROPIC_API_KEY="")
+    with patch.dict(os.environ, env, clear=False):
         client = build_validation_llm_client_from_environment()
-    assert isinstance(client, AnthropicValidationLlmClient)
+    assert client is None
