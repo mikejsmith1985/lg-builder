@@ -23,7 +23,7 @@ describe('ArchitectureInfo', () => {
     // All five architect-facing dimensions render (in a portal), plus accurate Review-Queue facts.
     expect(screen.getByText('LangGraph framework')).toBeInTheDocument();
     expect(screen.getByText('LLM responsibility')).toBeInTheDocument();
-    expect(screen.getByText('LG-Builder (our code)')).toBeInTheDocument();
+    expect(screen.getByText('Admin Console (our code)')).toBeInTheDocument();
     expect(screen.getByText('Where it lives')).toBeInTheDocument();
     expect(screen.getByText('Governed by')).toBeInTheDocument();
     expect(screen.getByText('Paid upgrades (optional)')).toBeInTheDocument();

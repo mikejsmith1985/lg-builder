@@ -15,7 +15,7 @@ from typing import Any, AsyncGenerator
 import pytest
 
 from admin_console_store import AdminConsoleStore
-from configurator_agent import ConfiguratorAgent
+from configurator_agent import ConfiguratorAgent, build_system_prompt
 from configurator_tools import (
     TOOL_APPLY_WORKFLOW_TEMPLATE,
     TOOL_GET_CURRENT_CONFIG,
@@ -29,6 +29,27 @@ def _temp_store() -> AdminConsoleStore:
     """A store on a throwaway database; built-in templates are seeded on init."""
     temp_directory = tempfile.mkdtemp()
     return AdminConsoleStore(database_path=f"{temp_directory}/configurator.sqlite3")
+
+
+# ── System prompt tests ─────────────────────────────────────────────────────────
+
+
+def test_system_prompt_is_de_named_and_enables_authoring():
+    """The assistant prompt drops the 'Flowbot' mascot name and the stale 'no bespoke pipeline' line."""
+    prompt = build_system_prompt("GUIDE TEXT")
+    assert "Flowbot" not in prompt
+    assert "don't promise to compose a bespoke pipeline" not in prompt
+    # It still anchors the operator-facing identity.
+    assert "assistant built into the DBAI admin console" in prompt
+
+
+def test_system_prompt_describes_workflow_spec_ingest():
+    """The prompt guides building a whole workflow from a pasted/attached spec (Mermaid or prose)."""
+    prompt = build_system_prompt("GUIDE TEXT")
+    assert "Mermaid" in prompt
+    # Reuse-first authoring and the linear-only caveat are both spelled out.
+    assert "REUSE" in prompt
+    assert "LINEAR" in prompt
 
 
 # ── Tool executor tests ────────────────────────────────────────────────────────

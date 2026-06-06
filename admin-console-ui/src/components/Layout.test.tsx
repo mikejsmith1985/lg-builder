@@ -11,7 +11,8 @@ describe('Layout component', () => {
         <Layout><div /></Layout>
       </MemoryRouter>,
     );
-    expect(screen.getByText('LG-Builder')).toBeInTheDocument();
+    // "Admin Console" appears in both the sidebar brand and the header title.
+    expect(screen.getAllByText('Admin Console').length).toBeGreaterThan(0);
   });
 
   it('renders all sidebar navigation links', () => {

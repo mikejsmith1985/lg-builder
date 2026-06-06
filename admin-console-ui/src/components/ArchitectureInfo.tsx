@@ -2,7 +2,7 @@
 //
 // The field-level InfoTips explain things "like a child" (what each control is for). This is the
 // technical counterpart: a single button in the app header that, for whatever page you're on,
-// answers what the LangGraph framework drives, what the LLM does, what LG-Builder (our own code)
+// answers what the LangGraph framework drives, what the LLM does, what the Admin Console (our own code)
 // owns, where the data physically lives, and who governs it. Content lives in one reviewable
 // ARCHITECTURE_FACTS map. The popover renders into a portal so it is never clipped by a page
 // container's overflow and never runs off the screen edge.
@@ -17,7 +17,7 @@ export interface ArchitectureFacts {
   langgraph: string;
   /** The LLM's responsibility here, or "None". */
   llm: string;
-  /** What LG-Builder (our own application code) owns. */
+  /** What the Admin Console (our own application code) owns. */
   lgBuilder: string;
   /** Where the data/behavior physically lives (table, external system, in-memory, UI-only). */
   livesIn: string;
@@ -88,10 +88,10 @@ export const ARCHITECTURE_FACTS: Record<ArchitecturePageKey, ArchitectureFacts> 
   runtime: {
     summary: 'How the workflow behaves at run time: the SimHITL toggle, SLA timers, and the AI provider / model / key.',
     langgraph: 'None. These settings are read by the runner each poll cycle and applied to the LangGraph runs.',
-    llm: 'Defines WHICH LLM (provider + model) and the key used. The key is per-user — entered here or via Flowbot, never baked into the deployment.',
+    llm: 'Defines WHICH LLM (provider + model) and the key used. The key is per-user — entered here or via the assistant, never baked into the deployment.',
     lgBuilder: 'Our code: the runner re-reads these each cycle and hot-reloads the LLM-backed agents; the SLA enforcement loop.',
     livesIn: 'SQLite full_config (runtime_json: conversation_policy + ai_runtime) in the admin DB. The key is stored obfuscated (RAW_KEY:…).',
-    governedBy: 'You, here (or Flowbot). The console is the source of truth — the runner follows it, including the integration mode.',
+    governedBy: 'You, here (or the assistant). The console is the source of truth — the runner follows it, including the integration mode.',
     paidEnhancements: 'Optional: a managed LLM gateway / enterprise model plan adds higher rate limits, SLAs, and zero-retention guarantees; LangSmith adds hosted prompt + eval management. Free path: per-user BYO keys.',
   },
   observability: {
@@ -104,28 +104,28 @@ export const ARCHITECTURE_FACTS: Record<ArchitecturePageKey, ArchitectureFacts> 
     paidEnhancements: 'This is the clearest paid-vs-free fork: LangSmith (hosted) or Langfuse Cloud are managed tracing/eval/dashboards. We run Langfuse self-hosted today (free) — keep it; a hosted tier only buys managed HA/retention.',
   },
   agents: {
-    summary: 'The single-purpose agents (workers + watchers) the Supervisor routes work to.',
+    summary: 'The single-purpose agents (workers + watchers) the Supervisor routes work to. You author them by describing them to the assistant; this page is where you review and configure them.',
     langgraph: 'None directly — agents are the units the Supervisor invokes inside the LangGraph run.',
     llm: 'Some are LLM-backed (Validator, Gap questioner, Discord intent); others are deterministic (Intake, Jira author, the pollers).',
-    lgBuilder: 'Our code: the agent registry (metadata) + the actual implementations (agent_services + the watcher loops) + this builder UI.',
+    lgBuilder: "Our code: the agent registry (metadata) + the actual implementations (agent_services + the watcher loops) + this Agents page. The assistant authors agents (create_agent); the page is verify-only for identity and editable only for the config knobs (model, connectors).",
     livesIn: 'SQLite agent_records (record_json) in the admin DB; the built-ins are re-seeded from code on every cold start.',
-    governedBy: 'The registry and the is_builtin flag. The Supervisor routes by each agent’s description.',
-    paidEnhancements: 'Optional: LangGraph Studio (Platform) gives a visual agent debugger; LangSmith adds eval/regression suites for agent quality. Free path: this builder + tests.',
+    governedBy: 'The registry and the is_builtin flag. The Supervisor routes by each agent’s description. Identity is authored via the assistant; model/connectors are configured here.',
+    paidEnhancements: 'Optional: LangGraph Studio (Platform) gives a visual agent debugger; LangSmith adds eval/regression suites for agent quality. Free path: this page + the assistant + tests.',
   },
   playbooks: {
     summary: 'Registered, gated flows the Supervisor runs (today: Playbook #1, the SDLC flow).',
     langgraph: 'LangGraph provides the StateGraph that the Supervisor compiles a flow into.',
     llm: 'None — the Supervisor routes deterministically along the rails, not via an LLM.',
-    lgBuilder: 'Our code: the Playbook data model, the Supervisor + SDLC rails, and the graph rendering. Flowbot can author new ones.',
+    lgBuilder: 'Our code: the Playbook data model, the Supervisor + SDLC rails, and the graph rendering. The assistant authors new ones — it drafts a flow, the draft auto-opens here, and you review + approve before it is saved.',
     livesIn: "SQLite playbooks table (record_json) in the admin DB. Playbook #1's executable form is supervisor:SDLC_RAILS (code).",
-    governedBy: 'The SupervisorRails constants; source = built-in vs generated.',
-    paidEnhancements: 'Optional: LangGraph Studio (Platform) offers a visual graph editor/debugger for flows; LangSmith for flow-level evals. Free path: this viewer + Flowbot authoring.',
+    governedBy: 'The SupervisorRails constants; source = built-in vs generated. Generated playbooks are linear today (a branchy spec gets a linear approximation).',
+    paidEnhancements: 'Optional: LangGraph Studio (Platform) offers a visual graph editor/debugger for flows; LangSmith for flow-level evals. Free path: this viewer + assistant authoring.',
   },
   guide: {
     summary: 'The in-app user manual.',
     langgraph: 'None.',
-    llm: 'None — but this is the same manual Flowbot reads as its source of truth.',
-    lgBuilder: 'Our code: a Markdown document rendered in-app, bundled into the backend image so Flowbot shares one source.',
+    llm: 'None — but this is the same manual the assistant reads as its source of truth.',
+    lgBuilder: 'Our code: a Markdown document rendered in-app, bundled into the backend image so the assistant shares one source.',
     livesIn: 'A Markdown file in the repo/image (admin-console-guide.md). No database.',
     governedBy: 'Edited in the repository.',
     paidEnhancements: 'None.',
@@ -154,7 +154,7 @@ export function resolveArchitectureForPath(pathname: string): { key: Architectur
 const ROWS: { key: keyof ArchitectureFacts; label: string; icon: string }[] = [
   { key: 'langgraph', label: 'LangGraph framework', icon: '🧩' },
   { key: 'llm', label: 'LLM responsibility', icon: '🤖' },
-  { key: 'lgBuilder', label: 'LG-Builder (our code)', icon: '🏗️' },
+  { key: 'lgBuilder', label: 'Admin Console (our code)', icon: '🏗️' },
   { key: 'livesIn', label: 'Where it lives', icon: '🗄️' },
   { key: 'governedBy', label: 'Governed by', icon: '⚖️' },
   { key: 'paidEnhancements', label: 'Paid upgrades (optional)', icon: '💳' },
@@ -184,7 +184,7 @@ function ArchitecturePopover({ facts, pageLabel }: { facts: ArchitectureFacts; p
         onClick={() => setOpen((v) => !v)}
         aria-expanded={open}
         aria-label="Architecture details"
-        title="Architecture: what drives this page (LangGraph / LLM / LG-Builder), where the data lives, and who governs it"
+        title="Architecture: what drives this page (LangGraph / LLM / Admin Console), where the data lives, and who governs it"
         className="inline-flex items-center gap-1 rounded-md border border-violet-500/40 px-2 py-0.5 text-[11px] font-medium text-violet-500 hover:border-violet-400 hover:text-violet-400 dark:text-violet-300 dark:hover:text-violet-200 select-none"
       >
         <span aria-hidden>⌗</span> Architecture
@@ -226,7 +226,7 @@ function ArchitecturePopover({ facts, pageLabel }: { facts: ArchitectureFacts; p
 /**
  * The header indicator: resolves the current route to its architecture facts and renders the
  * button + popover. Renders nothing on routes with no mapping. Drop this next to the app brand
- * in the header so it sits beside "LG-Builder".
+ * in the header so it sits beside "Admin Console".
  */
 export function HeaderArchitectureButton() {
   const { pathname } = useLocation();

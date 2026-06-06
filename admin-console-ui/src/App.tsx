@@ -1,5 +1,5 @@
 // Root application component — configures client-side routing for all pages.
-// First-run onboarding (connecting an AI provider) is handled chat-first by Flowbot
+// First-run onboarding (connecting an AI provider) is handled chat-first by the assistant
 // (see ChatProvider / ChatPanel), which auto-opens with an inline setup form when no key
 // is configured — replacing the old full-screen setup wizard.
 import { BrowserRouter, Routes, Route } from 'react-router-dom';

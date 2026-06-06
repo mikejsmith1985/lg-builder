@@ -1,25 +1,25 @@
 // AgentBuilder page — the dual-audience view of the agent registry.
 //
 // One screen serves both audiences: a business **card** view (name, kind, what it does, connectors,
-// inputs/outputs) and a **raw** developer toggle (the exact persisted record). Operators can list,
-// create, edit, delete (custom agents only), and **test** an agent on a sample input. Agents are the
-// single-purpose units the Supervisor routes work to. Generated agent *code* (the eventual "raw
-// Python") arrives with the playbook builder; today an agent is a structured record.
+// inputs/outputs) and a **raw** developer toggle (the exact persisted record). Operators can view,
+// edit, delete (custom agents only), and **test** an agent on a sample input. New agents are no
+// longer authored by hand here — you describe one to the assistant (the docked panel), which creates
+// it via the backend; it then appears in this library. Agents are the single-purpose units the
+// Supervisor routes work to.
 
 import { useEffect, useState } from 'react';
 import type { FormEvent } from 'react';
-import { getAgents, createAgent, updateAgent, deleteAgent, testAgent } from '../api/client';
+import { Link } from 'react-router-dom';
+import { getAgents, updateAgent, deleteAgent, testAgent } from '../api/client';
 import type { AgentRecord, AgentRecordInput, AgentTestResult } from '../types';
+import { useOptionalChat, type DraftSignal } from '../contexts/ChatContext';
 
-const EMPTY_DRAFT: AgentRecordInput = {
-  name: '',
-  kind: 'worker',
-  description: '',
-  systemPrompt: '',
-  model: '',
-  connectors: [],
-  ioContract: { inputs: [], outputs: [] },
-  rails: {},
+// Connectors whose field configuration lives in a Config tab — used to deep-link from an agent card
+// to the (global) connector configuration, so an operator can "open an agent and reach its config".
+const CONNECTOR_CONFIG_TAB: Record<string, string> = {
+  servicenow: 'servicenow',
+  jira: 'jira',
+  github: 'github',
 };
 
 /** Split a comma/space separated free-text field into a clean string list. */
@@ -53,7 +53,29 @@ function AgentCardView({ agent }: { agent: AgentRecord }) {
       <dl className="grid grid-cols-1 sm:grid-cols-2 gap-3">
         <div>
           <dt className="text-[11px] uppercase tracking-wider text-gray-500">Connectors</dt>
-          <dd className="text-gray-300">{agent.connectors.length ? agent.connectors.join(', ') : '—'}</dd>
+          <dd className="text-gray-300">
+            {agent.connectors.length
+              ? agent.connectors.map((connector, index) => {
+                  const configTab = CONNECTOR_CONFIG_TAB[connector];
+                  return (
+                    <span key={connector}>
+                      {index > 0 && ', '}
+                      {configTab ? (
+                        <Link
+                          to={`/watchers?tab=${configTab}`}
+                          className="text-cyan-400 hover:underline"
+                          title={`Configure ${connector} fields in Config`}
+                        >
+                          {connector} ↗
+                        </Link>
+                      ) : (
+                        connector
+                      )}
+                    </span>
+                  );
+                })
+              : '—'}
+          </dd>
         </div>
         <div>
           <dt className="text-[11px] uppercase tracking-wider text-gray-500">Model</dt>
@@ -78,7 +100,7 @@ function AgentCardView({ agent }: { agent: AgentRecord }) {
   );
 }
 
-// ── Edit / create form ──────────────────────────────────────────────────────
+// ── Edit form ────────────────────────────────────────────────────────────────
 
 function AgentForm({
   initial,
@@ -91,56 +113,62 @@ function AgentForm({
   onSave: (draft: AgentRecordInput) => void;
   onCancel: () => void;
 }) {
-  const [name, setName] = useState(initial.name);
-  const [kind, setKind] = useState<AgentRecord['kind']>(initial.kind);
-  const [description, setDescription] = useState(initial.description);
-  const [systemPrompt, setSystemPrompt] = useState(initial.systemPrompt);
+  // Identity (name, kind, routing description, system prompt, I/O contract) is authored by the
+  // assistant and shown read-only here. Only the configuration knobs — model + connectors — are
+  // editable, matching the BUILD-vs-CONFIG boundary: the UI configures; the assistant builds.
   const [model, setModel] = useState(initial.model);
   const [connectors, setConnectors] = useState(initial.connectors.join(', '));
-  const [inputs, setInputs] = useState(initial.ioContract.inputs.join(', '));
-  const [outputs, setOutputs] = useState(initial.ioContract.outputs.join(', '));
 
   const inputClass =
     'w-full px-3 py-2 rounded-lg text-sm bg-gray-800 border border-gray-700 text-gray-100 focus:outline-none focus:ring-2 focus:ring-cyan-500';
+  const readonlyClass =
+    'w-full px-3 py-2 rounded-lg text-sm bg-gray-800/40 border border-gray-800 text-gray-400 cursor-not-allowed';
 
   function handleSubmit(event: FormEvent) {
     event.preventDefault();
-    onSave({
-      ...initial,
-      name: name.trim(),
-      kind,
-      description: description.trim(),
-      systemPrompt,
-      model: model.trim(),
-      connectors: parseList(connectors),
-      ioContract: { inputs: parseList(inputs), outputs: parseList(outputs) },
-    });
+    // Identity carries over unchanged from `initial`; only the config knobs are written.
+    onSave({ ...initial, model: model.trim(), connectors: parseList(connectors) });
   }
 
   return (
     <form onSubmit={handleSubmit} className="space-y-3 text-sm">
+      <p className="text-xs text-gray-500">
+        Identity is authored by the assistant — to change the persona, name, kind, or I/O, ask the
+        assistant on the right. Here you adjust the configuration knobs.
+      </p>
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
         <label className="block">
           <span className="text-[11px] uppercase tracking-wider text-gray-500">Name</span>
-          <input className={inputClass} value={name} onChange={(e) => setName(e.target.value)} required />
+          <input className={readonlyClass} value={initial.name} disabled readOnly />
         </label>
         <label className="block">
           <span className="text-[11px] uppercase tracking-wider text-gray-500">Kind</span>
-          <select className={inputClass} value={kind} onChange={(e) => setKind(e.target.value as AgentRecord['kind'])}>
-            <option value="worker">worker (summoned on demand)</option>
-            <option value="watcher">watcher (always-on)</option>
-          </select>
+          <input className={readonlyClass} value={initial.kind} disabled readOnly />
         </label>
       </div>
       <label className="block">
         <span className="text-[11px] uppercase tracking-wider text-gray-500">Description (the "use me when…" routing text)</span>
-        <textarea className={inputClass} rows={2} value={description} onChange={(e) => setDescription(e.target.value)} required />
+        <textarea className={readonlyClass} rows={2} value={initial.description} disabled readOnly />
       </label>
-      <label className="block">
-        <span className="text-[11px] uppercase tracking-wider text-gray-500">System prompt (optional)</span>
-        <textarea className={inputClass} rows={3} value={systemPrompt} onChange={(e) => setSystemPrompt(e.target.value)} />
-      </label>
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+      {initial.systemPrompt && (
+        <label className="block">
+          <span className="text-[11px] uppercase tracking-wider text-gray-500">System prompt</span>
+          <textarea className={readonlyClass} rows={3} value={initial.systemPrompt} disabled readOnly />
+        </label>
+      )}
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <label className="block">
+          <span className="text-[11px] uppercase tracking-wider text-gray-500">Inputs</span>
+          <input className={readonlyClass} value={initial.ioContract.inputs.join(', ') || '—'} disabled readOnly />
+        </label>
+        <label className="block">
+          <span className="text-[11px] uppercase tracking-wider text-gray-500">Outputs</span>
+          <input className={readonlyClass} value={initial.ioContract.outputs.join(', ') || '—'} disabled readOnly />
+        </label>
+      </div>
+
+      {/* Editable configuration knobs. */}
+      <div className="border-t border-gray-800 pt-3 grid grid-cols-1 sm:grid-cols-2 gap-3">
         <label className="block">
           <span className="text-[11px] uppercase tracking-wider text-gray-500">Model</span>
           <input className={inputClass} value={model} onChange={(e) => setModel(e.target.value)} placeholder="inherit runtime" />
@@ -149,22 +177,14 @@ function AgentForm({
           <span className="text-[11px] uppercase tracking-wider text-gray-500">Connectors (comma-sep)</span>
           <input className={inputClass} value={connectors} onChange={(e) => setConnectors(e.target.value)} placeholder="jira, github" />
         </label>
-        <label className="block">
-          <span className="text-[11px] uppercase tracking-wider text-gray-500">Inputs (comma-sep)</span>
-          <input className={inputClass} value={inputs} onChange={(e) => setInputs(e.target.value)} />
-        </label>
       </div>
-      <label className="block">
-        <span className="text-[11px] uppercase tracking-wider text-gray-500">Outputs (comma-sep)</span>
-        <input className={inputClass} value={outputs} onChange={(e) => setOutputs(e.target.value)} />
-      </label>
       <div className="flex gap-2 pt-1">
         <button
           type="submit"
           disabled={isBusy}
           className="bg-cyan-500 hover:bg-cyan-400 text-gray-950 font-semibold px-4 py-2 rounded-lg text-sm disabled:opacity-50"
         >
-          {isBusy ? 'Saving…' : 'Save agent'}
+          {isBusy ? 'Saving…' : 'Save config'}
         </button>
         <button type="button" onClick={onCancel} className="px-4 py-2 rounded-lg text-sm text-gray-400 hover:text-gray-200">
           Cancel
@@ -232,7 +252,7 @@ function AgentTestPanel({ agent }: { agent: AgentRecord }) {
 
 // ── Page ──────────────────────────────────────────────────────────────────────
 
-type Mode = 'view' | 'edit' | 'create' | 'test';
+type Mode = 'view' | 'edit' | 'test';
 
 export default function AgentBuilder() {
   const [agents, setAgents] = useState<AgentRecord[]>([]);
@@ -242,6 +262,13 @@ export default function AgentBuilder() {
   const [isLoading, setIsLoading] = useState(true);
   const [isBusy, setIsBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // Tracks an agent the assistant just authored, so the detail view can flag it for review.
+  const [justCreatedId, setJustCreatedId] = useState<string | null>(null);
+
+  // Optional chat context: when the assistant creates an agent it emits a draft signal we react to.
+  // Optional so the page still renders without a ChatProvider (unit tests).
+  const chat = useOptionalChat();
+  const draftSignal: DraftSignal | null = chat?.draftSignal ?? null;
 
   async function refresh(selectAgentId?: string) {
     const loaded = await getAgents();
@@ -261,13 +288,27 @@ export default function AgentBuilder() {
     })();
   }, []);
 
+  // When the assistant authors a new agent, jump to it and flag it as freshly created so the
+  // operator immediately sees what was built ("describe → see it"). Keyed on the draft nonce.
+  useEffect(() => {
+    if (draftSignal?.kind !== 'agent') return;
+    const createdId =
+      typeof draftSignal.data.created_agent_id === 'string' ? draftSignal.data.created_agent_id : null;
+    if (!createdId) return;
+    setMode('view');
+    setShowRaw(false);
+    setJustCreatedId(createdId);
+    refresh(createdId).catch(() => setError('Could not load the new agent — check the server logs.'));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [draftSignal?.nonce]);
+
   const selected = agents.find((agent) => agent.agentId === selectedId) ?? null;
 
   async function handleSave(draft: AgentRecordInput) {
     setIsBusy(true);
     setError(null);
     try {
-      const saved = mode === 'create' ? await createAgent(draft) : await updateAgent(selectedId as string, draft);
+      const saved = await updateAgent(selectedId as string, draft);
       await refresh(saved.agentId);
       setMode('view');
     } catch (saveError) {
@@ -293,20 +334,13 @@ export default function AgentBuilder() {
 
   return (
     <div className="space-y-6">
-      <div className="flex items-start justify-between gap-4">
-        <div>
-          <h1 className="text-2xl font-semibold text-gray-50">Agent Builder</h1>
-          <p className="text-sm text-gray-400 mt-1">
-            The single-purpose agents the Supervisor routes work to. View them as business cards or raw
-            records, create and edit your own, and test one on a sample input.
-          </p>
-        </div>
-        <button
-          onClick={() => { setMode('create'); }}
-          className="shrink-0 bg-cyan-500 hover:bg-cyan-400 text-gray-950 font-semibold px-4 py-2 rounded-lg text-sm"
-        >
-          + New agent
-        </button>
+      <div>
+        <h1 className="text-2xl font-semibold text-gray-50">Agents</h1>
+        <p className="text-sm text-gray-400 mt-1">
+          The single-purpose agents the Supervisor routes work to. View them as business cards or raw
+          records, edit or test your own. To create a new agent, describe it to the assistant on the
+          right — it authors the agent and it appears here for you to review.
+        </p>
       </div>
 
       {error && (
@@ -319,7 +353,7 @@ export default function AgentBuilder() {
           {/* Library list */}
           <aside className="lg:w-72 shrink-0 space-y-2">
             {agents.map((agent) => {
-              const isActive = agent.agentId === selectedId && mode !== 'create';
+              const isActive = agent.agentId === selectedId;
               return (
                 <button
                   key={agent.agentId}
@@ -346,13 +380,23 @@ export default function AgentBuilder() {
 
           {/* Detail / form / test */}
           <section className="flex-1 min-w-0">
-            {mode === 'create' ? (
-              <div className="bg-gray-900/40 border border-gray-800 rounded-xl p-5">
-                <h2 className="text-sm font-semibold text-gray-200 mb-4">New agent</h2>
-                <AgentForm initial={EMPTY_DRAFT} isBusy={isBusy} onSave={handleSave} onCancel={() => setMode('view')} />
-              </div>
-            ) : selected ? (
-              <div className="bg-gray-900/40 border border-gray-800 rounded-xl p-5 space-y-4">
+            {selected ? (
+              <div className="space-y-4">
+                {justCreatedId === selected.agentId && (
+                  <div className="flex items-start justify-between gap-3 rounded-xl border border-emerald-400/30 bg-emerald-400/10 px-4 py-3">
+                    <p className="text-sm text-emerald-200">
+                      ✨ The assistant just created this agent. Review it below — it's saved and ready to route.
+                    </p>
+                    <button
+                      onClick={() => setJustCreatedId(null)}
+                      aria-label="Dismiss"
+                      className="shrink-0 text-emerald-300/70 hover:text-emerald-200 text-sm"
+                    >
+                      ✕
+                    </button>
+                  </div>
+                )}
+                <div className="bg-gray-900/40 border border-gray-800 rounded-xl p-5 space-y-4">
                 <div className="flex items-start justify-between gap-3">
                   <div>
                     <div className="flex items-center gap-2">
@@ -398,7 +442,7 @@ export default function AgentBuilder() {
                 {mode === 'view' && (
                   <div className="flex flex-wrap gap-2 pt-2 border-t border-gray-800">
                     <button onClick={() => setMode('edit')} className="text-sm px-3 py-1.5 rounded-lg border border-gray-700 text-gray-300 hover:border-gray-600">
-                      Edit
+                      Configure
                     </button>
                     <button onClick={() => setMode('test')} className="text-sm px-3 py-1.5 rounded-lg border border-emerald-500/40 text-emerald-300 hover:border-emerald-400">
                       Test
@@ -410,6 +454,7 @@ export default function AgentBuilder() {
                     )}
                   </div>
                 )}
+                </div>
               </div>
             ) : (
               <div className="text-sm text-gray-400">No agents registered yet.</div>

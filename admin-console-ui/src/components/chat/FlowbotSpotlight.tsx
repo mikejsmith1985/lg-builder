@@ -1,6 +1,6 @@
-// FlowbotSpotlight — dims the entire page behind Flowbot during onboarding.
+// FlowbotSpotlight — dims the entire page behind the assistant during onboarding.
 //
-// Sits at z-40 (above the sidebar at z-30, below Flowbot at z-50) so the chat panel
+// Sits at z-40 (above the sidebar at z-30, below the assistant at z-50) so the chat panel
 // appears to float above a darkened app — the same visual effect as a guided tour.
 // Clicking anywhere on the dim area is equivalent to "Skip for now".
 

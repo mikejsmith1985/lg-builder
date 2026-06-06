@@ -631,7 +631,7 @@ def _refresh_runtime_ai_configuration(
             logger.warning(
                 "No LLM API key configured — Definition-of-Ready validation and gap-analysis "
                 "questions are running on deterministic templates (questions will look canned). "
-                "Enter your key in the console (Flowbot / Runtime → AI) and it loads automatically."
+                "Enter your key in the console (the assistant / Runtime → AI) and it loads automatically."
             )
     return current_ai_signature
 

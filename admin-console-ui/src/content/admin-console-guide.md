@@ -1,21 +1,21 @@
-# LG-Builder — Capabilities & User Manual
+# Admin Console — Capabilities & User Manual
 
-> LG-Builder is the human control plane for the AI-augmented SDLC
+> The Admin Console is the human control plane for the AI-augmented SDLC
 > workflow POC. It is where a human operator configures the integrations, watches
 > the AI drive an idea from a raw ServiceNow incident all the way to a deployed,
 > monitored production service, and steps in at Human-in-the-Loop (HITL)
 > checkpoints to approve, modify, or reject the AI's work.
 
 This guide is written for a technical project manager or operator — not a
-developer. It explains **what LG-Builder can do** (capabilities) and **how to
+developer. It explains **what the Admin Console can do** (capabilities) and **how to
 use it** (a page-by-page manual), then documents the workflow lifecycle, the
 configuration surface, and how the system is deployed.
 
 ---
 
-## 1. What LG-Builder is
+## 1. What the Admin Console is
 
-LG-Builder is a React single-page app (Vite) backed by a FastAPI service
+The Admin Console is a React single-page app (Vite) backed by a FastAPI service
 (`admin_console_api.py`) and a SQLite store. It is the operator surface for three
 chained AI workflows:
 
@@ -56,19 +56,21 @@ ServiceNow incident
 
 ## 2. Core capabilities
 
-- **Flowbot — conversational assistant** — a built-in chat panel (🤖 bottom-right)
-  that answers questions about any feature of the console, helps operators
-  configure their workflow in plain English, and applies changes directly via
-  tools. Flowbot opens automatically on every launch so each teammate connects
-  their own AI key before using the shared URL.
-- **Inline onboarding** — on first launch (or any launch before a key is set)
-  Flowbot guides the operator through choosing an AI provider, loading live
-  models, and verifying the connection — all without leaving the page.
+- **The assistant — conversational workspace + focal point** — a built-in chat **dock**
+  pinned to the right of every page (collapses to a slim edge rail; never a floating corner
+  bubble). It answers questions about any feature, and — the primary way you work now —
+  **authors your agents and playbooks** from plain English, applying changes via tools. It
+  opens automatically on first launch so each teammate connects their own AI key before
+  using the shared URL.
+- **Inline onboarding** — on first launch (or any launch before a key is set) the assistant
+  guides the operator through choosing an AI provider, loading live models, and verifying
+  the connection — all without leaving the page.
 - **Playbook #1 — the fixed SDLC flow** — the live workflow (intake → validation →
   gap/HITL on the not-ready path → Jira create → ServiceNow writeback) runs as a single
-  validated playbook. Flowbot can still apply the built-in templates (Software Feature
-  Delivery, Customer Request, Incident Response, BPA Approval) conversationally. The
-  step-by-step builder has been retired ahead of the agent & playbook builders.
+  validated playbook. The assistant can also apply the built-in templates (Software Feature
+  Delivery, Customer Request, Incident Response, BPA Approval) conversationally. New agents
+  and playbooks are **authored by the assistant** — there are no hand-built create forms;
+  the UI is where you review, verify, and configure what it produces.
 - **Integration configuration** — ServiceNow, Jira, GitHub (both read-only PR
   auto-detection *and* an App-authenticated **write** connector for issue
   create/comment/label/close), the AI provider (Anthropic / OpenAI / Gemini), Langfuse
@@ -108,70 +110,81 @@ ServiceNow incident
 
 ---
 
-## 3. First-run setup — Flowbot onboarding
+## 3. First-run setup — connecting your AI key
 
-On every launch the app opens **Flowbot** automatically — the chat assistant
-in the bottom-right corner. The background dims (spotlight effect) to draw
-attention to it. For teammates on a shared URL, this ensures each person connects
-their **own** AI provider key rather than inheriting whatever is stored from a
-previous session.
+On every launch the app opens the **assistant dock** automatically (right side of the
+page). The background dims (spotlight effect) to draw attention to it. For teammates on a
+shared URL, this ensures each person connects their **own** AI provider key rather than
+inheriting whatever is stored from a previous session.
 
 The inline setup form walks you through three steps:
 
 1. **Choose an AI provider** — Anthropic (Claude), OpenAI (GPT), or Gemini.
-2. **Paste your API key and click "Load models"** — Flowbot fetches the live
+2. **Paste your API key and click "Load models"** — the assistant fetches the live
    model list from that provider using the key you just entered. No hardcoded
    names; the dropdown always reflects what's actually available.
 3. **Pick a model and click "Connect & start"** — the key is validated against
    the provider, stored obfuscated in SQLite, and never displayed back to you.
-   Flowbot switches to normal chat mode.
+   The dock switches to normal chat mode.
 
 **Skip for now** — click this link (or anywhere on the dim backdrop) if you want
-to explore the console without connecting a key. Flowbot will be in chat mode but
+to explore the console without connecting a key. The assistant will be in chat mode but
 will warn you when it tries to make an AI call.
 
-Once a key is connected, Flowbot persists across navigation — dock it as a
-floating panel, a side panel, or full-screen using the mode buttons in its header.
+Once a key is connected, the assistant stays docked across navigation. Collapse it to the
+slim edge rail or expand it full-screen using the buttons in its header.
 
 ---
 
-## 4. Flowbot — your in-app assistant
+## 4. The assistant — your in-app workspace
 
-Flowbot (🤖) is the chat panel built into the console. It is not just a workflow
-configurator — it can help with **every feature of the app**.
+The assistant is the chat **dock** built into the console and the **focal point** of the
+app: it is how you author, and how you get help. It is not just a configurator — it helps
+with **every feature**, and it is the only way to create agents and playbooks (there are no
+hand-build forms).
 
-### What Flowbot can do
+### What the assistant can do
 
 | Task | Example prompt |
 |------|---------------|
-| Explain any feature | "How does the HITL review queue work?" |
-| Walk through setup | "Help me connect my ServiceNow instance" |
-| Configure the workflow | "Set up a software delivery workflow for me" |
+| Author an agent | "Create a worker that checks if a ticket is in the backlog" |
+| Author a playbook | "Build a triage playbook: intake → validation → Jira" |
+| Build from a spec | Paste a Mermaid diagram, or 📎 attach a .md/.mmd description |
 | Apply a template | "Show me the available templates" |
-| Answer config questions | "What does the poll filter do?" |
+| Explain any feature | "How does the HITL review queue work?" |
 | Explain the pipeline | "Why is my ticket stuck in WAITING_DEV?" |
+
+When the assistant authors something, you **review it before it's real**: a new agent jumps
+into view on the Agents page with a "just created — review it" banner; a drafted playbook
+auto-opens its graph preview for you to approve. Nothing is saved until you approve.
+
+> **Building from a workflow spec:** hand the assistant a whole workflow as a Mermaid diagram
+> *or* a plain-language description — paste it, or click 📎 to attach a `.md`/`.mmd`/`.txt`
+> file (read in your browser; nothing is uploaded). The assistant reuses existing catalog
+> agents where it can, creates only the missing ones, and drafts a playbook for your
+> approval. Generated playbooks are **linear** today — if your spec has branches, it builds
+> the best linear approximation and tells you what it couldn't express.
 
 ### Dock modes
 
 | Button | Mode |
 |--------|------|
-| ▢ | Floating panel (bottom-right, default) |
-| ⬓ | Docked to the right side of the screen |
-| ⛶ | Full screen — Flowbot fills the viewport on a focused, centered column |
-| ✕ | Close (launcher button reappears) |
+| ⬓ | Docked to the right side (default) — page content sits beside it |
+| ⛶ | Full screen — the assistant fills the viewport on a focused, centered column |
+| ✕ | Collapse to a slim edge rail (click the rail to reopen) |
 
 ### Quick actions
 
-Below the greeting, Flowbot shows four one-click prompts to get started quickly.
-Click any of them to send that question immediately.
+Below the greeting, the assistant shows one-click prompts (e.g. "Create an agent", "Build a
+playbook") to get started quickly. Click any to send it immediately.
 
-### How Flowbot is powered
+### How the assistant is powered
 
-Flowbot uses whichever AI provider you connected in the onboarding form. It reads
-your workflow configuration, the current pipeline state, and this user manual as
-its source of truth, then calls tools to make actual configuration changes when
-you ask it to. It always describes what it will change *before* changing it and
-waits for your confirmation.
+The assistant uses whichever AI provider you connected in the onboarding form. It reads your
+workflow configuration, the current pipeline state, and this user manual as its source of
+truth, then calls tools to make actual changes when you ask. It always describes what it
+will change *before* changing it and waits for your confirmation; saving a playbook always
+requires your explicit approval.
 
 ---
 
@@ -197,7 +210,7 @@ The AI + conversation control panel. Configure:
 - **AI runtime** — provider, model (populated live from the provider), system
   prompt, temperature, and the credential (entered as a password, stored
   obfuscated; never displayed back). You can also set your key here after
-  skipping Flowbot onboarding. This is the **same panel** that appears on the
+  skipping the assistant onboarding. This is the **same panel** that appears on the
   **Config → AI** tab — edit it from whichever page you're on; both read and
   write the one stored setting, so they never conflict.
 - **Conversation policy** — the primary HITL channel platform, **response SLA**
@@ -221,7 +234,7 @@ Integration configuration, organized into tabs:
   settings. "Test connection" validates live. Every field has an ⓘ tooltip
   explaining it in plain English.
 - **Jira** — base URL, account email, API token, and **project key** (e.g.
-  `SBRO`). LG-Builder is the source of truth for the project key.
+  `SBRO`). The Admin Console is the source of truth for the project key.
 - **AI** — the AI provider, model (loaded live), API key, integration mode,
   system prompt, and temperature. This is the same editor as **Runtime → AI
   runtime**; saving from either page updates the one shared setting.
@@ -230,16 +243,17 @@ Integration configuration, organized into tabs:
   GitHub every ~15 s and auto-advances the build when a matching PR is found. This
   is the **read-only** PR-detection integration. The separate App-authenticated **write**
   connector (for Create/Writeback/Close → GitHub actions) is part of the stored Playbook #1
-  configuration; its dedicated editor returns with the agent & playbook builders.
+  configuration, authored as part of the playbook rather than in a standalone form.
 - **Test** — one-click **Run Ready Path Test** and **Run HITL Path Test** buttons
   that create tagged demo incidents (`POST /api/test/live-scenarios/...`).
 
 ### The SDLC workflow — "Playbook #1"
 
-> **What changed:** the step-by-step **Workflow Builder** page has been retired. LG-Builder
-> is moving to a model where you **describe** agents and playbooks in plain English and
-> Flowbot generates them for you to review — rather than wiring a pipeline by hand. Until
-> those builders land, the SDLC workflow runs as a single fixed flow called **Playbook #1**.
+> **What changed:** the step-by-step **Workflow Builder** page is gone, and so are the
+> hand-built create forms. You now **describe** agents and playbooks to the assistant (or
+> hand it a Mermaid/markdown spec) and it authors them for you to review and approve — the
+> UI's job is to verify and configure, not to hand-wire pipelines. The built-in SDLC flow
+> runs as a single fixed flow called **Playbook #1**.
 
 **Playbook #1** is the live SDLC flow, and it keeps running unchanged:
 
@@ -247,7 +261,7 @@ Integration configuration, organized into tabs:
 
 What this means for you today:
 
-- **Templates (via Flowbot)** — the built-in templates still exist and Flowbot can apply
+- **Templates (via the assistant)** — the built-in templates exist and the assistant can apply
   them conversationally. Ask *"show me the available templates"* or *"apply the approval
   workflow"*. The catalog includes **Software Feature Delivery**, **Customer Request**,
   **Incident Response**, and a straight-through **BPA Approval**. Applying one swaps the
@@ -257,8 +271,8 @@ What this means for you today:
   word/question limits (validation); the ServiceNow intake **field mappings** and
   writeback; the **GitHub App write connector** (App ID / installation / PEM); and the
   **ServiceNow close-on-production** settings are all part of the stored Playbook #1
-  configuration. They keep working at runtime, but their dedicated editors moved with the
-  builder and **return with the agent & playbook builders** in an upcoming release.
+  configuration. The parametric pieces are edited on the **Config** tabs; the structural
+  pieces are authored as part of the playbook by the assistant.
 - **What you can still edit now** lives on the **Config** page (ServiceNow, Jira, the AI
   provider, and the read-only GitHub PR-detection connection) and the **Runtime** page (the
   same AI provider panel, conversation policy, Langfuse). The AI settings are intentionally
@@ -354,17 +368,18 @@ work to. Each playbook shows its **trigger** ("run me when…"), a description, 
 Definition-of-Ready gate) and its two branches (Ready → Jira; Not ready → gap questions →
 Product Owner pause).
 
-**Compose a new playbook** with **+ New playbook**: give it a name and trigger, then add
-**worker agents** as ordered steps. Click **Preview** to generate the flow's graph, review
-it, and **Approve & save to library** — saving is gated behind that human approval, and the
-graph is built only from real registered workers (nothing is freeform). Flowbot can also
-draft a playbook for you in plain English and save it once you approve. If the flow you describe
-needs an agent that doesn't exist yet, Flowbot notices the gap and offers to **create that agent
-inline** (shaped to fit the flow) before drafting — authoring a playbook discovers the agents it
-needs. There is **no stored playbook→agent link**: at runtime the Supervisor routes to agents by
-their description, so playbooks and agents stay independent. Generated playbooks
-can be deleted; built-ins (Playbook #1) are protected. Generated playbooks are linear
-sequences for now; branching flows like Playbook #1 stay built-in until generation widens.
+**Authoring is assistant-driven** — there is no manual "+ New playbook" form. Ask the
+assistant (the dock on the right) to build one, or hand it a Mermaid/markdown spec. When it
+drafts a playbook the **composer/preview opens automatically here**: you see the generated
+graph, can tweak the ordered worker steps, click **Preview** to regenerate, and **Approve &
+save to library** — saving is gated behind that human approval, and the graph is built only
+from real registered workers (nothing is freeform). If the flow needs an agent that doesn't
+exist yet, the assistant notices the gap and offers to **create that agent inline** (shaped to
+fit the flow) before drafting — authoring a playbook discovers the agents it needs. There is
+**no stored playbook→agent link**: at runtime the Supervisor routes to agents by their
+description, so playbooks and agents stay independent. Generated playbooks can be deleted;
+built-ins (Playbook #1) are protected. Generated playbooks are **linear** sequences for now;
+branching flows like Playbook #1 stay built-in until generation widens.
 
 **Run a playbook** with **Run (offline)** to see it execute over the agent workforce: the
 console shows a per-step **trace** — which agents ran, were skipped, or errored, with each
@@ -374,20 +389,24 @@ are honestly marked *skipped* offline and run for real when the live connectors 
 a credentialed deployment. This is how the Supervisor, the registry, and the playbooks come
 together — the same runner drives the offline trace here and the live flow in production.
 
-### Agent Builder (`/agents`)
+### Agents (`/agents`)
 
 The workforce. Agents are the single-purpose units the Supervisor routes work to —
 **watchers** (always-on event sources like the ServiceNow poller) and **workers**
 (summoned on demand, like the Definition-of-Ready validator). This one screen serves both
 audiences: a business **card** view (name, what it does, connectors, inputs/outputs) and a
-**Raw** toggle showing the exact underlying record. You can **create** and **edit** your
-own agents, **delete** custom ones (built-ins are protected — the Supervisor relies on
-them), and **Test** an agent on a sample input. Offline testing currently covers the
-Definition-of-Ready validator and the gap-question generator (no credentials needed);
-connector-backed agents become testable when their live execution lands. Flowbot can also
-create agents for you in plain English ("add a worker that drafts release notes"), and when the
-agent is meant to fit an existing flow you can point Flowbot at a playbook — it shapes the new
-agent's inputs/outputs and description to match where that playbook invokes it.
+**Raw** toggle showing the exact underlying record.
+
+**Authoring is assistant-driven** — there is no "+ New agent" form. Ask the assistant ("add a
+worker that drafts release notes") and it creates the agent; the page **jumps to it with a
+"just created — review it" banner** so you immediately see what was built. You can
+**Configure** an agent — its identity (name, kind, persona, I/O contract) is authored by the
+assistant and shown **read-only**; only the config knobs, **model** and **connectors**, are
+editable — **Test** it on a sample input, and **delete** custom ones (built-ins are protected,
+the Supervisor relies on them). Each connector on a card links to its field configuration
+(**Config →** that connector). Offline testing currently covers the Definition-of-Ready
+validator and the gap-question generator (no credentials needed); connector-backed agents
+become testable when their live execution lands.
 
 ### User Guide (`/guide`)
 
@@ -459,7 +478,7 @@ SimHITL is a POC-only feature. For real human testing, set `SIM_HITL_MODE=false`
 
 Cold-start seeding: on every container start, `startup_configure.py` reads these
 variables and writes them into the SQLite DB so the console and runners are fully
-configured even after a scale-to-zero restart. The AI key entered through Flowbot
+configured even after a scale-to-zero restart. The AI key entered through the assistant
 onboarding or the Runtime page is stored separately (obfuscated in SQLite) and
 bridged into the runners' environment automatically.
 
@@ -481,10 +500,10 @@ while the result is "clean and no error."
 # Copy and fill in secrets
 cp team.env.example team.env
 
-# Start everything (LG-Builder API, runners, UI, invoice-processor)
+# Start everything (Admin Console API, runners, UI, invoice-processor)
 docker compose up --build
 
-# LG-Builder:     http://localhost:3000
+# Admin Console:  http://localhost:3000
 # Invoice API:    http://localhost:8001
 ```
 
@@ -527,9 +546,9 @@ scans for defects.
 
 ### Before you start
 
-1. Open the console and let Flowbot walk you through connecting your AI key.
+1. Open the console and let the assistant walk you through connecting your AI key.
 2. Playbook #1 (Intake → Validation → Gap Analysis → HITL Pause → Jira Create →
-   ServiceNow Writeback) is active by default — or ask Flowbot to apply the
+   ServiceNow Writeback) is active by default — or ask the assistant to apply the
    **Software Feature Delivery** template.
 3. In Config, confirm ServiceNow and Jira credentials are saved and tested.
 4. In Notification Routes, confirm the primary Discord channel is active.
@@ -576,18 +595,18 @@ Discord / Teams / Slack channel your team actually watches.
 **Connections** (Config / Runtime) — ServiceNow, Jira, GitHub PR-detection, the AI
 provider, conversation policy, and Langfuse are all editable now.
 
-> **Coming back soon:** the DoR / AI evaluation prompt, the keyword hints (business
-> value, user persona, acceptance criteria), and the ServiceNow / GitHub-write field
-> settings are carried by Playbook #1 and still drive runs, but their editors moved
-> with the retired builder and return with the agent & playbook builders. Until then,
-> the built-in template you apply (via Flowbot) sets these.
+> **Note:** the DoR / AI evaluation prompt, the keyword hints (business value, user
+> persona, acceptance criteria), and the ServiceNow / GitHub-write field settings are
+> carried by Playbook #1 and drive runs. The parametric ones are edited on the **Config**
+> tabs; the rest are authored as part of the playbook by the assistant, or set by the
+> built-in template you apply (via the assistant).
 
 ### 11.2 What you do *not* change
 
 - The **spine and the post-validation path** are fixed in Playbook #1: Intake →
   Validation → (Gap Analysis → HITL Pause on the not-ready path) → Jira Create →
   ServiceNow Writeback. The runners implement the spine and dispatch each action to
-  its connector. Composing a bespoke flow returns with the playbook builder.
+  its connector. To compose a bespoke flow, ask the assistant to author a new playbook.
 - The ServiceNow and Jira field mappings carried by Playbook #1 cover most standard
   schemas; they only matter if your ServiceNow uses non-standard field names.
 - The GitHub poller, Discord bridge, and App Insights scanner are infrastructure
@@ -595,28 +614,28 @@ provider, conversation policy, and Langfuse are all editable now.
 
 ### 11.3 Recommended path to your first real feature
 
-1. Ask Flowbot to apply the **Software Feature Delivery** template (or just run with
+1. Ask the assistant to apply the **Software Feature Delivery** template (or just run with
    the active Playbook #1).
 2. Create a real (but small, low-risk) ticket in ServiceNow and watch it flow.
-3. Use Flowbot to ask questions as you go — it knows the whole app and can
+3. Use the assistant to ask questions as you go — it knows the whole app and can
    explain any behaviour you're unsure about.
 
 ---
 
 ## 12. Quick start for a new operator
 
-1. **Open the console** — Flowbot opens automatically.
+1. **Open the console** — the assistant opens automatically.
 2. **Connect your AI key** — choose Anthropic/OpenAI/Gemini, paste your key,
    load models, pick one, and click "Connect & start".
 3. **Check Config** — confirm ServiceNow and Jira are connected (green "Test
    connection" result on the Config page).
-4. **Confirm the workflow** — Playbook #1 is active by default; ask Flowbot to
+4. **Confirm the workflow** — Playbook #1 is active by default; ask the assistant to
    apply a different template if you'd prefer one.
 5. **Create a test ticket** — use Config → Test → "Run Ready Path Test" to
    create a tagged ServiceNow incident automatically.
 6. **Watch Pipeline** — your ticket should appear within ~15 s and progress
    through the stages. Any HITL checkpoints will appear in Discord and in the
    Review Queue.
-7. **Ask Flowbot** — if anything is unclear at any point, open Flowbot and ask.
+7. **Ask the assistant** — if anything is unclear at any point, open the assistant and ask.
    It reads this manual and the live configuration, so its answers are specific
    to your current setup.

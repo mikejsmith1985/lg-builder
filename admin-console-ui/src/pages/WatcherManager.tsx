@@ -25,6 +25,7 @@ import TagListEditor from '../components/TagListEditor';
 import { InfoTip } from '../components/Tooltip';
 import GitHubConfigSection from '../components/config/GitHubConfigSection';
 import AiSettingsPanel from '../components/config/AiSettingsPanel';
+import { useSearchParams } from 'react-router-dom';
 
 // ── Constants ───────────────────────────────────────────────────────────────
 
@@ -870,7 +871,13 @@ function TestTab() {
 // ── Main page component ─────────────────────────────────────────────────────
 
 export default function WatcherManager() {
-  const [activeTabId, setActiveTabId] = useState<ConfigTabId>('servicenow');
+  // Honor a ?tab= deep-link (e.g. from an agent card's connector link) for the initial tab.
+  const [searchParams] = useSearchParams();
+  const requestedTab = searchParams.get('tab');
+  const initialTabId: ConfigTabId = CONFIGURATION_TABS.some((tab) => tab.id === requestedTab)
+    ? (requestedTab as ConfigTabId)
+    : 'servicenow';
+  const [activeTabId, setActiveTabId] = useState<ConfigTabId>(initialTabId);
   const [adminConfig, setAdminConfig] = useState<AdminConsoleConfig | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [loadErrorMessage, setLoadErrorMessage] = useState<string | null>(null);

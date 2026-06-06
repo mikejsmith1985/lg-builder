@@ -1,7 +1,7 @@
 // Tests for the PlaybookViewer page — the Playbook library, graph, and compose→approve flow.
 import { describe, it, expect, vi } from 'vitest';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
-import PlaybookViewer from './PlaybookViewer';
+import PlaybookViewer, { PlaybookComposer } from './PlaybookViewer';
 
 const PLAYBOOK_NAME = 'Playbook #1 — SDLC Intake to Delivery';
 const PLAYBOOK_TRIGGER = 'Run me when a new ServiceNow ticket needs the standard intake-to-delivery flow.';
@@ -117,13 +117,11 @@ describe('PlaybookViewer', () => {
     expect(screen.getByText('Built-in')).toBeInTheDocument();
   });
 
-  it('composes a playbook: add step → preview the generated draft → approve & save', async () => {
+  // The composer is now opened by the assistant's draft (not a manual "+ New playbook" button), so
+  // we exercise its generate → preview → approve gate directly via the exported component.
+  it('composer: add step → preview the generated draft → approve & save', async () => {
     const client = await import('../api/client');
-    render(<PlaybookViewer />);
-    await screen.findByText(PLAYBOOK_TRIGGER);
-
-    // Open the composer.
-    fireEvent.click(screen.getByRole('button', { name: '+ New playbook' }));
+    render(<PlaybookComposer onCancel={() => {}} onSaved={() => {}} />);
     await screen.findByText('New playbook');
 
     // Fill the spec and add a worker step.
@@ -155,23 +153,6 @@ describe('PlaybookViewer', () => {
     expect(screen.getByText('skipped')).toBeInTheDocument();
     expect(screen.getByText('2. Definition-of-Ready Validator')).toBeInTheDocument();
     expect(screen.getByText('ran')).toBeInTheDocument();
-  });
-
-  it('duplicates a playbook: opens the composer pre-filled as a "Copy of …" template', async () => {
-    render(<PlaybookViewer />);
-    await screen.findByText(PLAYBOOK_TRIGGER);
-
-    // Use the selected built-in playbook as a jump-off point.
-    fireEvent.click(screen.getByRole('button', { name: 'Duplicate' }));
-
-    // The composer opens pre-filled with the source playbook's name (as a copy), trigger, and steps.
-    await screen.findByText('New playbook');
-    const nameInput = document.querySelectorAll('input')[0] as HTMLInputElement;
-    expect(nameInput.value).toBe(`Copy of ${PLAYBOOK_NAME}`);
-    const triggerInput = document.querySelectorAll('input')[1] as HTMLInputElement;
-    expect(triggerInput.value).toBe(PLAYBOOK_TRIGGER);
-    // The agent steps were carried over (the source has 3 worker nodes).
-    expect(screen.getAllByText('Intake Normalizer').length).toBeGreaterThan(0);
   });
 
   it('runs live after a ticket prompt + confirmation, rendering the live trace', async () => {

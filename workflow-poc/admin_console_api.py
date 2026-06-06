@@ -1863,7 +1863,7 @@ async def chat_message(request: ChatMessageRequest, store: StoreDep) -> Streamin
         if streaming_client is None:
             yield (
                 'data: {"type": "error", "message": "The assistant needs an AI provider connected '
-                'and a model selected. Open the Flowbot setup or the Runtime page, add your '
+                'and a model selected. Open the assistant setup or the Runtime page, add your '
                 'provider key (Anthropic, OpenAI, or Gemini), and choose a model first."}\n\n'
             )
             yield 'data: {"type": "done"}\n\n'

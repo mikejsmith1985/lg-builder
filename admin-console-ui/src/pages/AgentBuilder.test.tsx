@@ -1,7 +1,10 @@
 // Tests for the AgentBuilder page — the dual-audience (card + raw) registry view.
 import { describe, it, expect, vi } from 'vitest';
 import { render, screen, fireEvent } from '@testing-library/react';
+import { MemoryRouter } from 'react-router-dom';
 import AgentBuilder from './AgentBuilder';
+
+const renderPage = () => render(<MemoryRouter><AgentBuilder /></MemoryRouter>);
 
 vi.mock('../api/client', () => {
   const agents = [
@@ -43,7 +46,7 @@ vi.mock('../api/client', () => {
 
 describe('AgentBuilder', () => {
   it('lists agents and shows the selected agent as a business card', async () => {
-    render(<AgentBuilder />);
+    renderPage();
     // Both agents appear in the library list.
     await screen.findAllByText('Definition-of-Ready Validator');
     expect(screen.getByText('ServiceNow Poller')).toBeInTheDocument();
@@ -59,18 +62,39 @@ describe('AgentBuilder', () => {
   });
 
   it('toggles to the raw view showing the underlying record', async () => {
-    render(<AgentBuilder />);
+    renderPage();
     await screen.findAllByText('Definition-of-Ready Validator');
     fireEvent.click(screen.getByRole('button', { name: 'Raw' }));
     // The raw view renders the persisted record, including its id.
     expect(screen.getByText(/"agentId": "worker_validator"/)).toBeInTheDocument();
   });
 
-  it('offers Edit and Test but not Delete for a built-in agent', async () => {
-    render(<AgentBuilder />);
+  it('offers Configure and Test but not Delete for a built-in agent', async () => {
+    renderPage();
     await screen.findAllByText('Definition-of-Ready Validator');
-    expect(screen.getByRole('button', { name: 'Edit' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Configure' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Test' })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Delete' })).not.toBeInTheDocument();
+  });
+
+  it('Configure form: identity is read-only; model + connectors stay editable', async () => {
+    renderPage();
+    await screen.findAllByText('Definition-of-Ready Validator');
+    fireEvent.click(screen.getByRole('button', { name: 'Configure' }));
+
+    // Identity (name) is shown read-only; the model knob is editable.
+    expect(screen.getByDisplayValue('Definition-of-Ready Validator')).toBeDisabled();
+    expect(screen.getByPlaceholderText('inherit runtime')).not.toBeDisabled();
+    // The save button reflects config-only editing.
+    expect(screen.getByRole('button', { name: /save config/i })).toBeInTheDocument();
+  });
+
+  it('surfaces a read-only connector config deep-link on the agent card', async () => {
+    renderPage();
+    await screen.findAllByText('Definition-of-Ready Validator');
+    // Select the connector-backed agent so its card renders the deep-link.
+    fireEvent.click(screen.getByText('ServiceNow Poller'));
+    const link = await screen.findByRole('link', { name: /servicenow/i });
+    expect(link).toHaveAttribute('href', '/watchers?tab=servicenow');
   });
 });

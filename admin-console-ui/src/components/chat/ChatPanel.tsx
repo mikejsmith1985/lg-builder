@@ -12,10 +12,10 @@ import FlowbotSetup from './FlowbotSetup';
 import UserSelector from './UserSelector';
 
 const QUICK_ACTIONS = [
-  'What can you help me with?',
-  'How does the review queue work?',
+  'Create an agent',
+  'Build a playbook',
   'Show me the workflow templates',
-  'Help me set up a software delivery workflow',
+  'How does the review queue work?',
 ];
 
 function ModeButton({
@@ -72,13 +72,34 @@ export default function ChatPanel() {
 
   const switchTo = (mode: DockMode) => () => setDockMode(mode);
 
+  // Read an attached workflow spec file (Mermaid or markdown/plain text) into the composer as a
+  // build request. Read client-side — no upload endpoint. The operator reviews the message and
+  // sends it like any other; the assistant decomposes it into agents + a playbook.
+  const handleAttachSpec = (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    event.target.value = ''; // reset so the same file can be re-selected
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      const contents = typeof reader.result === 'string' ? reader.result : '';
+      setDraft(
+        'Build the agents and playbook for this workflow spec — reuse existing agents where one ' +
+          'fits, and if it has branches build the best linear approximation and tell me what could ' +
+          'not be expressed yet:\n\n```\n' +
+          contents +
+          '\n```',
+      );
+    };
+    reader.readAsText(file);
+  };
+
   return (
     <div className="flex flex-col h-full bg-gray-900 text-gray-100 rounded-[inherit] overflow-hidden">
       {/* Header */}
       <div className="flex items-center justify-between px-4 py-3 border-b border-gray-800 bg-gray-900">
         <div className="flex items-center gap-2">
-          <span className="w-6 h-6 rounded-md bg-gradient-to-br from-cyan-500 to-indigo-600 flex items-center justify-center text-xs">🤖</span>
-          <span className="text-sm font-semibold">Flowbot</span>
+          <span className="w-6 h-6 rounded-md bg-gradient-to-br from-cyan-500 to-indigo-600 flex items-center justify-center text-xs text-white">✦</span>
+          <span className="text-sm font-semibold">Assistant</span>
           {currentUser && (
             <span className="text-xs text-gray-500">
               · {currentUser}
@@ -94,10 +115,9 @@ export default function ChatPanel() {
           )}
         </div>
         <div className="flex items-center gap-0.5">
-          <ModeButton label="Floating window" isActive={dockMode === 'float'} onClick={switchTo('float')}>▢</ModeButton>
           <ModeButton label="Dock to side" isActive={dockMode === 'panel'} onClick={switchTo('panel')}>⬓</ModeButton>
           <ModeButton label="Full screen" isActive={dockMode === 'fullscreen'} onClick={switchTo('fullscreen')}>⛶</ModeButton>
-          <ModeButton label="Close" onClick={switchTo('closed')}>✕</ModeButton>
+          <ModeButton label="Collapse" onClick={switchTo('closed')}>✕</ModeButton>
         </div>
       </div>
 
@@ -109,9 +129,8 @@ export default function ChatPanel() {
         {!isSelectingUser && isOnboarding && (
           <div className="text-sm text-gray-300 space-y-3">
             <p>
-              👋 Hi <span className="font-semibold text-cyan-300">{currentUser}</span>! I'm{' '}
-              <span className="font-semibold text-gray-100">Flowbot</span> — connect your own AI
-              provider key and I can help with anything in this console.
+              👋 Hi <span className="font-semibold text-cyan-300">{currentUser}</span>! Connect your
+              own AI provider key and I can help with anything in this console.
             </p>
             <FlowbotSetup onComplete={completeOnboarding} />
             <button
@@ -126,8 +145,8 @@ export default function ChatPanel() {
         {!isSelectingUser && !isOnboarding && messages.length === 0 && (
           <div className="text-sm text-gray-400">
             <p className="mb-3">
-              Hi, I'm <span className="font-semibold text-gray-200">Flowbot</span> 🤖 — I help with everything
-              here. Ask how any feature works, or have me set up your workflow.
+              Describe what you want to build — an agent or a playbook — or ask how anything in the
+              console works.
             </p>
             <div className="flex flex-wrap gap-2">
               {QUICK_ACTIONS.map((action) => (
@@ -197,13 +216,26 @@ export default function ChatPanel() {
       {!isOnboarding && (
         <div className="border-t border-gray-800 p-3">
           <div className="flex items-end gap-2">
+            <label
+              title="Attach a workflow spec (Mermaid or a .md/.txt description) to build from"
+              className="shrink-0 cursor-pointer px-2 py-2 rounded-lg text-sm text-gray-400 hover:text-gray-100 hover:bg-gray-800 transition-colors"
+            >
+              📎
+              <input
+                type="file"
+                accept=".md,.mmd,.markdown,.txt,text/markdown,text/plain"
+                onChange={handleAttachSpec}
+                aria-label="Attach a workflow spec"
+                className="hidden"
+              />
+            </label>
             <textarea
               value={draft}
               onChange={(event) => setDraft(event.target.value)}
               onKeyDown={handleKeyDown}
               rows={1}
-              placeholder="Ask Flowbot anything…"
-              aria-label="Message Flowbot"
+              placeholder="Ask anything, or describe what to build…"
+              aria-label="Message the assistant"
               className="flex-1 resize-none rounded-lg bg-gray-800 border border-gray-700 px-3 py-2 text-sm text-gray-100 placeholder-gray-500 focus:outline-none focus:border-cyan-500 max-h-32"
             />
             <button

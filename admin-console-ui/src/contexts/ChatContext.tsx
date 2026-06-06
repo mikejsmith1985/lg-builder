@@ -1,14 +1,17 @@
 // ChatContext — global state and streaming logic for the conversational configurator.
 //
 // Now also manages per-user AI key storage so each team member's credentials persist
-// in their browser's localStorage. On launch Flowbot shows a user selector; selecting
+// in their browser's localStorage. On launch the assistant shows a user selector; selecting
 // a user auto-configures the backend with their stored key (no re-entry needed) or
 // shows the key setup form if they haven't connected before.
 
 import React, { createContext, useCallback, useContext, useRef, useState } from 'react';
 import { configureLlmSetup } from '../api/client';
 
-export type DockMode = 'closed' | 'float' | 'panel' | 'fullscreen';
+// The assistant is a persistent right-hand dock ('panel'). 'closed' collapses it to a slim
+// edge rail that reopens it; 'fullscreen' expands it over the whole viewport. There is no
+// floating corner-bubble mode — the assistant is the console's ambient focal point.
+export type DockMode = 'closed' | 'panel' | 'fullscreen';
 
 export interface ChatMessage {
   role: 'user' | 'assistant';
@@ -99,7 +102,7 @@ function splitSseFrames(buffer: string): [string[], string] {
 }
 
 export function ChatProvider({ children }: { children: React.ReactNode }) {
-  const [dockMode, setDockMode] = useState<DockMode>('float');
+  const [dockMode, setDockMode] = useState<DockMode>('panel');
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [isStreaming, setIsStreaming] = useState(false);
   const sessionIdRef = useRef<string | null>(null);

@@ -111,7 +111,7 @@ export default function Layout({ children }: LayoutProps) {
           </div>
           <div>
             <p className="text-sm font-semibold bg-gradient-to-r from-cyan-600 to-indigo-500 dark:from-cyan-400 dark:to-indigo-400 bg-clip-text text-transparent">
-              Workflow Admin
+              Admin Console
             </p>
             <p className="text-xs text-gray-500">Control Plane</p>
           </div>
@@ -132,7 +132,7 @@ export default function Layout({ children }: LayoutProps) {
 
         {/* Version footer */}
         <div className="px-4 py-3 border-t border-gray-200 dark:border-gray-800">
-          <p className="text-xs text-gray-400 dark:text-gray-600">LG-Builder · v0.1</p>
+          <p className="text-xs text-gray-400 dark:text-gray-600">Admin Console · v0.1</p>
         </div>
       </aside>
 
@@ -151,9 +151,9 @@ export default function Layout({ children }: LayoutProps) {
             </svg>
           </button>
 
-          <h1 className="text-sm font-semibold text-gray-700 dark:text-gray-300">LG-Builder</h1>
+          <h1 className="text-sm font-semibold text-gray-700 dark:text-gray-300">Admin Console</h1>
 
-          {/* Architect-facing rundown for the current page (LangGraph / LLM / LG-Builder / where it
+          {/* Architect-facing rundown for the current page (LangGraph / LLM / Admin Console / where it
               lives / who governs it). The plain-language field tips stay at field level. */}
           <HeaderArchitectureButton />
 

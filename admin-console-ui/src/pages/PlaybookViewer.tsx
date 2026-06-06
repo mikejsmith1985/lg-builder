@@ -150,7 +150,7 @@ function PlaybookGraph({ playbook }: { playbook: Playbook }) {
 // ── Composer (generate → preview → approve) ─────────────────────────────────
 
 /** Compose a new playbook from ordered worker agents, preview the generated graph, then save it. */
-function PlaybookComposer({
+export function PlaybookComposer({
   initial,
   draftSignal,
   onSaved,
@@ -326,17 +326,13 @@ export default function PlaybookViewer() {
   const [isLoading, setIsLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [isComposing, setIsComposing] = useState(false);
-  // When set, the composer opens pre-filled (a blank "New playbook" leaves this undefined; a
-  // "Duplicate" fills it from an existing playbook so it becomes an editable jump-off point).
-  const [composerInitial, setComposerInitial] = useState<PlaybookDraftInput | undefined>(undefined);
-  // Flowbot becomes a primary authoring tool here: opening the composer docks Flowbot beside it
-  // (a split view) and any playbook it drafts flows into the form via draftSignal. Optional so the
-  // page still renders (composer inline) when mounted without a ChatProvider, e.g. in unit tests.
+  // Authoring is assistant-driven: the docked assistant drafts a playbook (draft_playbook tool) and
+  // the draft flows into the composer/preview via draftSignal. Optional so the page still renders
+  // (composer inline) when mounted without a ChatProvider, e.g. in unit tests.
   const chat = useOptionalChat();
   const draftSignal: DraftSignal | null = chat?.draftSignal ?? null;
 
-  function openComposer(initial?: PlaybookDraftInput) {
-    setComposerInitial(initial);
+  function openComposer() {
     setIsComposing(true);
     chat?.openAuthoring('playbook');
   }
@@ -346,18 +342,13 @@ export default function PlaybookViewer() {
     chat?.closeAuthoring();
   }
 
-  /** Pre-fill the composer from an existing playbook's steps — "use as a template" / replicate it. */
-  function duplicatePlaybook(playbook: Playbook) {
-    const workerSteps = playbook.graphSpec.nodes
-      .filter((node) => node.kind === 'agent' && node.agentId)
-      .map((node) => node.agentId as string);
-    openComposer({
-      name: `Copy of ${playbook.name}`,
-      trigger: playbook.trigger,
-      description: playbook.description,
-      workerAgentIds: workerSteps,
-    });
-  }
+  // When the assistant produces a playbook draft, open the composer/preview so the operator can
+  // review and approve it ("describe → see it → approve"). Keyed on the draft nonce; if the composer
+  // is already open, its own effect refills it instead.
+  useEffect(() => {
+    if (draftSignal?.kind === 'playbook' && !isComposing) openComposer();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [draftSignal?.nonce]);
 
   async function loadPlaybooks(selectId?: string) {
     const loaded = await getPlaybooks();
@@ -436,20 +427,13 @@ export default function PlaybookViewer() {
 
   return (
     <div className="space-y-6">
-      <div className="flex items-start justify-between gap-4">
-        <div>
-          <h1 className="text-2xl font-semibold text-gray-50">Playbooks</h1>
-          <p className="text-sm text-gray-400 mt-1">
-            The registered, gated flows the Supervisor routes work to. Compose a new one from worker
-            agents, preview the generated graph, then approve it into the library.
-          </p>
-        </div>
-        <button
-          onClick={() => openComposer()}
-          className="shrink-0 bg-cyan-500 hover:bg-cyan-400 text-gray-950 font-semibold px-4 py-2 rounded-lg text-sm"
-        >
-          + New playbook
-        </button>
+      <div>
+        <h1 className="text-2xl font-semibold text-gray-50">Playbooks</h1>
+        <p className="text-sm text-gray-400 mt-1">
+          The registered, gated flows the Supervisor routes work to. See each flow's trigger and
+          graph, and run it. To create one, describe it to the assistant on the right — it drafts the
+          playbook here for you to preview and approve.
+        </p>
       </div>
 
       {isLoading && <div className="text-sm text-gray-400">Loading playbooks…</div>}
@@ -497,7 +481,6 @@ export default function PlaybookViewer() {
             {isComposing && !chat ? (
               // No ChatProvider (e.g. unit tests) — render the composer inline, no split.
               <PlaybookComposer
-                initial={composerInitial}
                 draftSignal={draftSignal}
                 onCancel={closeComposer}
                 onSaved={async (saved) => {
@@ -524,13 +507,6 @@ export default function PlaybookViewer() {
                       className="text-sm px-3 py-1.5 rounded-lg border border-amber-500/50 text-amber-300 hover:border-amber-400 disabled:opacity-50"
                     >
                       Run live ⚡
-                    </button>
-                    <button
-                      onClick={() => duplicatePlaybook(selected)}
-                      title="Open the composer pre-filled with this playbook's steps — use it as a template."
-                      className="text-sm px-3 py-1.5 rounded-lg border border-gray-600 text-gray-300 hover:border-gray-500"
-                    >
-                      Duplicate
                     </button>
                     {!selected.isBuiltin && (
                       <button
@@ -572,10 +548,10 @@ export default function PlaybookViewer() {
             <div className="max-w-3xl mx-auto p-6 space-y-4">
               <div className="flex items-start justify-between gap-3">
                 <div>
-                  <h1 className="text-lg font-semibold text-gray-50">Author a playbook with Flowbot</h1>
+                  <h1 className="text-lg font-semibold text-gray-50">Review the drafted playbook</h1>
                   <p className="text-sm text-gray-400 mt-0.5">
-                    Describe the flow to Flowbot on the left — what it drafts appears here. Tweak the
-                    steps, preview the graph, then approve it into the library.
+                    Describe the flow to the assistant on the left — what it drafts appears here. Tweak
+                    the steps, preview the graph, then approve it into the library.
                   </p>
                 </div>
                 <button
@@ -586,7 +562,6 @@ export default function PlaybookViewer() {
                 </button>
               </div>
               <PlaybookComposer
-                initial={composerInitial}
                 draftSignal={draftSignal}
                 onCancel={closeComposer}
                 onSaved={async (saved) => {
