@@ -1,9 +1,9 @@
-// Dashboard — landing page showing pending approvals, active watchers, and configured rules at a glance
+// Dashboard — landing page showing pending approvals, active channels, and active agents at a glance
 
 import React, { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { getAdminConfig, getStopEvents, getWorkflows, getPipelineWorkItems } from '../api/client';
-import type { NotificationChannel, PipelineWorkItem, StopEvent, Workflow } from '../types';
+import { getAdminConfig, getStopEvents, getPipelineWorkItems, getAgents } from '../api/client';
+import type { AgentRecord, NotificationChannel, PipelineWorkItem, StopEvent } from '../types';
 import { InfoTip } from '../components/Tooltip';
 
 // ── Recent Completions ──
@@ -117,8 +117,8 @@ function countActiveChannels(channels: NotificationChannel[]): number {
   return channels.filter((channel) => channel.isEnabled).length;
 }
 
-function countConfiguredRules(workflows: Workflow[]): number {
-  return workflows.reduce((total, workflow) => total + workflow.validationRules.length, 0);
+function countActiveAgents(agents: AgentRecord[]): number {
+  return agents.length;
 }
 
 function getRecentStopEvents(stopEvents: StopEvent[]): StopEvent[] {
@@ -189,7 +189,7 @@ function SkeletonCard() {
 // ── Main Component ──
 
 interface DashboardData {
-  workflows: Workflow[];
+  agents: AgentRecord[];
   channels: NotificationChannel[];
   stopEvents: StopEvent[];
 }
@@ -208,13 +208,13 @@ export default function Dashboard() {
     setErrorMessage(null);
 
     try {
-      const [workflows, adminConfig, stopEvents] = await Promise.all([
-        getWorkflows(),
+      const [agents, adminConfig, stopEvents] = await Promise.all([
+        getAgents(),
         getAdminConfig(),
         getStopEvents(),
       ]);
 
-      setDashboardData({ workflows, channels: adminConfig.notificationChannels, stopEvents });
+      setDashboardData({ agents, channels: adminConfig.notificationChannels, stopEvents });
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Failed to load dashboard data';
       setErrorMessage(message);
@@ -292,7 +292,7 @@ export default function Dashboard() {
 
   const pendingApprovalCount = countPendingApprovals(dashboardData.stopEvents);
   const activeChannelCount = countActiveChannels(dashboardData.channels);
-  const configuredRuleCount = countConfiguredRules(dashboardData.workflows);
+  const activeAgentCount = countActiveAgents(dashboardData.agents);
   const recentStopEvents = getRecentStopEvents(dashboardData.stopEvents);
 
   return (
@@ -321,10 +321,10 @@ export default function Dashboard() {
           tip="How many messaging channels (like Discord or Teams) are turned on and will receive alerts from the AI."
         />
         <MetricCard
-          title="Configured Rules"
-          value={configuredRuleCount}
-          icon="📋"
-          tip="How many validation rules are set up. These are the checks the AI runs to decide if a ticket is ready to work on."
+          title="Active Agents"
+          value={activeAgentCount}
+          icon="◇"
+          tip="How many agents (workers + watchers) are registered and available for the Supervisor to route work to."
         />
       </div>
 

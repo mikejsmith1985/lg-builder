@@ -23,7 +23,7 @@ describe('Layout component', () => {
     );
     expect(screen.getByRole('link', { name: /dashboard/i })).toBeInTheDocument();
     expect(screen.getByRole('link', { name: /config/i })).toBeInTheDocument();
-    expect(screen.getByRole('link', { name: /routes/i })).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: /channels/i })).toBeInTheDocument();
     expect(screen.getByRole('link', { name: /review queue/i })).toBeInTheDocument();
     expect(screen.getByRole('link', { name: /runtime/i })).toBeInTheDocument();
     expect(screen.getByRole('link', { name: /observability/i })).toBeInTheDocument();

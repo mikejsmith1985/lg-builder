@@ -59,6 +59,7 @@ const DEFAULT_RUNTIME_FALLBACK: RuntimeExperienceConfig = {
       'Ask one clear question at a time in plain language and wait for the Product Owner response.',
     simHitlEnabled: false,
     simHitlWebhookUrl: '',
+    simHitlMode: 'normal',
     escalationChannelWebhookUrl: '',
   },
   aiRuntime: DEFAULT_AI_RUNTIME,

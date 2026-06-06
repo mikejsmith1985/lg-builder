@@ -6,6 +6,7 @@ from __future__ import annotations
 
 from admin_console_models import (
     AdminConsoleConfig,
+    ConversationPolicyConfig,
     RunnerConfig,
     RuntimeExperienceConfig,
     WORKFLOW_STEP_INTAKE,
@@ -17,6 +18,18 @@ from admin_console_models import (
     WorkflowStopEvent,
     WorkflowStopResponse,
 )
+
+
+def test_conversation_policy_sim_hitl_mode_round_trips():
+    """sim_hitl_mode persists through to_dict/from_dict (default 'normal'; 'escalation' preserved).
+
+    'escalation' is the mode that keeps the SimHITL TestBot silent so the response SLA fires and the
+    escalation channel takes over — the path the new Runtime control exposes for testing escalation.
+    """
+    assert ConversationPolicyConfig().sim_hitl_mode == "normal"
+    restored = ConversationPolicyConfig.from_dict({"sim_hitl_mode": "escalation"})
+    assert restored.sim_hitl_mode == "escalation"
+    assert restored.to_dict()["sim_hitl_mode"] == "escalation"
 
 
 def test_default_workflow_definition_mirrors_poc_rules():

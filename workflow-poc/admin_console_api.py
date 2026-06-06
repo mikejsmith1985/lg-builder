@@ -163,7 +163,14 @@ CONNECTIVITY_TEST_TIMEOUT_SECONDS = 5
 SERVICENOW_FIELD_DISCOVERY_LIMIT = 200
 LIVE_TEST_SCENARIO_READY_PATH = "ready_path"
 LIVE_TEST_SCENARIO_HITL_PATH = "hitl_path"
-SUPPORTED_LIVE_TEST_SCENARIOS = frozenset({LIVE_TEST_SCENARIO_READY_PATH, LIVE_TEST_SCENARIO_HITL_PATH})
+# Escalation path: reuses the vague (not-ready) ticket so the run reaches the Product Owner pause,
+# but it is meant to be left UNANSWERED so the response SLA breaches and the checkpoint escalates to
+# "Blocked — senior review" (posting to the escalation channel). Escalation is a production feature;
+# SimHITL is only the local stand-in for the silent human, so this scenario exercises the real path.
+LIVE_TEST_SCENARIO_ESCALATION_PATH = "escalation_path"
+SUPPORTED_LIVE_TEST_SCENARIOS = frozenset(
+    {LIVE_TEST_SCENARIO_READY_PATH, LIVE_TEST_SCENARIO_HITL_PATH, LIVE_TEST_SCENARIO_ESCALATION_PATH}
+)
 
 logger = logging.getLogger(__name__)
 logging.basicConfig(level=logging.INFO)
@@ -457,6 +464,7 @@ def _runtime_to_response(config: RuntimeExperienceConfig) -> RuntimeExperienceRe
             plain_language_guidance=config.conversation_policy.plain_language_guidance,
             sim_hitl_enabled=config.conversation_policy.sim_hitl_enabled,
             sim_hitl_webhook_url=config.conversation_policy.sim_hitl_webhook_url,
+            sim_hitl_mode=config.conversation_policy.sim_hitl_mode,
             escalation_channel_webhook_url=config.conversation_policy.escalation_channel_webhook_url,
         ),
         ai_runtime=AIRuntimeResponse(
@@ -1359,11 +1367,21 @@ def _create_servicenow_incident_record(
     if not incident_number or not incident_sys_id:
         raise RuntimeError("ServiceNow incident creation response is missing number/sys_id fields.")
 
-    expected_behavior = (
-        "This ticket should pass validation and continue without Product Owner intervention."
-        if scenario_name == LIVE_TEST_SCENARIO_READY_PATH
-        else "This ticket should trigger a Product Owner clarification question on the configured route."
-    )
+    if scenario_name == LIVE_TEST_SCENARIO_READY_PATH:
+        expected_behavior = (
+            "This ticket should pass validation and continue without Product Owner intervention."
+        )
+    elif scenario_name == LIVE_TEST_SCENARIO_ESCALATION_PATH:
+        expected_behavior = (
+            "This ticket pauses for the Product Owner; if left UNANSWERED past the response SLA it "
+            "escalates to 'Blocked — senior review' and posts to the escalation channel. For a quick "
+            "test, set the Response SLA short (e.g. 1 minute) and SimHITL mode to 'Escalation test' "
+            "(or turn SimHITL off), then leave the checkpoint unanswered."
+        )
+    else:
+        expected_behavior = (
+            "This ticket should trigger a Product Owner clarification question on the configured route."
+        )
     return LiveScenarioCreateResponse(
         scenario_name=scenario_name,
         incident_number=incident_number,

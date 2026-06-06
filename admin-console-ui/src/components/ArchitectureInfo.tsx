@@ -137,7 +137,7 @@ const ROUTE_ARCHITECTURE: { matches: (pathname: string) => boolean; key: Archite
   { matches: (p) => p === '/', key: 'dashboard', label: 'Dashboard' },
   { matches: (p) => p.startsWith('/pipeline'), key: 'pipeline', label: 'Pipeline' },
   { matches: (p) => p.startsWith('/watchers'), key: 'config', label: 'Config' },
-  { matches: (p) => p.startsWith('/routes'), key: 'routes', label: 'Routes' },
+  { matches: (p) => p.startsWith('/routes'), key: 'routes', label: 'Channels' },
   { matches: (p) => p.startsWith('/approvals'), key: 'reviewQueue', label: 'Review Queue' },
   { matches: (p) => p.startsWith('/runtime'), key: 'runtime', label: 'Runtime' },
   { matches: (p) => p.startsWith('/observability'), key: 'observability', label: 'Observability' },

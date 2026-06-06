@@ -76,6 +76,7 @@ const JIRA_API_VERSIONS = ['2', '3'] as const;
 const ENVIRONMENT_LABELS = ['development', 'staging', 'production'] as const;
 const LIVE_SCENARIO_READY_PATH: LiveScenarioResult['scenarioName'] = 'ready_path';
 const LIVE_SCENARIO_HITL_PATH: LiveScenarioResult['scenarioName'] = 'hitl_path';
+const LIVE_SCENARIO_ESCALATION_PATH: LiveScenarioResult['scenarioName'] = 'escalation_path';
 const TEST_EXECUTION_LOG_LIMIT = 50;
 const EXECUTION_LOG_STORAGE_KEY = 'dbai_test_execution_log';
 const WORKFLOW_TRACE_POLL_INTERVAL_MS = 5000;
@@ -678,6 +679,7 @@ function RunnerTab({ initialConfig, isSaving, onSave }: RunnerTabProps) {
 function TestTab() {
   const [isStartingReadyScenario, setIsStartingReadyScenario] = useState(false);
   const [isStartingHitlScenario, setIsStartingHitlScenario] = useState(false);
+  const [isStartingEscalationScenario, setIsStartingEscalationScenario] = useState(false);
   const [scenarioResult, setScenarioResult] = useState<LiveScenarioResult | null>(null);
   const [scenarioErrorMessage, setScenarioErrorMessage] = useState<string | null>(null);
   const [executionLogEntries, setExecutionLogEntries] = useState<TestExecutionLogEntry[]>(() => {
@@ -755,6 +757,8 @@ function TestTab() {
     appendExecutionLogEntry('info', `Calling /api/test/live-scenarios/${scenarioName}.`);
     if (scenarioName === LIVE_SCENARIO_READY_PATH) {
       setIsStartingReadyScenario(true);
+    } else if (scenarioName === LIVE_SCENARIO_ESCALATION_PATH) {
+      setIsStartingEscalationScenario(true);
     } else {
       setIsStartingHitlScenario(true);
     }
@@ -772,6 +776,7 @@ function TestTab() {
     } finally {
       setIsStartingReadyScenario(false);
       setIsStartingHitlScenario(false);
+      setIsStartingEscalationScenario(false);
     }
   };
 
@@ -793,12 +798,14 @@ function TestTab() {
         </p>
         <p className="text-sm text-gray-500 mb-4">
           Workflow path: Intake → Validation → (Ready path to Jira) or (HITL pause waiting for Product Owner input).
+          The Escalation Path test leaves the PO pause unanswered so the response SLA breaches and it escalates to
+          "Blocked — senior review" (posts to the escalation channel) — set a short Response SLA and SimHITL "Escalation test" (or off) first.
         </p>
         <div className="flex flex-wrap gap-3">
           <button
             type="button"
             onClick={() => startScenario(LIVE_SCENARIO_READY_PATH)}
-            disabled={isStartingReadyScenario || isStartingHitlScenario}
+            disabled={isStartingReadyScenario || isStartingHitlScenario || isStartingEscalationScenario}
             className="bg-cyan-500 hover:bg-cyan-400 text-gray-950 font-semibold px-4 py-2 rounded-lg text-sm transition-all duration-150 disabled:opacity-50"
           >
             {isStartingReadyScenario ? 'Creating Ready incident...' : 'Run Ready Path Test'}
@@ -806,10 +813,19 @@ function TestTab() {
           <button
             type="button"
             onClick={() => startScenario(LIVE_SCENARIO_HITL_PATH)}
-            disabled={isStartingReadyScenario || isStartingHitlScenario}
+            disabled={isStartingReadyScenario || isStartingHitlScenario || isStartingEscalationScenario}
             className="bg-indigo-500 hover:bg-indigo-400 text-white font-semibold px-4 py-2 rounded-lg text-sm transition-all duration-150 disabled:opacity-50"
           >
             {isStartingHitlScenario ? 'Creating HITL incident...' : 'Run HITL Path Test'}
+          </button>
+          <button
+            type="button"
+            onClick={() => startScenario(LIVE_SCENARIO_ESCALATION_PATH)}
+            disabled={isStartingReadyScenario || isStartingHitlScenario || isStartingEscalationScenario}
+            className="bg-amber-500 hover:bg-amber-400 text-gray-950 font-semibold px-4 py-2 rounded-lg text-sm transition-all duration-150 disabled:opacity-50"
+            title="Creates a Product Owner pause; leave it unanswered (set a short Response SLA and SimHITL 'Escalation test' or off) to watch it escalate to the escalation channel."
+          >
+            {isStartingEscalationScenario ? 'Creating Escalation incident...' : 'Run Escalation Path Test'}
           </button>
         </div>
       </div>

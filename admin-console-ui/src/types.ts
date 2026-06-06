@@ -121,7 +121,7 @@ export interface ServiceNowFieldOption {
 
 /** Response payload for one-click live ServiceNow test scenarios */
 export interface LiveScenarioResult {
-  scenarioName: 'ready_path' | 'hitl_path';
+  scenarioName: 'ready_path' | 'hitl_path' | 'escalation_path';
   incidentNumber: string;
   incidentSysId: string;
   expectedBehavior: string;
@@ -267,6 +267,8 @@ export interface ConversationPolicyConfig {
   simHitlEnabled: boolean;
   /** Discord incoming webhook URL for poc-escalation-chat — SimHITL posts here per auto-response */
   simHitlWebhookUrl: string;
+  /** Which SimHITL persona answers: 'normal' (TestBot now), 'escalation' (TestBot silent → SLA → BossBot), 'all' */
+  simHitlMode: 'normal' | 'escalation' | 'all';
   /** Discord incoming webhook URL for poc-escalation-chat — escalation alerts post here when SLA breaches */
   escalationChannelWebhookUrl: string;
 }

@@ -11,6 +11,8 @@ import Runtime from './pages/Runtime';
 // Prevent real HTTP calls during unit tests
 vi.mock('./api/client', () => ({
   getWorkflows: vi.fn().mockResolvedValue([]),
+  getAgents: vi.fn().mockResolvedValue([]),
+  getPipelineWorkItems: vi.fn().mockResolvedValue([]),
   createWorkflow: vi.fn().mockResolvedValue({}),
   deleteWorkflow: vi.fn().mockResolvedValue(undefined),
   getWatchers: vi.fn().mockResolvedValue([]),

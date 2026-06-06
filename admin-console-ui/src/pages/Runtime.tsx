@@ -37,6 +37,7 @@ const DEFAULT_RUNTIME_CONFIG: RuntimeExperienceConfig = {
       'Ask one clear question at a time in plain language and wait for the Product Owner response.',
     simHitlEnabled: false,
     simHitlWebhookUrl: '',
+    simHitlMode: 'normal',
     escalationChannelWebhookUrl:
       'https://discord.com/api/webhooks/1510780635143213097/_Z3G4cY_PDHiFDdUy2O6cY1RZlfWxojgOxfmoOE-nQxxo1lJVz8x9gXJFgZPOT0V1Db3',
   },
@@ -515,6 +516,27 @@ export default function Runtime() {
                 </p>
               )}
             </div>
+            {runtimeConfig.conversationPolicy.simHitlEnabled && (
+              <div>
+                <label className="block text-xs font-medium text-gray-400 mb-1.5 flex items-center" htmlFor="sim-hitl-mode">
+                  SimHITL response mode
+                  <InfoTip tip="Normal: TestBot answers immediately (no escalation). Escalation test: TestBot stays silent so the response SLA fires and the escalation channel takes over — use this to test the escalation path. All: TestBot answers, then BossBot answers anything escalated." />
+                </label>
+                <DarkSelect
+                  id="sim-hitl-mode"
+                  value={runtimeConfig.conversationPolicy.simHitlMode}
+                  onChange={(e) => handleConversationFieldChange('simHitlMode', e.target.value as 'normal' | 'escalation' | 'all')}
+                  disabled={isSaving}
+                >
+                  <option value="normal">Normal — TestBot answers immediately</option>
+                  <option value="escalation">Escalation test — TestBot stays silent → escalates</option>
+                  <option value="all">All — TestBot answers, BossBot handles escalated</option>
+                </DarkSelect>
+                <p className="text-xs text-gray-500 mt-1">
+                  Use <span className="font-medium">Escalation test</span> to verify the escalation channel: the bot stays silent so the response SLA breaches and the alert posts.
+                </p>
+              </div>
+            )}
             <div>
               <label className="block text-xs font-medium text-gray-400 mb-1.5 flex items-center" htmlFor="sim-hitl-webhook-url">
                 Escalation channel webhook URL

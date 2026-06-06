@@ -7,8 +7,8 @@ import Dashboard from './Dashboard';
 vi.mock('../api/client', () => ({
   // Recent Completions fetches its own data; return none so the section stays hidden in tests.
   getPipelineWorkItems: vi.fn().mockResolvedValue([]),
-  getWorkflows: vi.fn().mockResolvedValue([
-    { id: 'wf-1', name: 'Test Workflow', validationRules: ['rule-a'], gapQuestions: [], createdAt: '', updatedAt: '' },
+  getAgents: vi.fn().mockResolvedValue([
+    { agentId: 'worker_intake', name: 'Intake Normalizer', kind: 'worker', description: '', systemPrompt: '', model: '', connectors: [], ioContract: { inputs: [], outputs: [] }, rails: {}, isBuiltin: true, createdAt: '' },
   ]),
   getAdminConfig: vi.fn().mockResolvedValue({
     configId: 'cfg-1',
@@ -88,7 +88,7 @@ describe('Dashboard page', () => {
     render(<MemoryRouter><Dashboard /></MemoryRouter>);
     await screen.findByText('Pending Approvals');
     expect(screen.getByText('Active Channels')).toBeInTheDocument();
-    expect(screen.getByText('Configured Rules')).toBeInTheDocument();
+    expect(screen.getByText('Active Agents')).toBeInTheDocument();
   });
 
   it('shows quick action buttons after data loads', async () => {

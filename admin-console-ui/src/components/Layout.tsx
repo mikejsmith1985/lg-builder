@@ -15,7 +15,7 @@ const NAV_LINKS = [
   // { to: '/build-pipeline', label: 'Build Pipeline', icon: '◆' },
   // { to: '/production-pipeline', label: 'Production', icon: '◉' },
   { to: '/watchers', label: 'Config', icon: '⬡' },
-  { to: '/routes', label: 'Routes', icon: '⬢' },
+  { to: '/routes', label: 'Channels', icon: '⬢' },
   { to: '/approvals', label: 'Review Queue', icon: '✦' },
   { to: '/runtime', label: 'Runtime', icon: '◎' },
   { to: '/observability', label: 'Observability', icon: '⬟' },

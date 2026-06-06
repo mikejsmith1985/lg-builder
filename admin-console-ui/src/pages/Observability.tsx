@@ -1,8 +1,11 @@
 // Observability page — shows Langfuse connection status, HITL review metrics, and recent decision history
 import React, { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { getLangfuseConfig, getStopEvents } from '../api/client';
-import type { LangfuseConfig, StopEvent } from '../types';
+import { getLangfuseConfig, getStopEvents, getPipelineWorkItems } from '../api/client';
+import type { LangfuseConfig, PipelineWorkItem, StopEvent } from '../types';
+
+// Pipeline statuses that count as "in flight" (work actively moving, not finished or errored).
+const PIPELINE_ACTIVE_STATUSES = ['intake', 'pending_hitl', 'building', 'deploying'];
 
 // ── Constants ──────────────────────────────────────────────────────────────
 
@@ -161,18 +164,21 @@ function LangfuseStatusCard({ config, isLoading }: LangfuseStatusCardProps) {
 export default function Observability() {
   const [allStopEvents, setAllStopEvents] = useState<StopEvent[]>([]);
   const [langfuseConfig, setLangfuseConfig] = useState<LangfuseConfig | null>(null);
+  const [pipelineItems, setPipelineItems] = useState<PipelineWorkItem[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   useEffect(() => {
     async function loadData() {
       try {
-        const [stopEvents, lfConfig] = await Promise.all([
+        const [stopEvents, lfConfig, items] = await Promise.all([
           getStopEvents(),
           getLangfuseConfig().catch(() => null),
+          getPipelineWorkItems().catch(() => []),
         ]);
         setAllStopEvents(stopEvents);
         setLangfuseConfig(lfConfig);
+        setPipelineItems(items);
       } catch (error) {
         setErrorMessage(error instanceof Error ? error.message : 'Failed to load observability data');
       } finally {
@@ -194,12 +200,19 @@ export default function Observability() {
   const rejectedCount = resolvedEvents.filter((e) => e.status === 'rejected').length;
   const modifiedCount = resolvedEvents.filter((e) => e.status === 'modified').length;
 
+  // Pipeline health — a quick read on where work currently sits across the runner phases.
+  const inFlightCount = pipelineItems.filter((item) => PIPELINE_ACTIVE_STATUSES.includes(item.overallStatus)).length;
+  const inProductionCount = pipelineItems.filter((item) => item.overallStatus === 'in_production').length;
+  const completeCount = pipelineItems.filter((item) => item.overallStatus === 'complete').length;
+  const errorCount = pipelineItems.filter((item) => item.overallStatus === 'error').length;
+  const defectCount = pipelineItems.filter((item) => item.hasDefect).length;
+
   return (
     <div className="space-y-6">
       <div>
         <h1 className="text-2xl font-semibold text-gray-900 dark:text-gray-50">Observability</h1>
         <p className="text-sm text-gray-500 dark:text-gray-400 mt-1">
-          HITL review metrics and Langfuse LLM trace connection status.
+          Pipeline health, HITL review metrics, and Langfuse LLM trace connection status.
         </p>
       </div>
 
@@ -210,6 +223,27 @@ export default function Observability() {
       )}
 
       <LangfuseStatusCard config={langfuseConfig} isLoading={isLoading} />
+
+      <section>
+        <h2 className="text-xs font-medium text-gray-400 uppercase tracking-wider mb-3">
+          Pipeline Health
+        </h2>
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
+          <MetricTile label="In Flight" value={isLoading ? '—' : inFlightCount} subLabel="intake → deploy" />
+          <MetricTile label="In Production" value={isLoading ? '—' : inProductionCount} colorClass="text-cyan-400" />
+          <MetricTile label="Completed" value={isLoading ? '—' : completeCount} colorClass="text-emerald-400" />
+          <MetricTile
+            label="Defects"
+            value={isLoading ? '—' : defectCount}
+            colorClass={defectCount > 0 ? 'text-rose-400' : undefined}
+          />
+          <MetricTile
+            label="Errors"
+            value={isLoading ? '—' : errorCount}
+            colorClass={errorCount > 0 ? 'text-rose-400' : undefined}
+          />
+        </div>
+      </section>
 
       <section>
         <h2 className="text-xs font-medium text-gray-400 uppercase tracking-wider mb-3">

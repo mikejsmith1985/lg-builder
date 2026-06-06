@@ -1152,6 +1152,44 @@ def test_build_live_scenario_payload_hitl_path_is_vague_hello_world():
     # Coherent with the rest of the chain (hello-world), but missing DoR specifics.
     assert "hello world" in combined_text
     assert "acceptance criteria" not in combined_text
+
+
+def test_escalation_path_scenario_is_supported_and_reaches_po_pause():
+    """The escalation-path scenario is registered and reuses the vague (not-ready) ticket so the run
+    reaches the Product Owner pause — where, left unanswered past the response SLA, it escalates to
+    'Blocked — senior review' and posts to the escalation channel."""
+    import admin_console_api
+    from admin_console_models import ServiceNowConnectionConfig, ServiceNowIssueTypeConfig
+
+    assert (
+        admin_console_api.LIVE_TEST_SCENARIO_ESCALATION_PATH
+        in admin_console_api.SUPPORTED_LIVE_TEST_SCENARIOS
+    )
+
+    service_now_config = ServiceNowConnectionConfig(
+        instance_url="https://example.service-now.com",
+        username="admin",
+        password="password",
+        issue_types=(ServiceNowIssueTypeConfig(
+            issue_type_name="Incident",
+            table_name="incident",
+            selected_fields=(
+                {"field_name": "short_description", "field_label": "Short Description"},
+                {"field_name": "description", "field_label": "Description"},
+            ),
+            display_field_names=("short_description",),
+        ),),
+    )
+
+    incident_payload = admin_console_api._build_live_scenario_ticket_payload(
+        service_now_config,
+        admin_console_api.LIVE_TEST_SCENARIO_ESCALATION_PATH,
+    )
+
+    # Same vague, not-ready ticket as the HITL path, so it reaches the PO pause checkpoint.
+    combined_text = " ".join(incident_payload.values()).lower()
+    assert "hello world" in combined_text
+    assert "acceptance criteria" not in combined_text
     # No Slack/expense content — the old incoherent scenario is gone.
     assert "slack" not in combined_text
     assert "expense" not in combined_text
