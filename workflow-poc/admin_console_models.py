@@ -883,19 +883,40 @@ class ConversationPolicyConfig:
     # (posts to a separate #poc-escalation-chat channel so the team can observe the flow).
     sim_hitl_enabled: bool = False
     sim_hitl_webhook_url: str = ""
-    # Controls which SimHITL persona responds when Discord is not available:
-    #   "normal"     — DBAI-TestBot responds immediately (default, no escalation)
-    #   "escalation" — DBAI-TestBot stays silent; SLA fires; DBAI-BossBot responds
-    #   "all"        — DBAI-TestBot responds on primary; DBAI-BossBot responds on escalation
-    sim_hitl_mode: str = "normal"
+    # Per-persona SimHITL auto-respond switches (replace the old normal/escalation/all enum).
+    # Each maps 1:1 to a simulated persona/channel so the escalation test is just "TestBot off":
+    #   sim_hitl_testbot_responds — DBAI-TestBot (Product Owner) auto-answers primary checkpoints
+    #   sim_hitl_bossbot_responds — DBAI-BossBot (senior reviewer) auto-answers escalated checkpoints
+    # Legacy mapping (from_dict back-compat): normal→(T:on,B:off), escalation→(T:off,B:on), all→both.
+    sim_hitl_testbot_responds: bool = True
+    sim_hitl_bossbot_responds: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize conversation-policy settings to JSON-friendly data."""
         return asdict(self)
 
+    @staticmethod
+    def _persona_flags_from_payload(payload: dict[str, Any]) -> tuple[bool, bool]:
+        """Resolve (testbot_responds, bossbot_responds), honoring the legacy sim_hitl_mode enum.
+
+        New per-persona booleans win when present; otherwise derive them from a legacy
+        sim_hitl_mode value so configs persisted before the per-bot refactor keep working.
+        """
+        has_new_keys = "sim_hitl_testbot_responds" in payload or "sim_hitl_bossbot_responds" in payload
+        if has_new_keys:
+            return (
+                bool(payload.get("sim_hitl_testbot_responds", True)),
+                bool(payload.get("sim_hitl_bossbot_responds", False)),
+            )
+        legacy_mode = str(payload.get("sim_hitl_mode", "normal")).strip().lower()
+        testbot = legacy_mode != "escalation"  # normal/all → TestBot answers
+        bossbot = legacy_mode in ("escalation", "all")  # escalation/all → BossBot answers
+        return (testbot, bossbot)
+
     @classmethod
     def from_dict(cls, payload: dict[str, Any]) -> ConversationPolicyConfig:
         """Rehydrate conversation-policy settings from a JSON-compatible payload."""
+        testbot_responds, bossbot_responds = cls._persona_flags_from_payload(payload)
         return cls(
             primary_channel_platform=str(payload.get("primary_channel_platform", "discord")),
             response_sla_minutes=int(payload.get("response_sla_minutes", 60)),
@@ -912,7 +933,8 @@ class ConversationPolicyConfig:
             escalation_channel_webhook_url=str(payload.get("escalation_channel_webhook_url", "")),
             sim_hitl_enabled=bool(payload.get("sim_hitl_enabled", False)),
             sim_hitl_webhook_url=str(payload.get("sim_hitl_webhook_url", "")),
-            sim_hitl_mode=str(payload.get("sim_hitl_mode", "normal")),
+            sim_hitl_testbot_responds=testbot_responds,
+            sim_hitl_bossbot_responds=bossbot_responds,
         )
 
 

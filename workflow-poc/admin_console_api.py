@@ -465,7 +465,8 @@ def _runtime_to_response(config: RuntimeExperienceConfig) -> RuntimeExperienceRe
             plain_language_guidance=config.conversation_policy.plain_language_guidance,
             sim_hitl_enabled=config.conversation_policy.sim_hitl_enabled,
             sim_hitl_webhook_url=config.conversation_policy.sim_hitl_webhook_url,
-            sim_hitl_mode=config.conversation_policy.sim_hitl_mode,
+            sim_hitl_testbot_responds=config.conversation_policy.sim_hitl_testbot_responds,
+            sim_hitl_bossbot_responds=config.conversation_policy.sim_hitl_bossbot_responds,
             escalation_channel_webhook_url=config.conversation_policy.escalation_channel_webhook_url,
         ),
         ai_runtime=AIRuntimeResponse(
@@ -1405,8 +1406,8 @@ def _create_servicenow_incident_record(
         expected_behavior = (
             "This ticket pauses for the Product Owner; if left UNANSWERED past the response SLA it "
             "escalates to 'Blocked — senior review' and posts to the escalation channel. For a quick "
-            "test, set the Response SLA short (e.g. 1 minute) and SimHITL mode to 'Escalation test' "
-            "(or turn SimHITL off), then leave the checkpoint unanswered."
+            "test, set the Response SLA short (e.g. 1 minute) and turn the DBAI-TestBot auto-answer "
+            "toggle OFF (Runtime → Simulated HITL), then leave the checkpoint unanswered."
         )
     else:
         expected_behavior = (

@@ -267,8 +267,10 @@ export interface ConversationPolicyConfig {
   simHitlEnabled: boolean;
   /** Discord incoming webhook URL for poc-escalation-chat — SimHITL posts here per auto-response */
   simHitlWebhookUrl: string;
-  /** Which SimHITL persona answers: 'normal' (TestBot now), 'escalation' (TestBot silent → SLA → BossBot), 'all' */
-  simHitlMode: 'normal' | 'escalation' | 'all';
+  /** Per-persona toggle: DBAI-TestBot (Product Owner) auto-answers primary checkpoints. Off → escalation test. */
+  simHitlTestbotResponds: boolean;
+  /** Per-persona toggle: DBAI-BossBot (senior reviewer) auto-answers escalated checkpoints */
+  simHitlBossbotResponds: boolean;
   /** Discord incoming webhook URL for poc-escalation-chat — escalation alerts post here when SLA breaches */
   escalationChannelWebhookUrl: string;
 }

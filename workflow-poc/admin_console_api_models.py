@@ -508,13 +508,19 @@ class ConversationPolicyRequest(BaseModel):
             "SimHITL Bot posts a notification here for every checkpoint it auto-approves."
         ),
     )
-    sim_hitl_mode: Literal["normal", "escalation", "all"] = Field(
-        "normal",
+    sim_hitl_testbot_responds: bool = Field(
+        True,
         description=(
-            "Which SimHITL persona answers checkpoints: 'normal' = TestBot answers immediately "
-            "(no escalation); 'escalation' = TestBot stays silent so the response SLA fires and the "
-            "escalation channel / BossBot takes over (use this to TEST the escalation path); "
-            "'all' = TestBot answers primary and BossBot answers escalated."
+            "Per-persona SimHITL toggle: when True, DBAI-TestBot (Product Owner) auto-answers primary "
+            "checkpoints. Turn this OFF to test the escalation path — TestBot stays silent so the "
+            "response SLA fires and the checkpoint escalates."
+        ),
+    )
+    sim_hitl_bossbot_responds: bool = Field(
+        False,
+        description=(
+            "Per-persona SimHITL toggle: when True, DBAI-BossBot (senior reviewer) auto-answers "
+            "escalated checkpoints on the escalation channel."
         ),
     )
     escalation_channel_webhook_url: str = Field(
@@ -538,7 +544,8 @@ class ConversationPolicyResponse(BaseModel):
     plain_language_guidance: str
     sim_hitl_enabled: bool
     sim_hitl_webhook_url: str
-    sim_hitl_mode: str
+    sim_hitl_testbot_responds: bool
+    sim_hitl_bossbot_responds: bool
     escalation_channel_webhook_url: str
 
 

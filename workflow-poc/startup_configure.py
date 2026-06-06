@@ -211,7 +211,16 @@ def _configure_runtime() -> None:
     then 401s on every call and silently drops the agents back to canned templates.
     """
     sim_hitl_enabled = _env_bool("SIM_HITL_ENABLED", default=True)
-    sim_hitl_mode = _env("SIM_HITL_MODE_VALUE", "all")  # "normal"|"escalation"|"all"
+    # Per-persona SimHITL auto-respond toggles (replace the old normal|escalation|all enum).
+    # Back-compat: derive defaults from the legacy SIM_HITL_MODE_VALUE so existing env stays valid,
+    # but explicit SIM_HITL_TESTBOT_RESPONDS / SIM_HITL_BOSSBOT_RESPONDS win when set.
+    legacy_mode = _env("SIM_HITL_MODE_VALUE", "all").strip().lower()  # "normal"|"escalation"|"all"
+    sim_hitl_testbot_responds = _env_bool(
+        "SIM_HITL_TESTBOT_RESPONDS", default=(legacy_mode != "escalation")
+    )
+    sim_hitl_bossbot_responds = _env_bool(
+        "SIM_HITL_BOSSBOT_RESPONDS", default=(legacy_mode in ("escalation", "all"))
+    )
     discord_webhook_url = _env("DISCORD_WEBHOOK_URL")
     escalation_webhook_url = _env("DISCORD_ESCALATION_WEBHOOK_URL")
     response_sla = _env_int("RESPONSE_SLA_MINUTES", default=1)
@@ -233,7 +242,8 @@ def _configure_runtime() -> None:
             "multi_response_policy": "first_response_wins",
             "sim_hitl_enabled": sim_hitl_enabled,
             "sim_hitl_webhook_url": discord_webhook_url,
-            "sim_hitl_mode": sim_hitl_mode,
+            "sim_hitl_testbot_responds": sim_hitl_testbot_responds,
+            "sim_hitl_bossbot_responds": sim_hitl_bossbot_responds,
             "escalation_channel_webhook_url": escalation_webhook_url,
         },
         "ai_runtime": {

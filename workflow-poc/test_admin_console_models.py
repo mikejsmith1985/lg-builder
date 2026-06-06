@@ -20,16 +20,32 @@ from admin_console_models import (
 )
 
 
-def test_conversation_policy_sim_hitl_mode_round_trips():
-    """sim_hitl_mode persists through to_dict/from_dict (default 'normal'; 'escalation' preserved).
+def test_conversation_policy_persona_flags_round_trip():
+    """Per-persona SimHITL flags persist through to_dict/from_dict (default TestBot on, BossBot off).
 
-    'escalation' is the mode that keeps the SimHITL TestBot silent so the response SLA fires and the
-    escalation channel takes over — the path the new Runtime control exposes for testing escalation.
+    Turning sim_hitl_testbot_responds off keeps the SimHITL TestBot silent so the response SLA fires
+    and the escalation channel takes over — the path the Runtime per-bot toggles expose for testing.
     """
-    assert ConversationPolicyConfig().sim_hitl_mode == "normal"
-    restored = ConversationPolicyConfig.from_dict({"sim_hitl_mode": "escalation"})
-    assert restored.sim_hitl_mode == "escalation"
-    assert restored.to_dict()["sim_hitl_mode"] == "escalation"
+    default = ConversationPolicyConfig()
+    assert default.sim_hitl_testbot_responds is True
+    assert default.sim_hitl_bossbot_responds is False
+
+    restored = ConversationPolicyConfig.from_dict(
+        {"sim_hitl_testbot_responds": False, "sim_hitl_bossbot_responds": True}
+    )
+    assert restored.sim_hitl_testbot_responds is False
+    assert restored.sim_hitl_bossbot_responds is True
+    round_tripped = restored.to_dict()
+    assert round_tripped["sim_hitl_testbot_responds"] is False
+    assert round_tripped["sim_hitl_bossbot_responds"] is True
+
+
+def test_conversation_policy_legacy_sim_hitl_mode_backcompat():
+    """A config persisted with the old sim_hitl_mode enum still maps to the right persona flags."""
+    escalation = ConversationPolicyConfig.from_dict({"sim_hitl_mode": "escalation"})
+    assert (escalation.sim_hitl_testbot_responds, escalation.sim_hitl_bossbot_responds) == (False, True)
+    all_mode = ConversationPolicyConfig.from_dict({"sim_hitl_mode": "all"})
+    assert (all_mode.sim_hitl_testbot_responds, all_mode.sim_hitl_bossbot_responds) == (True, True)
 
 
 def test_default_workflow_definition_mirrors_poc_rules():

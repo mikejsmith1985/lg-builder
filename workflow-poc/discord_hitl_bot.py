@@ -121,34 +121,38 @@ def is_sim_hitl_response_enabled(admin_console_store: Any) -> bool:
         return False
 
 
-def get_sim_hitl_mode(admin_console_store: Any) -> str:
-    """Return the live SimHITL mode from the admin console: 'normal' | 'escalation' | 'all'.
+def _persona_responds(admin_console_store: Any, *, persona: str) -> bool:
+    """Read the live per-persona SimHITL auto-respond flag from the admin console.
 
-    This is the console's authority over which personas auto-answer (read fresh per checkpoint, like
-    the on/off toggle, so the Runtime dropdown takes effect with no restart — NOT a deploy-time env
-    var). 'escalation' = the TestBot stays silent so the response SLA fires and the workflow escalates
-    to the BossBot. Fails safe to 'normal' (the happy-path default) on any read error."""
+    persona is 'testbot' or 'bossbot'. Read fresh per checkpoint (like the on/off toggle) so the
+    Runtime toggles take effect with no restart — NOT a deploy-time env var. Fails safe to the
+    dataclass defaults (TestBot answers, BossBot silent) on any read error."""
+    default = persona == "testbot"
     if admin_console_store is None:
-        return "normal"
+        return default
     try:
         active_config = admin_console_store.get_active_config()
         if active_config is None or active_config.runtime is None:
-            return "normal"
-        return (active_config.runtime.conversation_policy.sim_hitl_mode or "normal").strip().lower()
+            return default
+        policy = active_config.runtime.conversation_policy
+        return bool(
+            policy.sim_hitl_testbot_responds if persona == "testbot" else policy.sim_hitl_bossbot_responds
+        )
     except Exception:
-        return "normal"
+        return default
 
 
 def testbot_should_answer(admin_console_store: Any) -> bool:
-    """True when the primary TestBot (Product Owner) should auto-answer: SimHITL on AND mode is not
-    'escalation' (in 'escalation' the TestBot stays silent to force the SLA breach)."""
-    return is_sim_hitl_response_enabled(admin_console_store) and get_sim_hitl_mode(admin_console_store) != "escalation"
+    """True when the primary TestBot (Product Owner) should auto-answer: SimHITL master on AND the
+    TestBot per-persona toggle on. Turn the TestBot toggle off to run the escalation test (TestBot
+    stays silent → response SLA fires → escalation)."""
+    return is_sim_hitl_response_enabled(admin_console_store) and _persona_responds(admin_console_store, persona="testbot")
 
 
 def bossbot_should_answer(admin_console_store: Any) -> bool:
-    """True when the escalation BossBot should auto-answer: SimHITL on AND mode allows escalation
-    answers ('escalation' or 'all')."""
-    return is_sim_hitl_response_enabled(admin_console_store) and get_sim_hitl_mode(admin_console_store) in ("escalation", "all")
+    """True when the escalation BossBot should auto-answer: SimHITL master on AND the BossBot
+    per-persona toggle on."""
+    return is_sim_hitl_response_enabled(admin_console_store) and _persona_responds(admin_console_store, persona="bossbot")
 
 
 # ── PO LLM-answer helpers (pure, unit-testable, no bot runtime required) ─────

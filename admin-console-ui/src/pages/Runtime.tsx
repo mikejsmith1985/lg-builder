@@ -42,7 +42,8 @@ const DEFAULT_RUNTIME_CONFIG: RuntimeExperienceConfig = {
       'Ask one clear question at a time in plain language and wait for the Product Owner response.',
     simHitlEnabled: false,
     simHitlWebhookUrl: '',
-    simHitlMode: 'normal',
+    simHitlTestbotResponds: true,
+    simHitlBossbotResponds: false,
     escalationChannelWebhookUrl:
       'https://discord.com/api/webhooks/1510780635143213097/_Z3G4cY_PDHiFDdUy2O6cY1RZlfWxojgOxfmoOE-nQxxo1lJVz8x9gXJFgZPOT0V1Db3',
   },
@@ -540,24 +541,31 @@ export default function Runtime() {
               )}
             </div>
             {runtimeConfig.conversationPolicy.simHitlEnabled && (
-              <div>
-                <label className="block text-xs font-medium text-gray-400 mb-1.5 flex items-center" htmlFor="sim-hitl-mode">
-                  SimHITL response mode
-                  <InfoTip tip="Normal: TestBot answers immediately (no escalation). Escalation test: TestBot stays silent so the response SLA fires and the escalation channel takes over — use this to test the escalation path. All: TestBot answers, then BossBot answers anything escalated." />
-                </label>
-                <DarkSelect
-                  id="sim-hitl-mode"
-                  value={runtimeConfig.conversationPolicy.simHitlMode}
-                  onChange={(e) => handleConversationFieldChange('simHitlMode', e.target.value as 'normal' | 'escalation' | 'all')}
-                  disabled={isSaving}
-                >
-                  <option value="normal">Normal — TestBot answers immediately</option>
-                  <option value="escalation">Escalation test — TestBot stays silent → escalates</option>
-                  <option value="all">All — TestBot answers, BossBot handles escalated</option>
-                </DarkSelect>
-                <p className="text-xs text-gray-500 mt-1">
-                  Use <span className="font-medium">Escalation test</span> to verify the escalation channel: the bot stays silent so the response SLA breaches and the alert posts.
+              <div className="p-3 rounded-lg border border-gray-200 dark:border-gray-700 space-y-3">
+                <p className="text-xs font-medium text-gray-400 uppercase tracking-wider">
+                  Which simulated personas auto-answer
                 </p>
+                <ToggleSwitch
+                  id="sim-hitl-testbot-responds"
+                  checked={runtimeConfig.conversationPolicy.simHitlTestbotResponds}
+                  onChange={(checked) => handleConversationFieldChange('simHitlTestbotResponds', checked)}
+                  disabled={isSaving}
+                  label="DBAI-TestBot (Product Owner) auto-answers"
+                  tip="When on, TestBot answers primary HITL checkpoints immediately. Turn OFF to test the escalation path — TestBot stays silent so the response SLA breaches and the checkpoint escalates."
+                />
+                <ToggleSwitch
+                  id="sim-hitl-bossbot-responds"
+                  checked={runtimeConfig.conversationPolicy.simHitlBossbotResponds}
+                  onChange={(checked) => handleConversationFieldChange('simHitlBossbotResponds', checked)}
+                  disabled={isSaving}
+                  label="DBAI-BossBot (senior reviewer) auto-answers escalated"
+                  tip="When on, BossBot answers checkpoints that have escalated to the escalation channel."
+                />
+                {!runtimeConfig.conversationPolicy.simHitlTestbotResponds && (
+                  <p className="text-xs text-orange-600 dark:text-orange-400 ml-12">
+                    Escalation test armed — TestBot is silent, so the next checkpoint will breach the response SLA and escalate to senior review.
+                  </p>
+                )}
               </div>
             )}
             <div>

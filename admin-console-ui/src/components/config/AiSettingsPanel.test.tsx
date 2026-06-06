@@ -21,7 +21,8 @@ const { storedRuntime } = vi.hoisted(() => ({
       plainLanguageGuidance: 'Ask one clear question at a time.',
       simHitlEnabled: false,
       simHitlWebhookUrl: '',
-      simHitlMode: 'normal' as const,
+      simHitlTestbotResponds: true,
+      simHitlBossbotResponds: false,
       escalationChannelWebhookUrl: '',
     },
     aiRuntime: {
