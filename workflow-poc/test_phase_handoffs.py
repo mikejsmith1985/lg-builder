@@ -4,14 +4,14 @@ Tests for the three phase-handoff fixes that enable full idea-to-production E2E 
 Handoff 1 — Intake → Build:
   _maybe_trigger_build_run creates a BuildState when the intake produces a Jira issue.
 
-Handoff 2 — Build → Production:
-  _maybe_trigger_production_run creates a ProductionState when a build reaches DEPLOYING.
+Handoff 2 — Build → (deterministic terminal):
+  _finalize_deployed_sdlc_ticket transitions Jira to a done status when a build reaches DEPLOYING
+  and does NOT create a production run — deploy is the SDLC ticket's deterministic terminal.
 
-Handoff 3 — Production defect → Intake:
-  _build_intake_trigger returns an async callable that creates a new BuildState
-  for each detected production defect so the build runner investigates the fix.
-  The trigger is also wired into build_production_orchestrator_from_store so
-  the orchestrator calls it automatically.
+Handoff 3 — Production defect → Intake (legacy in-process spawn, now dormant):
+  _build_intake_trigger (in the now-unfed production_workflow_runner) still creates a BuildState
+  for a defect signal; in the live path defects instead re-enter via the monitoring watcher raising
+  a new ServiceNow incident. These tests keep covering the function in isolation.
 """
 
 from __future__ import annotations
@@ -25,7 +25,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from admin_console_store import AdminConsoleStore
-from schemas import BuildState, ProductionState, WorkflowStatus
+from schemas import BuildState, WorkflowStatus
 
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
@@ -132,15 +132,16 @@ class TestHandoff1IntakeToBuild:
 
 
 class TestHandoff2BuildToProduction:
-    """_maybe_trigger_production_run wires DEPLOYING builds into the production queue."""
+    """Deterministic SDLC terminal: deploy = done. The build does NOT chain into a separate
+    production-monitoring workflow; it transitions Jira to a done status and stops. Ongoing
+    production health is watched separately (ProductionMonitoringTrigger raises a new incident)."""
 
-    def test_creates_production_run_when_build_reaches_deploying(self):
-        """GIVEN a build state with DEPLOYING status
-        WHEN _maybe_trigger_production_run is called
-        THEN a ProductionState with VERIFYING_PRODUCTION and empty audit_log is
-        created in the store so production_workflow_runner picks it up.
+    def test_deploying_does_not_create_a_production_run(self):
+        """GIVEN a build state at DEPLOYING
+        WHEN _finalize_deployed_sdlc_ticket is called
+        THEN NO production run is created — deploy is the deterministic terminal.
         """
-        from build_workflow_runner import _maybe_trigger_production_run
+        import build_workflow_runner as bwr
 
         with tempfile.TemporaryDirectory() as tmpdir:
             store = _store(tmpdir)
@@ -154,55 +155,39 @@ class TestHandoff2BuildToProduction:
                 updated_timestamp=_now_iso(),
             )
 
-            _maybe_trigger_production_run(store, build_state)
+            bwr._finalize_deployed_sdlc_ticket(build_state)
 
-            production_runs = store.list_production_runs()
-            assert len(production_runs) == 1, f"Expected 1 production run but got {len(production_runs)}"
-            run = production_runs[0]
-            assert run.build_run_id == "build_run_deploying_001"
-            assert run.jira_issue_id == "PROJ-10"
-            assert str(run.workflow_status) == "VERIFYING_PRODUCTION"
-            assert run.audit_log == [], "audit_log must be empty for production runner pickup"
+            assert store.list_production_runs() == [], "Deploy must be the terminal — no production run"
 
-    def test_is_idempotent_when_production_run_already_exists(self):
-        """GIVEN a production run for this build_run_id already exists
-        WHEN _maybe_trigger_production_run is called again
-        THEN no duplicate production run is created.
+    def test_deploying_transitions_jira_to_done(self, monkeypatch):
+        """GIVEN a deployed build WHEN finalized THEN the Jira issue is transitioned toward Done
+        so the close-the-loop trigger can close the originating ServiceNow ticket.
         """
-        from build_workflow_runner import _maybe_trigger_production_run
+        import build_workflow_runner as bwr
 
-        with tempfile.TemporaryDirectory() as tmpdir:
-            store = _store(tmpdir)
-            build_state = BuildState(
-                build_run_id="build_run_deploying_002",
-                intake_ticket_id="SNow-005",
-                jira_issue_id="PROJ-11",
+        transitions: list[tuple[str, str]] = []
+
+        class _FakeAdapter:
+            def transition_issue(self, issue_id, transition_name):
+                transitions.append((issue_id, transition_name))
+
+        monkeypatch.setattr(bwr, "_build_jira_adapter", lambda: _FakeAdapter())
+        bwr._finalize_deployed_sdlc_ticket(
+            BuildState(
+                build_run_id="build_run_deploying_done",
+                intake_ticket_id="SNow-006",
+                jira_issue_id="PROJ-12",
                 workflow_status=WorkflowStatus.DEPLOYING,
                 created_timestamp=_now_iso(),
                 updated_timestamp=_now_iso(),
             )
-            # Pre-create a production run for this build.
-            existing_prod = ProductionState(
-                production_run_id="production_run_existing_001",
-                build_run_id="build_run_deploying_002",
-                jira_issue_id="PROJ-11",
-                workflow_status=WorkflowStatus.VERIFYING_PRODUCTION,
-                created_timestamp=_now_iso(),
-                updated_timestamp=_now_iso(),
-            )
-            store.upsert_production_run(existing_prod)
-
-            _maybe_trigger_production_run(store, build_state)
-
-            production_runs = store.list_production_runs()
-            assert len(production_runs) == 1, (
-                f"Expected exactly 1 production run (no duplicate) but got {len(production_runs)}"
-            )
+        )
+        assert transitions and transitions[0] == ("PROJ-12", "Done")
 
     @pytest.mark.asyncio
-    async def test_build_poll_triggers_production_run_on_deploying_completion(self):
-        """Integration test: when run_single_build_poll drives a build to DEPLOYING
-        via a real LangGraph resume, a production run is auto-created in the store.
+    async def test_build_poll_does_not_create_production_run_on_deploying(self):
+        """Integration test: when run_single_build_poll drives a build to DEPLOYING via a real
+        LangGraph resume, NO production run is created (deterministic terminal at deploy).
         """
         from build_workflow_runner import run_single_build_poll
         from build_workflow_orchestrator import BuildWorkflowOrchestrator
@@ -252,16 +237,13 @@ class TestHandoff2BuildToProduction:
             await run_single_build_poll(store, orchestrator)
             assert store.list_production_runs() == [], "No production run yet after PR submitted"
 
-            # Poll 3: approve PR → DEPLOYING → production run auto-created
+            # Poll 3: approve PR → DEPLOYING → SDLC terminal (NO production run created)
             store.set_build_resume_pending("build_run_handoff2_001", "pr_review_decision", "approve")
             await run_single_build_poll(store, orchestrator)
 
-            production_runs = store.list_production_runs()
-            assert len(production_runs) == 1, (
-                f"Expected 1 production run auto-created after DEPLOYING but got {len(production_runs)}"
+            assert store.list_production_runs() == [], (
+                "Deploy is the deterministic SDLC terminal — no production run should be auto-created"
             )
-            assert production_runs[0].build_run_id == "build_run_handoff2_001"
-            assert production_runs[0].audit_log == [], "Production run must have empty audit_log for runner pickup"
 
 
 # ── Handoff 3: Production defect → Intake ────────────────────────────────────

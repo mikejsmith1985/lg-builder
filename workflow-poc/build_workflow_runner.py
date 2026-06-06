@@ -31,9 +31,8 @@ from typing import Any, Optional
 
 from admin_console_models import BuildWorkflowConfig
 from github_integration import GithubPrPoller
-from schemas import BuildState, ProductionState, WorkflowStatus
+from schemas import BuildState, WorkflowStatus
 from build_production_discord_bridge import BuildProductionDiscordBridge, build_discord_bridge_from_environment
-from uuid import uuid4
 from admin_console_notifications import ConsoleNotifier
 from admin_console_store import AdminConsoleStore
 from build_agent_services import create_build_agent_service
@@ -248,43 +247,62 @@ def _transition_jira_safely(jira_issue_id: Optional[str], transition_name: str) 
 # ── Phase handoff helpers ─────────────────────────────────────────────────────
 
 
-def _maybe_trigger_production_run(store: AdminConsoleStore, build_state: BuildState) -> None:
-    """Handoff 2: Build → Production.
+def _transition_jira_to_done(jira_issue_id: Optional[str]) -> bool:
+    """Best-effort transition of the Jira issue to a done status — deploy is the SDLC terminal.
 
-    When a build run reaches DEPLOYING status, auto-create a ProductionState record
-    in the store so production_workflow_runner picks it up on its next poll cycle.
-    Idempotent — if a production run already exists for this build_run_id the
-    function is a no-op.
+    Tries the common done-transition names in order and returns True on the first that succeeds, so
+    the close-the-loop trigger (which closes the originating ServiceNow ticket once Jira reaches a
+    done status) fires. Never raises — an unavailable transition or Jira simply logs and returns False.
+    """
+    if not jira_issue_id or not str(jira_issue_id).strip():
+        return False
+    adapter = _build_jira_adapter()
+    if adapter is None or not hasattr(adapter, "transition_issue"):
+        return False
+    for transition_name in ("Done", "Close Issue", "Closed"):
+        try:
+            adapter.transition_issue(jira_issue_id, transition_name)
+            logger.info("[%s] Jira %s → '%s' (SDLC terminal: deployed).", _now_str(), jira_issue_id, transition_name)
+            return True
+        except Exception as transition_error:
+            logger.debug(
+                "[%s] Jira transition '%s' for %s not available: %s",
+                _now_str(), transition_name, jira_issue_id, transition_error,
+            )
+    logger.warning(
+        "[%s] No done-transition available for Jira %s; close-the-loop may not fire.",
+        _now_str(), jira_issue_id,
+    )
+    return False
+
+
+def _finalize_deployed_sdlc_ticket(build_state: BuildState) -> None:
+    """Deterministic SDLC terminal — deploy is 'done'.
+
+    When a build run reaches DEPLOYING (its code is live in production), the SDLC ticket is COMPLETE.
+    We deliberately do NOT chain into a separate production-monitoring workflow: that made the
+    ticket's terminal non-deterministic ("after monitoring" had no fixed end — after the SLA? one
+    defect? N? never?). Instead we transition the Jira issue to a done status so the close-the-loop
+    trigger closes the originating ServiceNow ticket.
+
+    Ongoing production health is watched separately and continuously by the production monitoring
+    watcher (ProductionMonitoringTrigger), which raises a NEW ServiceNow incident on a detected
+    defect — so a production defect simply re-enters the existing intake → SDLC workflow as its own
+    bounded run, rather than keeping the original ticket open forever.
+
+    Best-effort: a Jira/transition hiccup logs and is skipped so the build is never blocked.
     """
     try:
-        existing = store.list_production_runs()
-        if any(r.build_run_id == build_state.build_run_id for r in existing):
-            return
-        now_iso = datetime.now(timezone.utc).isoformat()
-        run_id = f"production_run_{now_iso[:10].replace('-', '')}_{uuid4().hex[:8]}"
-        production_state = ProductionState(
-            production_run_id=run_id,
-            build_run_id=build_state.build_run_id,
-            jira_issue_id=build_state.jira_issue_id,
-            jira_issue_url=build_state.jira_issue_url,
-            workflow_status=WorkflowStatus.VERIFYING_PRODUCTION,
-            created_timestamp=now_iso,
-            updated_timestamp=now_iso,
-        )
-        store.upsert_production_run(production_state)
-        # A2: the build is approved and deploying (PR effectively merged) — advance
-        # Jira to "In Review" while production verification runs.
-        _transition_jira_safely(build_state.jira_issue_id, "In Review")
+        _transition_jira_to_done(build_state.jira_issue_id)
         logger.info(
-            "Build→Production: created production run %s for build_run_id=%s",
-            run_id,
+            "SDLC terminal: build_run_id=%s deployed → ticket complete (no production workflow spawned).",
             build_state.build_run_id,
         )
-    except Exception as trigger_error:
+    except Exception as finalize_error:
         logger.warning(
-            "Build→Production trigger failed for build_run_id=%s: %s",
+            "SDLC terminal finalize failed for build_run_id=%s: %s",
             build_state.build_run_id,
-            trigger_error,
+            finalize_error,
         )
 
 
@@ -332,7 +350,7 @@ async def run_single_build_poll(
                         _now_str(), run_id, result.build_state.workflow_status,
                     )
                     if result.build_state.workflow_status in (WorkflowStatus.DEPLOYING, "DEPLOYING"):
-                        _maybe_trigger_production_run(store, result.build_state)
+                        _finalize_deployed_sdlc_ticket(result.build_state)
                 resumed += 1
             except Exception as resume_error:
                 logger.error("[%s] build run=%s resume failed: %s", _now_str(), run_id, resume_error)
@@ -366,7 +384,7 @@ async def run_single_build_poll(
                         _now_str(), run_id, result.build_state.workflow_status,
                     )
                     if result.build_state.workflow_status in (WorkflowStatus.DEPLOYING, "DEPLOYING"):
-                        _maybe_trigger_production_run(store, result.build_state)
+                        _finalize_deployed_sdlc_ticket(result.build_state)
                 started += 1
             except Exception as start_error:
                 logger.error("[%s] build run=%s start failed: %s", _now_str(), run_id, start_error)

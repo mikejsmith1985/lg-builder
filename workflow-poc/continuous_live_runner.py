@@ -1679,6 +1679,38 @@ async def run_continuous_live_runner(
         )
         logger.info("Jira<->ServiceNow sync trigger active — incident Jira Key + progress comments will be kept in sync.")
 
+    # Production monitoring watcher: the SDLC workflow now terminates at deploy, so ongoing
+    # production health lives here as a standalone watcher. Each cycle it scans the monitoring
+    # provider and, on a new defect, raises a ServiceNow incident — which re-enters the existing
+    # intake -> SDLC workflow (Option A: a production defect is just another intake). Active only
+    # when real monitoring is configured (App Insights app id) or SIMULATE_DEFECT is set for testing,
+    # and only when ServiceNow is configured (somewhere to push the incident).
+    _simulate_defect = os.getenv("SIMULATE_DEFECT", "").strip().lower() in ("1", "true", "yes")
+    _production_cfg = execution_log_store.get_production_workflow_config()
+    _monitoring_active = bool(_production_cfg.azure_app_insights_app_id) or _simulate_defect
+    if _snow_cfg is not None and _monitoring_active:
+        from monitoring_providers import create_monitoring_provider_from_config
+        from production_monitoring_trigger import (
+            ProductionMonitoringTrigger,
+            SQLiteRaisedDefectRegistry,
+        )
+
+        configured_triggers.append(
+            ProductionMonitoringTrigger(
+                monitoring_provider=create_monitoring_provider_from_config(_production_cfg),
+                raised_defect_registry=SQLiteRaisedDefectRegistry(workflow_state_database_path),
+                snow_instance_url=_snow_cfg.instance_url,
+                snow_username=_snow_cfg.username,
+                snow_password=_snow_cfg.password,
+                is_active=True,
+            )
+        )
+        logger.info(
+            "Production monitoring watcher active — defects will be raised as ServiceNow incidents "
+            "(provider=%s).",
+            _production_cfg.monitoring_provider_type,
+        )
+
     print(
         f"Continuous live runner started (poll_interval_seconds={effective_poll_interval}, "
         f"human_wait_timeout_seconds={effective_human_timeout}, "
