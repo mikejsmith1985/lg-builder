@@ -2143,10 +2143,20 @@ async def update_langfuse_config(
     """Save Langfuse observability credentials to the active configuration."""
     logger.info("PUT /api/config/langfuse — enabled=%s", langfuse_request.is_enabled)
     active_config = _get_or_create_default_full_config(store)
+    existing_secret = active_config.langfuse.secret_key if active_config.langfuse else ""
+    # Preserve the stored secret when the operator left the field blank or sent the
+    # __KEY_STORED__ sentinel (meaning "unchanged"); only overwrite on a genuinely
+    # new value.  Prevents the masked/sentinel value from corrupting the real key.
+    requested_secret = langfuse_request.secret_key
+    resolved_secret = (
+        existing_secret
+        if requested_secret in ("", _STORED_KEY_SENTINEL)
+        else requested_secret
+    )
     new_langfuse = LangfuseConfig(
         is_enabled=langfuse_request.is_enabled,
         public_key=langfuse_request.public_key,
-        secret_key=langfuse_request.secret_key,
+        secret_key=resolved_secret,
         host=langfuse_request.host or "https://cloud.langfuse.com",
     )
     updated_config = dataclasses.replace(active_config, langfuse=new_langfuse)
@@ -2155,13 +2165,17 @@ async def update_langfuse_config(
 
 
 def _langfuse_to_response(cfg: LangfuseConfig) -> LangfuseConfigResponse:
-    masked_secret = (f"{cfg.secret_key[:4]}{'*' * 8}" if len(cfg.secret_key) > 4 else ("*" * len(cfg.secret_key))) if cfg.secret_key else ""
+    # Return the __KEY_STORED__ sentinel (never a masked partial of the real secret)
+    # when a secret exists.  The frontend renders the field blank and sends the
+    # sentinel back on save to mean "preserve the stored secret unchanged".  This
+    # avoids the masked-secret round-trip that previously corrupted the stored key.
+    secret = _STORED_KEY_SENTINEL if cfg.secret_key else ""
     host = cfg.host or "https://cloud.langfuse.com"
     dashboard_url = host.rstrip("/") + "/project" if cfg.public_key else host
     return LangfuseConfigResponse(
         is_enabled=cfg.is_enabled,
         public_key=cfg.public_key,
-        secret_key=masked_secret,
+        secret_key=secret,
         host=host,
         dashboard_url=dashboard_url,
     )

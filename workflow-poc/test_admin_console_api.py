@@ -2337,3 +2337,78 @@ def test_run_live_returns_503_when_connectors_unconfigured(test_client_and_store
     response = api_client.post(f"/api/playbooks/{playbook_id}/run-live", json={"sample_input": {}})
     assert response.status_code == 503
     assert "not configured" in response.json()["detail"]
+
+
+# ── Langfuse credential round-trip (masked-secret corruption regression) ─────────
+
+
+def _build_langfuse_payload(public_key: str = "pk-lf-test", secret_key: str = "sk-lf-secret") -> dict:
+    """Build a valid Langfuse config PUT payload."""
+    return {
+        "is_enabled": True,
+        "public_key": public_key,
+        "secret_key": secret_key,
+        "host": "https://cloud.langfuse.com",
+    }
+
+
+def test_put_langfuse_response_returns_sentinel_not_raw_secret(test_client_and_store):
+    """GIVEN a real Langfuse secret typed in WHEN saving THEN the HTTP response returns the
+    __KEY_STORED__ sentinel and the raw secret never appears over the wire (no masked partial either)."""
+    api_client, store = test_client_and_store
+    raw_secret = "sk-lf-super-secret-value-123"
+    response = api_client.put("/api/config/langfuse", json=_build_langfuse_payload(secret_key=raw_secret))
+    assert response.status_code == 200
+    data = response.json()
+    assert data["secret_key"] == "__KEY_STORED__"
+    assert raw_secret not in _json.dumps(data)
+    # The raw secret must be persisted verbatim so connection tests authenticate correctly.
+    saved = store.get_active_config()
+    assert saved is not None and saved.langfuse is not None
+    assert saved.langfuse.secret_key == raw_secret
+
+
+def test_get_langfuse_returns_sentinel_when_secret_stored(test_client_and_store):
+    """GIVEN a stored secret WHEN GET /config/langfuse THEN the secret is the sentinel, never masked."""
+    api_client, _store = test_client_and_store
+    api_client.put("/api/config/langfuse", json=_build_langfuse_payload(secret_key="sk-lf-abc123"))
+    data = api_client.get("/api/config/langfuse").json()
+    assert data["secret_key"] == "__KEY_STORED__"
+    assert data["public_key"] == "pk-lf-test"
+
+
+def test_put_langfuse_sentinel_preserves_stored_secret(test_client_and_store):
+    """GIVEN a real secret already stored WHEN saving again with the __KEY_STORED__ sentinel
+    THEN the stored secret is preserved unchanged (the corruption bug regression guard)."""
+    api_client, store = test_client_and_store
+    raw_secret = "sk-lf-original-keep-me"
+    api_client.put("/api/config/langfuse", json=_build_langfuse_payload(secret_key=raw_secret))
+
+    # Frontend sends the sentinel meaning "keep the stored secret".
+    response = api_client.put("/api/config/langfuse", json=_build_langfuse_payload(secret_key="__KEY_STORED__"))
+    assert response.status_code == 200
+    saved = store.get_active_config()
+    assert saved.langfuse.secret_key == raw_secret
+
+
+def test_put_langfuse_empty_secret_preserves_stored_secret(test_client_and_store):
+    """GIVEN a real secret already stored WHEN saving with an EMPTY secret (e.g. operator only edited
+    the host) THEN the stored secret is preserved — not silently wiped."""
+    api_client, store = test_client_and_store
+    raw_secret = "sk-lf-must-survive"
+    api_client.put("/api/config/langfuse", json=_build_langfuse_payload(secret_key=raw_secret))
+
+    response = api_client.put("/api/config/langfuse", json=_build_langfuse_payload(secret_key=""))
+    assert response.status_code == 200
+    saved = store.get_active_config()
+    assert saved.langfuse.secret_key == raw_secret
+
+
+def test_put_langfuse_new_secret_overwrites_stored_secret(test_client_and_store):
+    """GIVEN a stored secret WHEN saving a genuinely NEW secret THEN it overwrites the old one."""
+    api_client, store = test_client_and_store
+    api_client.put("/api/config/langfuse", json=_build_langfuse_payload(secret_key="sk-lf-old"))
+
+    api_client.put("/api/config/langfuse", json=_build_langfuse_payload(secret_key="sk-lf-brand-new"))
+    saved = store.get_active_config()
+    assert saved.langfuse.secret_key == "sk-lf-brand-new"

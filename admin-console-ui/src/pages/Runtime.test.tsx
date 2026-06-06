@@ -1,8 +1,9 @@
 // Tests for the Runtime page — verifies PO-friendly runtime controls and lifecycle timeline rendering.
 import { describe, it, expect, vi } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import Runtime from './Runtime';
+import { getLangfuseConfig, saveLangfuseConfig } from '../api/client';
 
 vi.mock('../api/client', () => ({
   getAdminConfig: vi.fn().mockResolvedValue({
@@ -140,6 +141,10 @@ vi.mock('../api/client', () => ({
     host: 'https://cloud.langfuse.com',
     dashboardUrl: '',
   }),
+  testLangfuseConnection: vi.fn().mockResolvedValue({
+    success: true,
+    message: 'Connected — Langfuse keys are valid.',
+  }),
 }));
 
 describe('Runtime page', () => {
@@ -173,5 +178,43 @@ describe('Runtime page', () => {
     );
     expect(await screen.findByText('AI Runtime')).toBeInTheDocument();
     expect(await screen.findByLabelText('API Token')).toBeInTheDocument();
+  });
+
+  // Regression for the masked-secret corruption bug: when the server reports a stored secret
+  // (the __KEY_STORED__ sentinel), the field must render blank and saving WITHOUT retyping must
+  // send the sentinel back — never a masked/blank value that would overwrite the real secret.
+  it('preserves a stored Langfuse secret on save without retyping', async () => {
+    vi.mocked(getLangfuseConfig).mockResolvedValueOnce({
+      isEnabled: true,
+      publicKey: 'pk-lf-abc',
+      secretKey: '__KEY_STORED__',
+      host: 'https://cloud.langfuse.com',
+      dashboardUrl: 'https://cloud.langfuse.com/project',
+    });
+    vi.mocked(saveLangfuseConfig).mockResolvedValueOnce({
+      isEnabled: true,
+      publicKey: 'pk-lf-abc',
+      secretKey: '__KEY_STORED__',
+      host: 'https://cloud.langfuse.com',
+      dashboardUrl: 'https://cloud.langfuse.com/project',
+    });
+    render(
+      <MemoryRouter>
+        <Runtime />
+      </MemoryRouter>,
+    );
+    // The secret field renders blank with the "stored" affordance — never the sentinel string.
+    const secretField = (await screen.findByPlaceholderText(
+      'Key stored — type a new value to replace',
+    )) as HTMLInputElement;
+    expect(secretField.value).toBe('');
+
+    fireEvent.click(screen.getByRole('button', { name: /Save & Verify/i }));
+
+    await waitFor(() => {
+      expect(saveLangfuseConfig).toHaveBeenCalledWith(
+        expect.objectContaining({ secretKey: '__KEY_STORED__' }),
+      );
+    });
   });
 });

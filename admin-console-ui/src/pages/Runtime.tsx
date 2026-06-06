@@ -24,6 +24,11 @@ import AiSettingsPanel from '../components/config/AiSettingsPanel';
 
 const SUPPORTED_PLATFORM_OPTIONS: NotificationPlatform[] = ['discord', 'teams', 'slack', 'webex'];
 
+// The sentinel the server echoes back in place of a stored Langfuse secret so the raw key is never
+// sent over the wire. When the field is blank and a key is stored, we send this back on save to mean
+// "keep the existing secret unchanged" — mirroring the AI key handling in AiSettingsPanel.
+const LANGFUSE_SECRET_SENTINEL = '__KEY_STORED__';
+
 const DEFAULT_RUNTIME_CONFIG: RuntimeExperienceConfig = {
   isEnabled: true,
   conversationPolicy: {
@@ -196,6 +201,9 @@ export default function Runtime() {
   const DEFAULT_LANGFUSE: LangfuseConfig = { isEnabled: true, publicKey: '', secretKey: '', host: 'https://cloud.langfuse.com', dashboardUrl: 'https://cloud.langfuse.com' };
   const [langfuseConfig, setLangfuseConfig] = useState<LangfuseConfig>(DEFAULT_LANGFUSE);
   const [isSavingLangfuse, setIsSavingLangfuse] = useState(false);
+  // True when the server holds a Langfuse secret (it echoed the sentinel). The secret field stays
+  // blank in this state; the operator only types here to REPLACE the stored secret.
+  const [hasStoredLangfuseSecret, setHasStoredLangfuseSecret] = useState(false);
   const [langfuseSaveStatus, setLangfuseSaveStatus] = useState<'idle' | 'saved' | 'testing' | 'connected' | 'bad_keys' | 'error'>('idle');
   const [langfuseTestMessage, setLangfuseTestMessage] = useState('');
 
@@ -218,8 +226,13 @@ export default function Runtime() {
       // If no keys are stored yet in the DB the server returns is_enabled=false as its default;
       // that would silently disable Langfuse the first time an operator enters keys and saves.
       // Keep enabled=true when there is nothing stored so new entries default to on.
+      // The server echoes the __KEY_STORED__ sentinel when a secret is stored — render the field
+      // blank in that case (never the sentinel string), and remember a key is stored.
+      const secretIsStored = loadedLangfuse.secretKey === LANGFUSE_SECRET_SENTINEL;
+      setHasStoredLangfuseSecret(secretIsStored);
       setLangfuseConfig({
         ...loadedLangfuse,
+        secretKey: secretIsStored ? '' : loadedLangfuse.secretKey,
         isEnabled: loadedLangfuse.publicKey ? loadedLangfuse.isEnabled : true,
       });
     } catch (runtimeLoadError) {
@@ -250,19 +263,29 @@ export default function Runtime() {
     setLangfuseSaveStatus('idle');
     setLangfuseTestMessage('');
     try {
+      // A secret is effectively present when the operator typed one OR one is already stored.
+      const secretAvailable = Boolean(langfuseConfig.secretKey) || hasStoredLangfuseSecret;
+      // Send the sentinel when the field is blank but a secret is stored — the server treats it as
+      // "preserve the existing secret", so the stored key is never corrupted by a blank/round-trip.
+      const secretToSend = (hasStoredLangfuseSecret && !langfuseConfig.secretKey)
+        ? LANGFUSE_SECRET_SENTINEL
+        : langfuseConfig.secretKey;
       // Auto-enable when keys are present — prevents the common mistake of saving keys
       // with the toggle accidentally left off.
       const configToSave = {
         ...langfuseConfig,
-        isEnabled: (langfuseConfig.publicKey && langfuseConfig.secretKey)
+        secretKey: secretToSend,
+        isEnabled: (langfuseConfig.publicKey && secretAvailable)
           ? true
           : langfuseConfig.isEnabled,
       };
-      setLangfuseConfig(configToSave);
       const saved = await saveLangfuseConfig(configToSave);
-      setLangfuseConfig(saved);
+      // The save response echoes the sentinel when a secret is now stored — keep the field blank.
+      const secretNowStored = saved.secretKey === LANGFUSE_SECRET_SENTINEL;
+      setHasStoredLangfuseSecret(secretNowStored);
+      setLangfuseConfig({ ...saved, secretKey: secretNowStored ? '' : saved.secretKey });
       // Auto-test connectivity after saving so the operator gets immediate feedback.
-      if (langfuseConfig.publicKey && langfuseConfig.secretKey) {
+      if (langfuseConfig.publicKey && secretAvailable) {
         setLangfuseSaveStatus('testing');
         try {
           const result = await testLangfuseConnection();
@@ -630,7 +653,7 @@ export default function Runtime() {
               type="password"
               value={langfuseConfig.secretKey}
               onChange={e => setLangfuseConfig(prev => ({ ...prev, secretKey: e.target.value }))}
-              placeholder={langfuseConfig.secretKey ? '(stored — enter new value to replace)' : 'sk-lf-...'}
+              placeholder={hasStoredLangfuseSecret ? 'Key stored — type a new value to replace' : 'sk-lf-...'}
               disabled={isSavingLangfuse}
             />
           </div>
