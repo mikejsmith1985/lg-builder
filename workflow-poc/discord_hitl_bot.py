@@ -121,6 +121,36 @@ def is_sim_hitl_response_enabled(admin_console_store: Any) -> bool:
         return False
 
 
+def get_sim_hitl_mode(admin_console_store: Any) -> str:
+    """Return the live SimHITL mode from the admin console: 'normal' | 'escalation' | 'all'.
+
+    This is the console's authority over which personas auto-answer (read fresh per checkpoint, like
+    the on/off toggle, so the Runtime dropdown takes effect with no restart — NOT a deploy-time env
+    var). 'escalation' = the TestBot stays silent so the response SLA fires and the workflow escalates
+    to the BossBot. Fails safe to 'normal' (the happy-path default) on any read error."""
+    if admin_console_store is None:
+        return "normal"
+    try:
+        active_config = admin_console_store.get_active_config()
+        if active_config is None or active_config.runtime is None:
+            return "normal"
+        return (active_config.runtime.conversation_policy.sim_hitl_mode or "normal").strip().lower()
+    except Exception:
+        return "normal"
+
+
+def testbot_should_answer(admin_console_store: Any) -> bool:
+    """True when the primary TestBot (Product Owner) should auto-answer: SimHITL on AND mode is not
+    'escalation' (in 'escalation' the TestBot stays silent to force the SLA breach)."""
+    return is_sim_hitl_response_enabled(admin_console_store) and get_sim_hitl_mode(admin_console_store) != "escalation"
+
+
+def bossbot_should_answer(admin_console_store: Any) -> bool:
+    """True when the escalation BossBot should auto-answer: SimHITL on AND mode allows escalation
+    answers ('escalation' or 'all')."""
+    return is_sim_hitl_response_enabled(admin_console_store) and get_sim_hitl_mode(admin_console_store) in ("escalation", "all")
+
+
 # ── PO LLM-answer helpers (pure, unit-testable, no bot runtime required) ─────
 
 
@@ -363,6 +393,10 @@ def _build_discord_client(
         # standard "Stage: `name`" token. Derive the stage from the checkpoint ID
         # so the boss persona can respond to an escalated checkpoint.
         if is_escalation_role and _ESCALATION_ALERT_MARKER in content:
+            # The BossBot only auto-answers escalations when the live console mode allows it
+            # ('escalation' or 'all') — so 'normal' keeps the boss silent.
+            if not bossbot_should_answer(admin_console_store):
+                return
             esc_match = _ESCALATION_CHECKPOINT_PATTERN.search(content)
             if not esc_match:
                 return
@@ -375,9 +409,11 @@ def _build_discord_client(
             return
 
         # ── Standard checkpoint-notification path (DBAI-TestBot) ──────────────
-        # When testbot_responds is False, stay silent so the SLA fires and the
-        # checkpoint escalates to the boss channel for DBAI-BossBot to handle.
-        if not testbot_responds:
+        # Stay silent so the SLA fires and the checkpoint escalates to the boss channel when EITHER
+        # the deploy-time kill switch is off (testbot_responds=False) OR the LIVE console mode is
+        # 'escalation'. The console is authoritative + read fresh, so flipping Runtime → SimHITL mode
+        # to "Escalation" silences the TestBot with no restart (fixes the dropdown being a no-op).
+        if not testbot_responds or not testbot_should_answer(admin_console_store):
             return
 
         is_build_checkpoint = "HITL Checkpoint" in content

@@ -703,9 +703,11 @@ def _is_sim_hitl_intake_enabled() -> bool:
     """
     try:
         from admin_console_store import AdminConsoleStore
-        from discord_hitl_bot import is_sim_hitl_response_enabled
+        from discord_hitl_bot import testbot_should_answer
 
-        return is_sim_hitl_response_enabled(AdminConsoleStore())
+        # testbot_should_answer = SimHITL on AND mode != 'escalation', so an in-process intake gate is
+        # left UNanswered in escalation mode — letting the response SLA fire and the path escalate.
+        return testbot_should_answer(AdminConsoleStore())
     except Exception:
         return False
 
