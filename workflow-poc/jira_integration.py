@@ -143,6 +143,46 @@ class JiraApiClient:
 
         return parsed_response
 
+    def add_comment(self, issue_key: str, comment_body: str) -> None:
+        """Post a visible comment to a Jira issue so the issue narrates workflow progress.
+
+        Used by the Jira<->ServiceNow sync to keep the Jira issue from going stale during a
+        long-running build: each lifecycle transition leaves a human-readable note on the issue.
+        """
+        self._post_json(f"{self.base_url}/rest/api/2/issue/{issue_key}/comment", {"body": comment_body})
+
+    def add_remote_link(self, issue_key: str, link_url: str, link_title: str) -> None:
+        """Attach a remote 'web link' to a Jira issue, pointing back at the originating ServiceNow
+        incident — the reciprocal of the incident's Jira Key field, so the two records cross-reference.
+        """
+        self._post_json(
+            f"{self.base_url}/rest/api/2/issue/{issue_key}/remotelink",
+            {"object": {"url": link_url, "title": link_title}},
+        )
+
+    def _post_json(self, endpoint_url: str, payload: dict[str, Any]) -> None:
+        """POST a JSON body to a Jira endpoint, raising JiraApiError on failure (response ignored)."""
+        http_request = request.Request(
+            endpoint_url,
+            data=json.dumps(payload).encode("utf-8"),
+            headers=self._build_headers(),
+            method="POST",
+        )
+        try:
+            with request.urlopen(http_request, timeout=20):
+                return
+        except error.HTTPError as http_error:
+            failure_body = ""
+            try:
+                failure_body = http_error.read().decode("utf-8", errors="replace")
+            except Exception:
+                pass
+            raise JiraApiError(
+                f"Jira API request failed with status {http_error.code}. Body: {failure_body[:300]}"
+            ) from http_error
+        except error.URLError as url_error:
+            raise JiraApiError(f"Jira API connection failed: {url_error.reason}") from url_error
+
     def get_issue(self, issue_id: str) -> dict[str, Any]:
         """Fetch a single Jira issue by key or numeric ID and return the full parsed response."""
         jira_endpoint_url = f"{self.base_url}/rest/api/2/issue/{issue_id}"

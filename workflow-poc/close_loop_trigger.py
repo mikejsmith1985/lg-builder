@@ -57,9 +57,41 @@ class SQLiteJiraSnowLinkRegistry:
                     snow_table TEXT NOT NULL,
                     is_closed INTEGER NOT NULL DEFAULT 0,
                     created_timestamp TEXT,
-                    closed_timestamp TEXT
+                    closed_timestamp TEXT,
+                    last_synced_status TEXT
                 )
                 """
+            )
+            # Migrate older databases that predate the status-sync column. SQLite has no
+            # "ADD COLUMN IF NOT EXISTS", so add it and ignore the duplicate-column error.
+            try:
+                connection.execute(
+                    f"ALTER TABLE {JIRA_SNOW_LINKS_TABLE_NAME} ADD COLUMN last_synced_status TEXT"
+                )
+            except sqlite3.OperationalError:
+                pass
+            connection.commit()
+
+    def get_last_synced_status(self, jira_issue_key: str) -> str:
+        """Return the Jira status this link was last mirrored to ServiceNow at, or '' if never synced.
+
+        An empty string is the signal that this link has not been processed by the sync trigger yet,
+        which is what triggers the one-time creation linking (set the incident's Jira Key field, add
+        the reciprocal Jira web-link, post the initial 'linked' comments).
+        """
+        with closing(self._connect()) as connection:
+            row = connection.execute(
+                f"SELECT last_synced_status FROM {JIRA_SNOW_LINKS_TABLE_NAME} WHERE jira_issue_key = ?",
+                (jira_issue_key,),
+            ).fetchone()
+        return (row[0] if row and row[0] else "") or ""
+
+    def set_last_synced_status(self, jira_issue_key: str, status_name: str) -> None:
+        """Record the Jira status most recently mirrored to ServiceNow, so we only sync on change."""
+        with closing(self._connect()) as connection:
+            connection.execute(
+                f"UPDATE {JIRA_SNOW_LINKS_TABLE_NAME} SET last_synced_status = ? WHERE jira_issue_key = ?",
+                (status_name, jira_issue_key),
             )
             connection.commit()
 

@@ -1659,6 +1659,26 @@ async def run_continuous_live_runner(
         if _close_step_present:
             logger.info("Close-the-loop trigger active — will close ServiceNow tickets when their Jira issues reach a done status.")
 
+    # Jira<->ServiceNow status sync: keep the two records cross-referenced and the incident narrated
+    # (Jira Key field + reciprocal web link at creation; a progress comment on each Jira status change)
+    # so neither goes stale during a long build. Runs whenever ServiceNow + Jira are both configured,
+    # independent of the close step (closure stays the close-the-loop trigger's job).
+    if _snow_cfg is not None and _jira_cfg is not None:
+        from jira_snow_sync import JiraSnowSyncTrigger
+
+        configured_triggers.append(
+            JiraSnowSyncTrigger(
+                link_registry=jira_snow_link_registry,
+                jira_base_url=_jira_cfg.base_url,
+                jira_username=_jira_cfg.username,
+                jira_api_token=_jira_cfg.api_token,
+                snow_instance_url=_snow_cfg.instance_url,
+                snow_username=_snow_cfg.username,
+                snow_password=_snow_cfg.password,
+            )
+        )
+        logger.info("Jira<->ServiceNow sync trigger active — incident Jira Key + progress comments will be kept in sync.")
+
     print(
         f"Continuous live runner started (poll_interval_seconds={effective_poll_interval}, "
         f"human_wait_timeout_seconds={effective_human_timeout}, "
