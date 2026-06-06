@@ -599,7 +599,15 @@ function EventTable({
                 {formatDate(event.createdAt)}
               </td>
               <td className="px-6 py-4 whitespace-nowrap">
-                <StatusBadge status={event.status} />
+                <div className="flex items-center gap-1.5">
+                  <StatusBadge status={event.status} />
+                  {event.payload.escalationState === 'escalated' && (
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-semibold bg-orange-500/10 text-orange-400 border border-orange-500/40">
+                      <span className="w-1 h-1 bg-orange-400 rounded-full animate-pulse" />
+                      Escalated
+                    </span>
+                  )}
+                </div>
               </td>
               {(showReviewButton || showReopenButton) && (
                 <td className="px-6 py-4 whitespace-nowrap">

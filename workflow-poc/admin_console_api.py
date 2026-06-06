@@ -3325,8 +3325,13 @@ def _derive_overall_status(
     build: Any | None,
     prod: Any | None,
     has_pending_hitl: bool,
+    is_escalated: bool = False,
 ) -> str:
     """Derive a single overall status string for the work item."""
+    # An escalated checkpoint is still pending, but the response SLA breached and it went to senior
+    # review — surface that distinctly so the UI shows "Escalated" rather than plain pending.
+    if is_escalated:
+        return "escalated"
     if has_pending_hitl:
         return "pending_hitl"
     if prod is not None:
@@ -3381,10 +3386,15 @@ def _aggregate_pipeline_work_items(store: "AdminConsoleStore") -> list[PipelineW
     build_by_jira: dict[str, Any] = {b.jira_issue_id: b for b in all_build_runs}
     prod_by_build: dict[str, Any] = {p.build_run_id: p for p in all_production_runs}
     pending_ticket_ids: set[str] = set()
+    escalated_ticket_ids: set[str] = set()
     for stop_event in pending_stop_events:
         ticket_id = str(stop_event.workflow_name or "").split(" — ")[0].strip()
         if ticket_id:
             pending_ticket_ids.add(ticket_id)
+            # The SLA escalation sweep stamps escalation_state on the stop event payload; surface it
+            # so an escalated checkpoint reads as "Escalated", not plain pending.
+            if str((stop_event.payload or {}).get("escalation_state") or "").lower() == "escalated":
+                escalated_ticket_ids.add(ticket_id)
 
     entries_by_ticket: dict[str, list[Any]] = {}
     for entry in all_log_entries:
@@ -3407,6 +3417,7 @@ def _aggregate_pipeline_work_items(store: "AdminConsoleStore") -> list[PipelineW
         build = build_by_ticket.get(ticket_id) or build_by_jira.get(ticket_id)
         prod = prod_by_build.get(build.build_run_id) if build else None
         has_pending_hitl = ticket_id in pending_ticket_ids
+        is_escalated = ticket_id in escalated_ticket_ids
 
         title_entry = next(
             (e for e in sorted_entries if e.event_type == "workflow_started"), None
@@ -3440,7 +3451,7 @@ def _aggregate_pipeline_work_items(store: "AdminConsoleStore") -> list[PipelineW
             events.extend(_production_state_events(prod))
         events.sort(key=lambda ev: ev.timestamp)
 
-        overall_status = _derive_overall_status(sorted_entries, build, prod, has_pending_hitl)
+        overall_status = _derive_overall_status(sorted_entries, build, prod, has_pending_hitl, is_escalated)
         has_defect = bool(prod and prod.defects_detected)
 
         work_items.append(PipelineWorkItemResponse(

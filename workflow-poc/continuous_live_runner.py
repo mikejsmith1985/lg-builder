@@ -1788,6 +1788,13 @@ async def run_continuous_live_runner(
                     )
                     for escalated_id in escalated_ids:
                         logger.info("SLA tier-1 escalation fired for checkpoint %s.", escalated_id)
+                        # Mirror the escalation onto the admin-console stop event (DB) so the Pipeline /
+                        # Review Queue show it as escalated, not plain pending (the sweep above only
+                        # stamps the checkpoint file).
+                        try:
+                            execution_log_store.mark_stop_event_escalated(escalated_id)
+                        except Exception as stop_mark_error:
+                            logger.debug("Could not mark stop event escalated for %s: %s", escalated_id, stop_mark_error)
                         try:
                             escalation_notifier.notify_checkpoint_escalated(
                                 checkpoint_id=escalated_id,

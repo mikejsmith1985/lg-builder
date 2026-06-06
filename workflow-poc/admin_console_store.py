@@ -828,6 +828,36 @@ class AdminConsoleStore:
             database_connection.commit()
         return cursor.rowcount > 0
 
+    def mark_stop_event_escalated(self, checkpoint_id: str) -> bool:
+        """Mark the pending stop event for a checkpoint as escalated (payload.escalation_state).
+
+        The SLA escalation sweep stamps the checkpoint FILE; this mirrors that onto the admin-console
+        stop event (DB) that the Pipeline / Review Queue read, so an escalated checkpoint surfaces as
+        'Escalated — senior review' in the UI instead of plain pending. Idempotent. Returns True when
+        a matching pending stop event was updated.
+        """
+        if not checkpoint_id:
+            return False
+        for stop_event in self.list_pending_stop_events():
+            if stop_event.checkpoint_id != checkpoint_id:
+                continue
+            updated_payload = dict(stop_event.payload)
+            if updated_payload.get("escalation_state") == "escalated":
+                return True  # already escalated — idempotent
+            updated_payload["escalation_state"] = "escalated"
+            full_record = stop_event.to_dict()
+            full_record["payload"] = updated_payload
+            serialized_payload = json.dumps(full_record, indent=2, sort_keys=True)
+            now_iso = datetime.now(timezone.utc).isoformat()
+            with closing(sqlite3.connect(self.database_path)) as database_connection:
+                cursor = database_connection.execute(
+                    "UPDATE workflow_stop_events SET payload_json = ?, updated_at = ? WHERE stop_event_id = ?",
+                    (serialized_payload, now_iso, stop_event.stop_event_id),
+                )
+                database_connection.commit()
+            return cursor.rowcount > 0
+        return False
+
     # ── Execution log methods ─────────────────────────────────────────────────
 
     def record_execution_log_entry(self, entry: WorkflowExecutionLogEntry) -> None:

@@ -466,6 +466,7 @@ export interface PipelineEvent {
 export type PipelineWorkItemStatus =
   | 'intake'
   | 'pending_hitl'
+  | 'escalated'
   | 'building'
   | 'deploying'
   | 'in_production'

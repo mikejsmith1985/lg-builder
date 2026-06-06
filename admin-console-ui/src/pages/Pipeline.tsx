@@ -21,6 +21,7 @@ const FILTERS: { key: FilterKey; label: string }[] = [
 const OVERALL_STATUS_BADGE: Record<PipelineWorkItemStatus, string> = {
   intake: 'bg-gray-400/10 text-gray-400 border border-gray-400/30',
   pending_hitl: 'bg-amber-400/10 text-amber-400 border border-amber-400/30',
+  escalated: 'bg-orange-500/10 text-orange-400 border border-orange-500/40',
   building: 'bg-blue-400/10 text-blue-400 border border-blue-400/30',
   deploying: 'bg-cyan-400/10 text-cyan-400 border border-cyan-400/30',
   in_production: 'bg-indigo-400/10 text-indigo-400 border border-indigo-400/30',
@@ -31,6 +32,7 @@ const OVERALL_STATUS_BADGE: Record<PipelineWorkItemStatus, string> = {
 const OVERALL_STATUS_LABEL: Record<PipelineWorkItemStatus, string> = {
   intake: 'Intake',
   pending_hitl: 'Pending HITL',
+  escalated: 'Escalated — senior review',
   building: 'Building',
   deploying: 'Deploying',
   in_production: 'In Production',
@@ -87,6 +89,9 @@ function StatusBadge({ status, pulsing }: StatusBadgeProps) {
     <span className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-xs font-semibold ${cls}`}>
       {pulsing && status === 'pending_hitl' && (
         <span className="w-1.5 h-1.5 rounded-full bg-amber-400 animate-pulse" />
+      )}
+      {pulsing && status === 'escalated' && (
+        <span className="w-1.5 h-1.5 rounded-full bg-orange-400 animate-pulse" />
       )}
       {OVERALL_STATUS_LABEL[status] ?? status}
     </span>
@@ -146,7 +151,7 @@ function WorkItemCard({ item }: WorkItemCardProps) {
                 📋 {item.ticketId}
               </span>
               <StatusBadge status={item.overallStatus} pulsing />
-              {item.hasPendingHitl && item.overallStatus !== 'pending_hitl' && (
+              {item.hasPendingHitl && item.overallStatus !== 'pending_hitl' && item.overallStatus !== 'escalated' && (
                 <span className="px-2 py-0.5 rounded-full text-xs font-semibold bg-amber-400/10 text-amber-400 border border-amber-400/30">
                   HITL
                 </span>
