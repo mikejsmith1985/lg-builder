@@ -1010,6 +1010,14 @@ export async function testJiraConnection(): Promise<ConnectionTestResult> {
   return mapConnectionTestFromApi(response.data);
 }
 
+/** Tests the GitHub PR-detection credentials (repo + token) with an authenticated repo read */
+export async function testGitHubPrConnection(): Promise<ConnectionTestResult> {
+  const response = await httpClient.post<Record<string, unknown>>(
+    '/config/test-github-pr',
+  );
+  return mapConnectionTestFromApi(response.data);
+}
+
 /** Sends a test message to the named notification channel */
 export async function testNotificationChannel(
   channelName: string,

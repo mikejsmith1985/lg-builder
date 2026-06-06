@@ -812,6 +812,14 @@ def test_test_github_connection_returns_400_when_not_configured(test_client_and_
     assert response.status_code == 400
 
 
+def test_test_github_pr_connection_returns_400_when_not_configured(test_client_and_store):
+    """GIVEN no GitHub PR-detection repo/token saved WHEN testing THEN a clear 400 is returned."""
+    api_client, _ = test_client_and_store
+    response = api_client.post("/api/config/test-github-pr")
+    assert response.status_code == 400
+    assert "GitHub" in response.json()["detail"]
+
+
 def test_put_runtime_config_saves_runtime_policy(test_client_and_store):
     """GIVEN a valid runtime payload WHEN saving THEN runtime values are returned as persisted."""
     api_client, _ = test_client_and_store

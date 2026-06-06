@@ -4,7 +4,7 @@
 // page rather than buried in the Build Pipeline view, since it is a connection credential.
 
 import { useEffect, useState } from 'react';
-import { getBuildWorkflowConfig, saveBuildWorkflowConfig } from '../../api/client';
+import { getBuildWorkflowConfig, saveBuildWorkflowConfig, testGitHubPrConnection } from '../../api/client';
 import type { BuildWorkflowConfig } from '../../types';
 import PasswordInput from '../PasswordInput';
 
@@ -66,6 +66,8 @@ export default function GitHubConfigSection() {
   const [config, setConfig] = useState<BuildWorkflowConfig | null>(null);
   const [isSaving, setIsSaving] = useState(false);
   const [saveResult, setSaveResult] = useState<'saved' | string | null>(null);
+  const [isTesting, setIsTesting] = useState(false);
+  const [testResult, setTestResult] = useState<{ success: boolean; message: string } | null>(null);
 
   useEffect(() => {
     void getBuildWorkflowConfig().then(setConfig).catch(() => null);
@@ -79,6 +81,7 @@ export default function GitHubConfigSection() {
     if (!config) return;
     setIsSaving(true);
     setSaveResult(null);
+    setTestResult(null);
     try {
       const saved = await saveBuildWorkflowConfig(config);
       setConfig(saved);
@@ -91,6 +94,19 @@ export default function GitHubConfigSection() {
     }
   }
 
+  async function handleTest() {
+    setIsTesting(true);
+    setTestResult(null);
+    try {
+      // Tests the SAVED repo + token via an authenticated GitHub repo read — save first to test edits.
+      setTestResult(await testGitHubPrConnection());
+    } catch (err) {
+      setTestResult({ success: false, message: err instanceof Error ? err.message : 'Test failed.' });
+    } finally {
+      setIsTesting(false);
+    }
+  }
+
   return (
     <div className="bg-gray-50 dark:bg-gray-800/30 border border-gray-200 dark:border-gray-800 rounded-xl p-5">
       <div className="mb-4">
@@ -100,7 +116,7 @@ export default function GitHubConfigSection() {
       {config && (
         <div className="space-y-5">
           <GitHubConfigFields config={config} onChange={handleChange} />
-          <div className="flex items-center gap-4">
+          <div className="flex items-center gap-4 flex-wrap">
             <button
               type="button"
               onClick={() => void handleSave()}
@@ -109,9 +125,22 @@ export default function GitHubConfigSection() {
             >
               {isSaving ? 'Saving…' : 'Save GitHub Config'}
             </button>
+            <button
+              type="button"
+              onClick={() => void handleTest()}
+              disabled={isTesting || isSaving}
+              className="px-4 py-2 text-sm font-medium rounded-lg border border-gray-300 dark:border-gray-700 text-gray-700 dark:text-gray-200 hover:bg-gray-100 dark:hover:bg-gray-800 disabled:opacity-50 transition-colors"
+            >
+              {isTesting ? 'Testing…' : 'Test Connection'}
+            </button>
             {saveResult === 'saved' && <span className="text-sm text-emerald-400">Saved</span>}
             {saveResult !== null && saveResult !== 'saved' && (
               <span className="text-sm text-rose-400">{saveResult}</span>
+            )}
+            {testResult !== null && (
+              <span className={`text-sm ${testResult.success ? 'text-emerald-400' : 'text-rose-400'}`}>
+                {testResult.success ? '✓ ' : '✗ '}{testResult.message}
+              </span>
             )}
           </div>
         </div>

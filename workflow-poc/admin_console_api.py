@@ -731,6 +731,35 @@ def _ping_url(
         return False, f"Connection failed: {type(connectivity_error).__name__}: {connectivity_error}", None
 
 
+def _authenticated_check(
+    target_url: str,
+    headers: dict[str, str],
+    timeout_seconds: int = CONNECTIVITY_TEST_TIMEOUT_SECONDS,
+) -> tuple[bool, str, int | None]:
+    """Make an AUTHENTICATED GET and report whether the credentials actually work.
+
+    Unlike _ping_url (which treats any HTTP response — including 401 — as "reachable"), this
+    distinguishes auth failures: a 401/403 means the credentials are wrong and the test FAILS, so a
+    misconfigured connection can't show a misleading green "Connected". Returns
+    (is_ok, status_message, http_status_code).
+    """
+    http_request = urllib.request.Request(target_url, headers=headers, method="GET")
+    try:
+        with urllib.request.urlopen(http_request, timeout=timeout_seconds) as http_response:
+            return True, f"Authenticated successfully (HTTP {http_response.status}).", http_response.status
+    except urllib.error.HTTPError as http_error:
+        if http_error.code in (401, 403):
+            return (
+                False,
+                f"Authentication failed (HTTP {http_error.code}) — the stored credentials were rejected. "
+                "Re-enter and save valid credentials.",
+                http_error.code,
+            )
+        return False, f"Server reachable but returned HTTP {http_error.code}.", http_error.code
+    except Exception as connectivity_error:
+        return False, f"Connection failed: {type(connectivity_error).__name__}: {connectivity_error}", None
+
+
 # ── AI provider connection test helpers ───────────────────────────────────────
 
 # Version-qualifier suffixes that providers append to their model names (e.g. "preview",
@@ -2390,10 +2419,11 @@ async def remove_notification_channel(channel_name: str, store: StoreDep) -> Non
 @app.post("/api/config/test-servicenow", response_model=ConnectionTestResponse)
 async def test_servicenow_connection(store: StoreDep) -> ConnectionTestResponse:
     """
-    Ping the configured ServiceNow instance URL to verify network connectivity.
+    Verify the configured ServiceNow connection by making an AUTHENTICATED read.
 
-    Returns 400 if ServiceNow settings have not been saved yet.
-    HTTP error codes (e.g. 401 Unauthorized) still count as reachable — the server responded.
+    Returns 400 if ServiceNow settings have not been saved yet. A 401/403 means the stored
+    credentials are invalid and the test FAILS (so a broken connection cannot show a misleading
+    "Connected" — the previous URL-only ping did, which hid auth failures from the operator).
     """
     logger.info("POST /api/config/test-servicenow")
     active_config = store.get_active_config()
@@ -2402,7 +2432,16 @@ async def test_servicenow_connection(store: StoreDep) -> ConnectionTestResponse:
             status_code=400,
             detail="No ServiceNow configuration found. Save ServiceNow settings first.",
         )
-    is_reachable, status_message, http_status_code = _ping_url(active_config.servicenow.instance_url)
+    servicenow = active_config.servicenow
+    # Authenticated read of a trivial record set — proves the credentials work, not just the URL.
+    credentials = base64.b64encode(
+        f"{servicenow.username}:{servicenow.password}".encode()
+    ).decode()
+    probe_url = f"{servicenow.instance_url.rstrip('/')}/api/now/table/incident?sysparm_limit=1"
+    is_reachable, status_message, http_status_code = _authenticated_check(
+        probe_url,
+        {"Authorization": f"Basic {credentials}", "Accept": "application/json"},
+    )
     return ConnectionTestResponse(
         is_reachable=is_reachable,
         status_message=status_message,
@@ -2536,6 +2575,40 @@ async def test_github_connection(store: StoreDep) -> ConnectionTestResponse:
         is_reachable=is_reachable,
         status_message=status_message,
         http_status_code=None,
+    )
+
+
+@app.post("/api/config/test-github-pr", response_model=ConnectionTestResponse)
+async def test_github_pr_connection(store: StoreDep) -> ConnectionTestResponse:
+    """Verify the GitHub PR-detection credentials (repo + personal access token) with an AUTHENTICATED
+    read of the repository.
+
+    This is the GitHub configuration surfaced on the Config → GitHub tab (auto-detect PRs by branch
+    name). Returns 400 when the repo or token has not been saved yet; a 401/403 means the token is
+    invalid so the test FAILS (no misleading "Connected").
+    """
+    logger.info("POST /api/config/test-github-pr")
+    build_config = store.get_build_workflow_config()
+    repo = (build_config.github_repo_url or "").strip()
+    token = (build_config.github_api_token or "").strip()
+    if not repo or not token:
+        raise HTTPException(
+            status_code=400,
+            detail="No GitHub PR-detection configuration found. Save the repository and a personal access token first.",
+        )
+    probe_url = f"https://api.github.com/repos/{repo}"
+    is_reachable, status_message, http_status_code = _authenticated_check(
+        probe_url,
+        {
+            "Authorization": f"Bearer {token}",
+            "Accept": "application/vnd.github+json",
+            "User-Agent": "dbai-admin-console",
+        },
+    )
+    return ConnectionTestResponse(
+        is_reachable=is_reachable,
+        status_message=status_message,
+        http_status_code=http_status_code,
     )
 
 

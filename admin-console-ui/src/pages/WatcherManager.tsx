@@ -579,7 +579,7 @@ function RunnerTab({ initialConfig, isSaving, onSave }: RunnerTabProps) {
           <div>
             <label htmlFor="runner-poll-interval" className="block text-xs font-medium text-gray-400 mb-1.5 flex items-center">
               Poll Interval (seconds)
-              <InfoTip tip="How often the system checks ServiceNow for new tickets. Lower = faster but uses more computer power. 15 seconds is a good starting point." />
+              <InfoTip tip="How often the runner wakes each cycle to advance work — resume HITL-answered runs and run the background watchers (production monitoring, close-the-loop, Jira↔ServiceNow sync). New-ticket intake is event-driven (push), so this no longer polls ServiceNow for new tickets. 15 seconds is a good default; lower = faster but uses more compute." />
             </label>
             <DarkInput
               id="runner-poll-interval"
@@ -590,7 +590,7 @@ function RunnerTab({ initialConfig, isSaving, onSave }: RunnerTabProps) {
               onChange={(e) => handleFieldChange('pollIntervalSeconds', Number(e.target.value))}
               disabled={isSaving}
             />
-            <p className="mt-1 text-xs text-gray-500">How often the runner checks ServiceNow for new tickets (minimum 5s)</p>
+            <p className="mt-1 text-xs text-gray-500">Runner cycle cadence — resumes answered runs and runs the background watchers. Intake arrives by push, not polling (minimum 5s).</p>
           </div>
           <div>
             <label htmlFor="runner-human-timeout" className="block text-xs font-medium text-gray-400 mb-1.5 flex items-center">

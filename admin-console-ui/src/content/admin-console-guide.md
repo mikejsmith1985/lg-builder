@@ -16,18 +16,22 @@ configuration surface, and how the system is deployed.
 ## 1. What the Admin Console is
 
 The Admin Console is a React single-page app (Vite) backed by a FastAPI service
-(`admin_console_api.py`) and a SQLite store. It is the operator surface for three
-chained AI workflows:
+(`admin_console_api.py`) and a SQLite store. It is the operator surface for the
+SDLC workflow (Intake → Build → Deploy) plus a standalone production monitoring
+watcher:
 
 | Workflow | What it does | Driven by |
 |----------|--------------|-----------|
 | **Intake** | Normalizes a raw ServiceNow incident, validates it against a Definition of Ready (DoR), asks the Product Owner clarifying questions when needed, and creates a developer-ready Jira issue. | `continuous_live_runner.py` |
-| **Build** | Assigns a developer, generates an AI implementation plan, pauses for a developer PR and a PR review, then merges and deploys the artifact. | `build_workflow_runner.py` |
-| **Production** | Pauses for human production verification, scans the live deployment for defects via a monitoring provider (including retry logic to catch late-ingesting telemetry), and — on a detected defect — spawns a bug-fix intake so the loop closes itself. | `production_workflow_runner.py` |
+| **Build** | Assigns a developer, generates an AI implementation plan, pauses for a developer PR and a PR review, then merges and deploys the artifact. **Deploy is the workflow's deterministic terminal** — the Jira issue is moved to Done and the originating ServiceNow ticket is closed. | `build_workflow_runner.py` |
+| **Production monitoring** (watcher, not a chained workflow) | Continuously scans the live deployment for defects via a monitoring provider (Azure App Insights, or a simulator) and, on a detected defect, **raises a new ServiceNow incident** — which re-enters Intake as its own bounded run. A production defect is just another intake; it is not part of the original ticket's lifecycle. | `production_monitoring_trigger.py` (hosted by `continuous_live_runner.py`) |
 
-The workflows run as independent background runners that poll the same SQLite
-store the console reads and writes. The console never blocks the runners; it
-configures them, surfaces their state, and resolves their HITL checkpoints.
+Intake is **event-driven**: a ServiceNow Business Rule pushes new incidents to an
+in-process receiver (no polling for new tickets). The runner additionally hosts
+background watchers — production monitoring, close-the-loop ticket closure, and
+Jira↔ServiceNow sync — which it advances on each cycle, and it resumes any
+HITL-answered runs. The console never blocks the runners; it configures them,
+surfaces their state, and resolves their HITL checkpoints.
 
 ### The big picture
 
@@ -229,10 +233,13 @@ Saved via `PUT /api/config/runtime` and `PUT /api/config/langfuse`.
 
 Integration configuration, organized into tabs:
 
-- **ServiceNow** — instance URL, credentials, the incident query filter, poll
-  limit, field mappings (title, description, requester role fields), and writeback
-  settings. "Test connection" validates live. Every field has an ⓘ tooltip
-  explaining it in plain English.
+- **ServiceNow** — instance URL, credentials, the incident query filter, field
+  mappings (title, description, requester role fields), and writeback settings.
+  New incidents arrive by **push** (a ServiceNow Business Rule webhook), so there is
+  no new-ticket polling. **"Test connection" does an authenticated read** — a wrong
+  username/password fails the test (it no longer just pings the URL), so bad
+  credentials surface here instead of as a later 502 when creating an incident.
+  Every field has an ⓘ tooltip explaining it in plain English.
 - **Jira** — base URL, account email, API token, and **project key** (e.g.
   `SBRO`). The Admin Console is the source of truth for the project key.
 - **AI** — the AI provider, model (loaded live), API key, integration mode,
@@ -241,11 +248,15 @@ Integration configuration, organized into tabs:
 - **GitHub** — repository (`owner/repo`), Personal Access Token (stored masked),
   and branch pattern (default: `{jira_id}`). Once saved, the build runner polls
   GitHub every ~15 s and auto-advances the build when a matching PR is found. This
-  is the **read-only** PR-detection integration. The separate App-authenticated **write**
-  connector (for Create/Writeback/Close → GitHub actions) is part of the stored Playbook #1
+  is the **read-only** PR-detection integration. **"Test connection"** does an
+  authenticated read of the repository with the token, so an invalid token or repo
+  fails the test. The separate App-authenticated **write** connector (for
+  Create/Writeback/Close → GitHub actions) is part of the stored Playbook #1
   configuration, authored as part of the playbook rather than in a standalone form.
-- **Test** — one-click **Run Ready Path Test** and **Run HITL Path Test** buttons
-  that create tagged demo incidents (`POST /api/test/live-scenarios/...`).
+- **Test** — one-click **Run Ready Path Test**, **Run HITL Path Test**, and **Run
+  Escalation Path Test** buttons that create tagged demo ServiceNow incidents
+  (`POST /api/test/live-scenarios/...`). These need valid ServiceNow credentials —
+  if they return a 502 with an auth error, fix the ServiceNow credentials first.
 
 ### The SDLC workflow — "Playbook #1"
 
@@ -392,7 +403,8 @@ together — the same runner drives the offline trace here and the live flow in 
 ### Agents (`/agents`)
 
 The workforce. Agents are the single-purpose units the Supervisor routes work to —
-**watchers** (always-on event sources like the ServiceNow poller) and **workers**
+**watchers** (always-on event sources like the production monitoring watcher that raises a
+ServiceNow incident on a detected defect) and **workers**
 (summoned on demand, like the Definition-of-Ready validator). This one screen serves both
 audiences: a business **card** view (name, what it does, connectors, inputs/outputs) and a
 **Raw** toggle showing the exact underlying record.
