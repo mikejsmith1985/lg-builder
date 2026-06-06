@@ -64,6 +64,7 @@ from admin_console_api_models import (
     ServiceNowCloseConfigResponse,
     ServiceNowConfigRequest,
     ServiceNowConfigResponse,
+    ServiceNowProvisionPushRequest,
     ServiceNowFieldOptionResponse,
     ServiceNowIssueTypeResponse,
     SetupConfigureLLMRequest,
@@ -2447,6 +2448,40 @@ async def test_servicenow_connection(store: StoreDep) -> ConnectionTestResponse:
         status_message=status_message,
         http_status_code=http_status_code,
     )
+
+
+@app.post("/api/config/servicenow/provision-push", response_model=ConnectionTestResponse)
+async def provision_servicenow_push(
+    request: ServiceNowProvisionPushRequest, store: StoreDep
+) -> ConnectionTestResponse:
+    """Create/update the ServiceNow Business Rule that pushes new incidents to the intake webhook.
+
+    Self-provisioning the push integration so operators don't hand-build the rule in ServiceNow.
+    Uses the saved ServiceNow credentials (must be ADMIN to write sys_script) and webhook secret;
+    the browser supplies the public receiver URL. Returns 400 when ServiceNow or the webhook secret
+    isn't configured yet.
+    """
+    logger.info("POST /api/config/servicenow/provision-push")
+    active_config = store.get_active_config()
+    if active_config is None or active_config.servicenow is None or not active_config.servicenow.instance_url:
+        raise HTTPException(status_code=400, detail="No ServiceNow configuration found. Save ServiceNow settings first.")
+    servicenow = active_config.servicenow
+    webhook_secret = (servicenow.webhook_secret or "").strip()
+    if not webhook_secret:
+        raise HTTPException(
+            status_code=400,
+            detail="No ServiceNow webhook secret is configured, so the push can't be signed. Set a webhook secret first.",
+        )
+    from servicenow_provisioning import provision_push_business_rule
+
+    is_ok, status_message = provision_push_business_rule(
+        instance_url=servicenow.instance_url,
+        username=servicenow.username,
+        password=servicenow.password,
+        webhook_url=request.webhook_url.strip(),
+        webhook_secret=webhook_secret,
+    )
+    return ConnectionTestResponse(is_reachable=is_ok, status_message=status_message, http_status_code=None)
 
 
 @app.get("/api/runtime/status", response_model=RuntimeStatusResponse)

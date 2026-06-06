@@ -1002,6 +1002,16 @@ export async function testServiceNowConnection(): Promise<ConnectionTestResult> 
   return mapConnectionTestFromApi(response.data);
 }
 
+/** Provisions (creates/updates) the ServiceNow Business Rule that pushes incidents to our webhook.
+ * webhookUrl is this app's public /api/webhooks/servicenow URL (from window.location.origin). */
+export async function provisionServiceNowPush(webhookUrl: string): Promise<ConnectionTestResult> {
+  const response = await httpClient.post<Record<string, unknown>>(
+    '/config/servicenow/provision-push',
+    { webhook_url: webhookUrl },
+  );
+  return mapConnectionTestFromApi(response.data);
+}
+
 /** Tests the Jira connection using the currently saved credentials */
 export async function testJiraConnection(): Promise<ConnectionTestResult> {
   const response = await httpClient.post<Record<string, unknown>>(

@@ -368,6 +368,20 @@ class GitHubConfigResponse(BaseModel):
 # ── Langfuse observability request / response models ─────────────────────────
 
 
+class ServiceNowProvisionPushRequest(BaseModel):
+    """Inbound payload for self-provisioning the ServiceNow push Business Rule.
+
+    The webhook_url is supplied by the browser (window.location.origin + the receiver path) so the
+    backend embeds the operator's own public URL in the ServiceNow Business Rule it creates.
+    """
+
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    webhook_url: str = Field(
+        ..., min_length=8, description="Public URL of the /api/webhooks/servicenow receiver to push incidents to."
+    )
+
+
 class LangfuseConfigRequest(BaseModel):
     """Inbound payload for saving Langfuse LLM observability credentials."""
 

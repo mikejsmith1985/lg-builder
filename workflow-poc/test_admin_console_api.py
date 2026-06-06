@@ -939,6 +939,17 @@ def test_test_servicenow_with_saved_config_returns_connection_result(test_client
     assert "status_message" in result
 
 
+def test_provision_servicenow_push_returns_400_when_not_configured(test_client_and_store):
+    """GIVEN no ServiceNow config saved WHEN provisioning the push rule THEN a clear 400 is returned."""
+    api_client, _ = test_client_and_store
+    response = api_client.post(
+        "/api/config/servicenow/provision-push",
+        json={"webhook_url": "https://app.example.com/api/webhooks/servicenow"},
+    )
+    assert response.status_code == 400
+    assert "ServiceNow" in response.json()["detail"]
+
+
 def test_test_jira_without_saved_config_returns_400(test_client_and_store):
     """GIVEN no Jira config saved WHEN testing connection THEN 400 is returned."""
     api_client, _ = test_client_and_store

@@ -8,6 +8,7 @@ import {
   saveJiraConfig,
   saveRunnerConfig,
   testServiceNowConnection,
+  provisionServiceNowPush,
   testJiraConnection,
   createLiveScenarioIncident,
   getStopEvents,
@@ -149,6 +150,8 @@ function ServiceNowTab({ initialConfig, isSaving, onSave }: ServiceNowTabProps) 
   const [isTesting, setIsTesting] = useState(false);
   const [testResult, setTestResult] = useState<{ success: boolean; message: string } | null>(null);
   const [saveSuccessMessage, setSaveSuccessMessage] = useState<string | null>(null);
+  const [isProvisioning, setIsProvisioning] = useState(false);
+  const [provisionResult, setProvisionResult] = useState<{ success: boolean; message: string } | null>(null);
 
   useEffect(() => {
     if (initialConfig) setFormValues(initialConfig);
@@ -169,6 +172,21 @@ function ServiceNowTab({ initialConfig, isSaving, onSave }: ServiceNowTabProps) 
       setTestResult({ success: false, message: 'Connection test failed — check server logs.' });
     } finally {
       setIsTesting(false);
+    }
+  };
+
+  const handleProvisionPush = async () => {
+    setIsProvisioning(true);
+    setProvisionResult(null);
+    try {
+      // Tell ServiceNow to push new incidents to THIS app's receiver. Uses the saved credentials
+      // (must be admin) + webhook secret; we pass our own public receiver URL.
+      const webhookUrl = `${window.location.origin}/api/webhooks/servicenow`;
+      setProvisionResult(await provisionServiceNowPush(webhookUrl));
+    } catch {
+      setProvisionResult({ success: false, message: 'Setup failed — check server logs.' });
+    } finally {
+      setIsProvisioning(false);
     }
   };
 
@@ -318,9 +336,23 @@ function ServiceNowTab({ initialConfig, isSaving, onSave }: ServiceNowTabProps) 
         >
           {isTesting ? 'Testing...' : 'Test Connection'}
         </button>
+        <button
+          type="button"
+          onClick={handleProvisionPush}
+          disabled={isProvisioning || isSaving}
+          title="Creates/updates a Business Rule in ServiceNow so new incidents push to this app automatically — no manual ServiceNow setup. Requires admin ServiceNow credentials."
+          className="bg-gray-800 hover:bg-gray-700 border border-gray-300 dark:border-gray-700 text-gray-200 px-5 py-2 rounded-lg text-sm font-medium transition-colors disabled:opacity-50"
+        >
+          {isProvisioning ? 'Setting up…' : 'Set up push in ServiceNow'}
+        </button>
         {testResult && (
           <span className={`text-sm font-medium ${testResult.success ? 'text-emerald-400' : 'text-rose-400'}`}>
             {testResult.success ? '✓' : '✗'} {testResult.message}
+          </span>
+        )}
+        {provisionResult && (
+          <span className={`text-sm font-medium ${provisionResult.success ? 'text-emerald-400' : 'text-rose-400'}`}>
+            {provisionResult.success ? '✓' : '✗'} {provisionResult.message}
           </span>
         )}
         {saveSuccessMessage && (
