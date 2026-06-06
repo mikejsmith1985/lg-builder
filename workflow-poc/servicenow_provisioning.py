@@ -38,8 +38,10 @@ def build_business_rule_script(webhook_url: str, webhook_secret: str) -> str:
     It POSTs ``{number, sys_id}`` to ``webhook_url`` with an ``X-DBAI-Signature`` header equal to
     ``base64(HMAC_SHA256(secret, body))`` — exactly what ``servicenow_webhook.verify_servicenow_signature``
     accepts. ``GlideCertificateEncryption.generateMac`` takes a base64-encoded key and returns the
-    base64 MAC; ``gs.base64Encode(secret)`` makes the key the raw secret bytes, matching the receiver,
-    which uses the secret's UTF-8 bytes as the HMAC key. The values are embedded as JSON string
+    base64 MAC; ``GlideStringUtil.base64Encode(secret)`` makes the key the raw secret bytes, matching
+    the receiver, which uses the secret's UTF-8 bytes as the HMAC key. (Use GlideStringUtil, NOT
+    ``gs.base64Encode`` — the latter produced a different encoding and the receiver rejected the
+    signature with 401; verified live against dev275188.) The values are embedded as JSON string
     literals so quotes/specials in the secret or URL can't break the script.
     """
     return (
@@ -48,7 +50,7 @@ def build_business_rule_script(webhook_url: str, webhook_secret: str) -> str:
         "        var payload = JSON.stringify({ number: current.getValue('number'), "
         "sys_id: current.getValue('sys_id') });\n"
         f"        var mac = new GlideCertificateEncryption().generateMac("
-        f"gs.base64Encode({json.dumps(webhook_secret)}), 'HmacSHA256', payload);\n"
+        f"GlideStringUtil.base64Encode({json.dumps(webhook_secret)}), 'HmacSHA256', payload);\n"
         "        var request = new sn_ws.RESTMessageV2();\n"
         f"        request.setEndpoint({json.dumps(webhook_url)});\n"
         "        request.setHttpMethod('POST');\n"

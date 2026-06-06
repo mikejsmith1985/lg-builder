@@ -21,6 +21,10 @@ def test_script_embeds_url_secret_signature_and_hmac():
     assert "sk-lf-secret-123" in script
     assert prov.SIGNATURE_HEADER in script
     assert "generateMac" in script  # native HMAC the receiver verifies
+    # Must use GlideStringUtil.base64Encode for the key — gs.base64Encode produced a different
+    # encoding the receiver rejected with 401 (verified live). Regression guard.
+    assert "GlideStringUtil.base64Encode" in script
+    assert "gs.base64Encode" not in script
     assert "executeAsync" in script  # fire-and-forget so the insert isn't blocked
 
 
