@@ -1547,6 +1547,12 @@ async def run_continuous_live_runner(
     processed_ticket_identifiers: set[str] = set()
     resolved_checkpoint_directory = resolve_checkpoint_directory(checkpoint_directory)
     os.makedirs(resolved_checkpoint_directory, exist_ok=True)
+    # Apply the console AI settings (MODEL_NAME + provider key) to os.environ BEFORE building the
+    # reply bridges. Each bridge resolves its LLM client once via build_*_from_environment(); the
+    # per-cycle refresh that normally sets these only runs later in the loop, so without this the
+    # bridges would capture a None LLM client and could never classify a natural-language reply
+    # (they'd silently leave the checkpoint pending). The key is the console/vault one — never baked in.
+    _apply_runtime_ai_environment_settings(active_admin_console_config)
     discord_reply_bridge = build_discord_reply_bridge_from_environment()
     # Route 2 / Route 4: escalation bridge polls DISCORD_ESCALATION_CHANNEL_ID for
     # DBAI-BossBot (or human PO boss) replies when the primary SLA has expired.

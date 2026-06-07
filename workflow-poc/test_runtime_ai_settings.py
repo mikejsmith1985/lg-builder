@@ -40,6 +40,29 @@ def test_none_config_is_a_noop():
     assert apply_runtime_ai_environment_settings(None) == (None, None)
 
 
+def test_reply_bridge_llm_client_resolves_only_after_env_is_applied(monkeypatch):
+    """Regression: the Discord reply bridge resolves its LLM client via
+    build_text_llm_client_from_environment(), which needs MODEL_NAME + a provider key in os.environ.
+    Those come from the console config via apply_runtime_ai_environment_settings(). The runner must
+    apply them BEFORE building the bridge — otherwise the bridge captures a None client and can never
+    classify a natural-language reply. This proves: no env => None client; after apply => real client.
+    """
+    import os
+    from llm_text_client import build_text_llm_client_from_environment
+
+    monkeypatch.delenv("MODEL_NAME", raising=False)
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    # Before the console config is applied, the bridge would get no LLM client.
+    assert build_text_llm_client_from_environment() is None
+
+    encoded = base64.b64encode(b"sk-ant-from-console").decode()
+    apply_runtime_ai_environment_settings(_config(credential_reference=f"RAW_KEY:{encoded}"))
+
+    # After applying, MODEL_NAME + key are present, so the bridge resolves a real client.
+    assert os.getenv("MODEL_NAME") == "claude-sonnet-4-6"
+    assert build_text_llm_client_from_environment() is not None
+
+
 def test_raw_key_is_decoded_into_the_provider_env_var(monkeypatch):
     """A console-entered key (RAW_KEY:<base64>) is decoded and applied as ANTHROPIC_API_KEY."""
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
