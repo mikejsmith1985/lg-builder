@@ -1,4 +1,4 @@
-# Tests for the Tasks API: scaffold (T1), create+list (T2), get/update/delete (T3).
+# Tests for the Tasks API: scaffold (T1), create+list (T2), get/update/delete (T3), filters (T4).
 
 import pytest
 from fastapi.testclient import TestClient
@@ -146,3 +146,80 @@ def test_delete_task_removes_it_from_list():
 def test_delete_task_returns_404_for_unknown_id():
     response = client.delete("/tasks/999")
     assert response.status_code == 404
+
+
+# ── T4: query filters (status, limit, offset) ─────────────────────────────────
+
+
+def _setup_mixed_tasks():
+    """Create 3 open + 2 completed tasks; return their response dicts."""
+    tasks = []
+    for i in range(1, 4):
+        tasks.append(_create(f"Open {i}"))
+    for i in range(1, 3):
+        r = _create(f"Done {i}")
+        client.put(f"/tasks/{r['id']}", json={"status": "completed"})
+        tasks.append(r)
+    return tasks
+
+
+def test_filter_by_status_open_returns_only_open_tasks():
+    _setup_mixed_tasks()
+    response = client.get("/tasks?status=open")
+    assert response.status_code == 200
+    statuses = [t["status"] for t in response.json()]
+    assert all(s == "open" for s in statuses)
+    assert len(statuses) == 3
+
+
+def test_filter_by_status_completed_returns_only_completed_tasks():
+    _setup_mixed_tasks()
+    response = client.get("/tasks?status=completed")
+    assert response.status_code == 200
+    statuses = [t["status"] for t in response.json()]
+    assert all(s == "completed" for s in statuses)
+    assert len(statuses) == 2
+
+
+def test_filter_by_invalid_status_returns_422():
+    response = client.get("/tasks?status=unknown")
+    assert response.status_code == 422
+
+
+def test_limit_caps_number_of_results():
+    _setup_mixed_tasks()
+    response = client.get("/tasks?limit=2")
+    assert response.status_code == 200
+    assert len(response.json()) == 2
+
+
+def test_offset_skips_leading_tasks():
+    _setup_mixed_tasks()
+    all_tasks = client.get("/tasks").json()
+    response = client.get("/tasks?offset=2")
+    assert response.status_code == 200
+    assert response.json() == all_tasks[2:]
+
+
+def test_limit_and_offset_together():
+    _setup_mixed_tasks()
+    all_tasks = client.get("/tasks").json()
+    response = client.get("/tasks?offset=1&limit=2")
+    assert response.status_code == 200
+    assert response.json() == all_tasks[1:3]
+
+
+def test_status_filter_combined_with_limit():
+    _setup_mixed_tasks()
+    response = client.get("/tasks?status=open&limit=1")
+    assert response.status_code == 200
+    result = response.json()
+    assert len(result) == 1
+    assert result[0]["status"] == "open"
+
+
+def test_offset_beyond_end_returns_empty():
+    _setup_mixed_tasks()
+    response = client.get("/tasks?offset=100")
+    assert response.status_code == 200
+    assert response.json() == []

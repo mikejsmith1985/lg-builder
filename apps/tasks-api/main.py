@@ -3,7 +3,7 @@
 import os
 import uvicorn
 from datetime import datetime, timezone
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Query
 from pydantic import BaseModel
 
 from telemetry import initialise_app_insights
@@ -77,9 +77,19 @@ def create_task(task_request: TaskCreateRequest) -> dict:
 
 
 @app.get("/tasks", response_model=list[TaskResponse])
-def list_tasks() -> list[dict]:
-    """Return all tasks in insertion order."""
-    return _tasks
+def list_tasks(
+    status: str | None = Query(None, description="Filter by status ('open' or 'completed')"),
+    limit: int | None = Query(None, ge=1, description="Maximum number of tasks to return"),
+    offset: int = Query(0, ge=0, description="Number of tasks to skip before returning results"),
+) -> list[dict]:
+    """Return tasks with optional status filter, pagination (offset/limit)."""
+    if status is not None and status not in _VALID_STATUSES:
+        raise HTTPException(status_code=422, detail=f"status must be one of {sorted(_VALID_STATUSES)}")
+    result = [t for t in _tasks if status is None or t["status"] == status]
+    result = result[offset:]
+    if limit is not None:
+        result = result[:limit]
+    return result
 
 
 # ── Task item endpoints (T3) ──────────────────────────────────────────────────
