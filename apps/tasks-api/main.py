@@ -92,6 +92,35 @@ def list_tasks(
     return result
 
 
+# ── Task stats endpoint (T5) ─────────────────────────────────────────────────
+# NOTE: this route MUST be defined before GET /tasks/{task_id} so the literal
+# path segment "stats" is not swallowed by the integer parameter matcher.
+
+
+@app.get("/tasks/stats")
+def get_task_stats() -> dict:
+    """Return per-status counts and average completion time across all tasks."""
+    counts: dict[str, int] = {}
+    for task in _tasks:
+        counts[task["status"]] = counts.get(task["status"], 0) + 1
+
+    # BUG: iterates over ALL tasks — open tasks have completed_at=None which causes
+    # TypeError when passed to datetime.fromisoformat(), producing a 500 on any
+    # store that contains at least one open task. Fix = filter to completed only.
+    completion_times = []
+    for task in _tasks:
+        created = datetime.fromisoformat(task["created_at"])
+        completed = datetime.fromisoformat(task["completed_at"])  # crashes when None
+        completion_times.append((completed - created).total_seconds())
+
+    avg = sum(completion_times) / len(completion_times) if completion_times else 0.0
+    return {
+        "total": len(_tasks),
+        **counts,
+        "avg_completion_seconds": avg,
+    }
+
+
 # ── Task item endpoints (T3) ──────────────────────────────────────────────────
 
 

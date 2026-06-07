@@ -1,4 +1,4 @@
-# Tests for the Tasks API: scaffold (T1), create+list (T2), get/update/delete (T3), filters (T4).
+# Tests for the Tasks API: scaffold (T1), create+list (T2), get/update/delete (T3), filters (T4), stats (T5).
 
 import pytest
 from fastapi.testclient import TestClient
@@ -223,3 +223,38 @@ def test_offset_beyond_end_returns_empty():
     response = client.get("/tasks?offset=100")
     assert response.status_code == 200
     assert response.json() == []
+
+
+# ── T5: task stats — seeded defect ────────────────────────────────────────────
+
+
+def test_stats_returns_200_with_no_tasks():
+    response = client.get("/tasks/stats")
+    assert response.status_code == 200
+    body = response.json()
+    assert body["total"] == 0
+    assert body["avg_completion_seconds"] == 0.0
+
+
+def test_stats_counts_only_completed_tasks_correctly():
+    """With only completed tasks the endpoint works and reports correct counts."""
+    r = _create("Done task")
+    client.put(f"/tasks/{r['id']}", json={"status": "completed"})
+    response = client.get("/tasks/stats")
+    assert response.status_code == 200
+    body = response.json()
+    assert body["total"] == 1
+    assert body.get("completed") == 1
+    assert body["avg_completion_seconds"] >= 0
+
+
+def test_stats_500_when_open_tasks_present():
+    """DEFECT: the endpoint crashes with 500 when any task has completed_at=None (open task)."""
+    r = _create("Open task")
+    client.put(f"/tasks/{r['id']}", json={"status": "completed"})
+    _create("Still open task")  # open task — completed_at is None
+    # raise_server_exceptions=False makes the client return a 500 response instead of re-raising.
+    lenient_client = TestClient(app, raise_server_exceptions=False)
+    response = lenient_client.get("/tasks/stats")
+    # The bug: fromisoformat(None) raises TypeError → FastAPI returns 500
+    assert response.status_code == 500
