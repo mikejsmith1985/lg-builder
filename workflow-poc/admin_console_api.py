@@ -74,6 +74,7 @@ from admin_console_api_models import (
     StatusResponse,
     StopEventResponse,
     LiveScenarioCreateResponse,
+    CustomTicketCreateRequest,
     ActionStepModel,
     ValidationConfigRequest,
     ValidationConfigResponse,
@@ -1323,6 +1324,55 @@ def _fetch_servicenow_table_fields(
     return sorted(field_options_by_name.values(), key=lambda field_option: field_option.field_label.lower())
 
 
+def _derive_servicenow_incident_field_names(servicenow_config: ServiceNowConnectionConfig) -> tuple[str, str]:
+    """Return (title_field_name, description_field_name) for the active ServiceNow issue-type config.
+
+    Falls back to the classic SNow defaults ('short_description', 'description') when no
+    explicit field mapping is configured. Description may be empty string when only one field
+    is selected — callers must guard before including it in the payload.
+    """
+    first_issue_type = servicenow_config.issue_types[0] if servicenow_config.issue_types else None
+    selected_fields = list(first_issue_type.selected_fields) if first_issue_type else []
+    display_field_names = list(first_issue_type.display_field_names) if first_issue_type else []
+    if selected_fields:
+        title_field_name = (display_field_names[0] if display_field_names else selected_fields[0]["field_name"]).strip()
+        description_candidates = [f["field_name"] for f in selected_fields if f["field_name"] != title_field_name]
+        description_field_name = description_candidates[0].strip() if description_candidates else ""
+    else:
+        title_field_name = "short_description"
+        description_field_name = "description"
+    return title_field_name, description_field_name
+
+
+def _build_custom_ticket_payload(
+    servicenow_config: ServiceNowConnectionConfig,
+    title: str,
+    description: str,
+    is_vague: bool,
+) -> dict[str, str]:
+    """Build a ServiceNow incident payload for the Dev-Mode custom ticket creator.
+
+    When is_vague is True the requester role is set to 'Business Stakeholder' — a role that signals
+    an under-specified request — so Definition-of-Ready validation fails and the PO-clarification
+    checkpoint fires (HITL path). When False the role is 'Product Owner' (ready path).
+    """
+    title_field_name, description_field_name = _derive_servicenow_incident_field_names(servicenow_config)
+    requester_role_value = "Business Stakeholder" if is_vague else "Product Owner"
+    incident_payload: dict[str, str] = {
+        title_field_name: title,
+        "u_requester_role": requester_role_value,
+        # Tag every harness-created incident so the SimHITL runner scopes its poll to only these.
+        "correlation_id": SIM_HITL_E2E_CORRELATION_ID,
+    }
+    if description_field_name:
+        incident_payload[description_field_name] = description
+    elif not is_vague:
+        # When only one mapped field exists, fold the description into the title so the pipeline
+        # still has enough context to attempt Definition-of-Ready validation on a ready-path ticket.
+        incident_payload[title_field_name] = f"{title}: {description}"
+    return incident_payload
+
+
 def _build_live_scenario_ticket_payload(servicenow_config: ServiceNowConnectionConfig, scenario_name: str) -> dict[str, str]:
     """Build ServiceNow incident payload for deterministic PO-UAT scenarios."""
     # Derive title and description field names from selected_fields / display_field_names.
@@ -2421,6 +2471,80 @@ async def create_live_test_scenario_incident(
         raise HTTPException(status_code=400, detail=str(input_validation_error))
     except RuntimeError as creation_error:
         raise HTTPException(status_code=502, detail=str(creation_error))
+
+
+@app.post("/api/test/custom-ticket", response_model=LiveScenarioCreateResponse, status_code=201)
+async def create_custom_test_ticket(
+    ticket_request: CustomTicketCreateRequest,
+    store: StoreDep,
+) -> LiveScenarioCreateResponse:
+    """Dev-Mode-gated: create an arbitrary ServiceNow incident that flows through the pipeline.
+
+    Unlike the fixed live-scenario buttons this endpoint accepts any title and description, making
+    it possible to fire the Tasks API backlog tickets (T1–T6) through the real intake pipeline
+    without hardcoding them as named scenarios. When is_vague is True the ticket is tagged as a
+    Business Stakeholder request so the HITL clarification checkpoint fires; when False it is a
+    Product Owner request and passes Definition-of-Ready directly.
+    """
+    logger.info("POST /api/test/custom-ticket — title='%s' is_vague=%s", ticket_request.title[:80], ticket_request.is_vague)
+    if not _is_dev_mode_enabled(store):
+        raise HTTPException(status_code=403, detail=_DEV_MODE_GATED_DETAIL)
+    active_config = store.get_active_config()
+    if active_config is None or active_config.servicenow is None:
+        raise HTTPException(
+            status_code=400,
+            detail="No ServiceNow configuration found. Save ServiceNow settings first.",
+        )
+    incident_payload = _build_custom_ticket_payload(
+        active_config.servicenow,
+        ticket_request.title,
+        ticket_request.description,
+        ticket_request.is_vague,
+    )
+    normalized_base_url = _normalize_servicenow_instance_base_url(active_config.servicenow.instance_url)
+    first_issue_type = active_config.servicenow.issue_types[0] if active_config.servicenow.issue_types else None
+    table_name = first_issue_type.table_name if first_issue_type else "incident"
+    incident_url = f"{normalized_base_url}/api/now/table/{urllib.parse.quote(table_name)}"
+    incident_request_obj = urllib.request.Request(
+        incident_url,
+        data=json.dumps(incident_payload).encode("utf-8"),
+        headers=_build_servicenow_request_headers(
+            active_config.servicenow.username, active_config.servicenow.password
+        ),
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(incident_request_obj, timeout=CONNECTIVITY_TEST_TIMEOUT_SECONDS) as incident_response:
+            raw_payload = json.loads(incident_response.read().decode("utf-8"))
+    except urllib.error.HTTPError as http_error:
+        error_body = http_error.read().decode("utf-8", errors="ignore")
+        raise HTTPException(status_code=502, detail=f"ServiceNow incident creation failed (HTTP {http_error.code}): {error_body}")
+    except Exception as creation_error:
+        raise HTTPException(status_code=502, detail=f"ServiceNow incident creation failed: {creation_error}")
+    created_record = raw_payload.get("result") if isinstance(raw_payload, dict) else None
+    if not isinstance(created_record, dict):
+        raise HTTPException(status_code=502, detail="ServiceNow response did not include a result object.")
+    incident_number = str(created_record.get("number") or "").strip()
+    incident_sys_id = str(created_record.get("sys_id") or "").strip()
+    if not incident_number or not incident_sys_id:
+        raise HTTPException(status_code=502, detail="ServiceNow response is missing number/sys_id fields.")
+    if ticket_request.is_vague:
+        expected_behavior = (
+            "This ticket is intentionally under-specified so the HITL clarification checkpoint fires. "
+            "With SimHITL on, the testbot will answer the PO clarification question and the ticket "
+            "will be re-evaluated and — if clarified enough — flow through to a Jira Ready-for-Dev issue."
+        )
+    else:
+        expected_behavior = (
+            "This ticket is fully specified and should pass Definition-of-Ready validation "
+            "without requiring Product Owner clarification, flowing directly to a Jira Ready-for-Dev issue."
+        )
+    return LiveScenarioCreateResponse(
+        scenario_name="custom",
+        incident_number=incident_number,
+        incident_sys_id=incident_sys_id,
+        expected_behavior=expected_behavior,
+    )
 
 
 @app.post("/api/config/channels", response_model=NotificationChannelResponse, status_code=201)

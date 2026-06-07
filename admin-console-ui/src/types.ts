@@ -119,12 +119,19 @@ export interface ServiceNowFieldOption {
   fieldLabel: string;
 }
 
-/** Response payload for one-click live ServiceNow test scenarios */
+/** Response payload for one-click live ServiceNow test scenarios or a custom ticket */
 export interface LiveScenarioResult {
-  scenarioName: 'ready_path' | 'hitl_path' | 'escalation_path' | 'production_defect';
+  scenarioName: 'ready_path' | 'hitl_path' | 'escalation_path' | 'production_defect' | 'custom';
   incidentNumber: string;
   incidentSysId: string;
   expectedBehavior: string;
+}
+
+/** Body sent to POST /api/test/custom-ticket — the Dev-Mode arbitrary ticket creator */
+export interface CustomTicketPayload {
+  title: string;
+  description: string;
+  isVague: boolean;
 }
 
 export type JiraFieldValueSource = 'fixed' | 'snow_field' | 'ai_generated';

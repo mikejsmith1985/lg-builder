@@ -30,6 +30,7 @@ import type {
   LifecycleTimelineEntry,
   ServiceNowFieldOption,
   LiveScenarioResult,
+  CustomTicketPayload,
   AiConnectionTestResult,
   LangfuseConfig,
   BuildRun,
@@ -1083,6 +1084,22 @@ export async function createLiveScenarioIncident(
   const raw = response.data;
   return {
     scenarioName: String(raw['scenario_name'] ?? scenarioName) as LiveScenarioResult['scenarioName'],
+    incidentNumber: String(raw['incident_number'] ?? ''),
+    incidentSysId: String(raw['incident_sys_id'] ?? ''),
+    expectedBehavior: String(raw['expected_behavior'] ?? ''),
+  };
+}
+
+/** Creates an arbitrary ServiceNow incident via the Dev-Mode custom ticket creator */
+export async function createCustomTicket(payload: CustomTicketPayload): Promise<LiveScenarioResult> {
+  const response = await httpClient.post<Record<string, unknown>>('/test/custom-ticket', {
+    title: payload.title,
+    description: payload.description,
+    is_vague: payload.isVague,
+  });
+  const raw = response.data;
+  return {
+    scenarioName: 'custom',
     incidentNumber: String(raw['incident_number'] ?? ''),
     incidentSysId: String(raw['incident_sys_id'] ?? ''),
     expectedBehavior: String(raw['expected_behavior'] ?? ''),

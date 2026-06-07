@@ -11,6 +11,7 @@ import {
   provisionServiceNowPush,
   testJiraConnection,
   createLiveScenarioIncident,
+  createCustomTicket,
   getStopEvents,
 } from '../api/client';
 import type {
@@ -728,6 +729,13 @@ function TestTab() {
   });
   const [isTrackingWorkflowProgress, setIsTrackingWorkflowProgress] = useState(false);
 
+  // Custom ticket creator state — lets us fire arbitrary title/description tickets through the
+  // pipeline without adding a new hardcoded scenario for every backlog item.
+  const [customTicketTitle, setCustomTicketTitle] = useState('');
+  const [customTicketDescription, setCustomTicketDescription] = useState('');
+  const [isCustomTicketVague, setIsCustomTicketVague] = useState(false);
+  const [isSubmittingCustomTicket, setIsSubmittingCustomTicket] = useState(false);
+
   const appendExecutionLogEntry = (level: TestExecutionLogLevel, message: string) => {
     setExecutionLogEntries((prev) => {
       const next: TestExecutionLogEntry = { timestamp: new Date().toISOString(), level, message };
@@ -821,6 +829,30 @@ function TestTab() {
   const anyScenarioStarting =
     isStartingReadyScenario || isStartingHitlScenario || isStartingEscalationScenario || isStartingDefectScenario;
 
+  const submitCustomTicket = async () => {
+    const trimmedTitle = customTicketTitle.trim();
+    const trimmedDescription = customTicketDescription.trim();
+    if (!trimmedTitle || !trimmedDescription) return;
+    setIsSubmittingCustomTicket(true);
+    setScenarioErrorMessage(null);
+    setScenarioResult(null);
+    appendExecutionLogEntry('info', `Submitting custom ticket: "${trimmedTitle}" (${isCustomTicketVague ? 'vague — HITL path' : 'ready path'}).`);
+    try {
+      const created = await createCustomTicket({ title: trimmedTitle, description: trimmedDescription, isVague: isCustomTicketVague });
+      setScenarioResult(created);
+      appendExecutionLogEntry('success', `Created incident ${created.incidentNumber} (${created.incidentSysId}).`);
+      appendExecutionLogEntry('success', created.expectedBehavior);
+      void trackWorkflowProgressForIncident(created.incidentNumber);
+    } catch (submitError) {
+      const fallback = 'Unable to create the custom ServiceNow ticket. Verify ServiceNow settings and retry.';
+      const message = submitError instanceof Error && submitError.message ? submitError.message : fallback;
+      setScenarioErrorMessage(message);
+      appendExecutionLogEntry('error', message);
+    } finally {
+      setIsSubmittingCustomTicket(false);
+    }
+  };
+
   const logLevelClass: Record<TestExecutionLogLevel, string> = {
     info: 'text-cyan-400',
     success: 'text-emerald-400',
@@ -878,6 +910,61 @@ function TestTab() {
             title="Creates an auto-detected production defect ticket. With SimHITL on it runs intake → build → deploy, and the originating incident is auto-closed when the fix's Jira reaches Done — proving the production defect loop closes."
           >
             {isStartingDefectScenario ? 'Creating Defect incident...' : 'Run Production Defect Test'}
+          </button>
+        </div>
+      </div>
+
+      {/* Custom ticket creator — lets backlog items be fired through the pipeline without new hardcoded scenarios */}
+      <div className="bg-gray-50 dark:bg-gray-800/30 border border-gray-200 dark:border-gray-800 rounded-xl p-5">
+        <h3 className="text-xs font-medium text-gray-400 uppercase tracking-wider flex items-center mb-2">
+          Custom Test Ticket
+          <InfoTip tip="Fire any title + description through the real pipeline. Use the 'Vague' toggle to trigger the HITL clarification checkpoint." />
+        </h3>
+        <p className="text-sm text-gray-500 mb-4">
+          Submit an arbitrary ServiceNow incident without hardcoding a new scenario. Turn on "Vague" to submit a deliberately under-specified
+          ticket so the Product Owner clarification checkpoint fires (HITL path).
+        </p>
+        <div className="space-y-3">
+          <div>
+            <label className="block text-xs font-medium text-gray-400 mb-1" htmlFor="custom-ticket-title">Title</label>
+            <input
+              id="custom-ticket-title"
+              type="text"
+              value={customTicketTitle}
+              onChange={(e) => setCustomTicketTitle(e.target.value)}
+              placeholder="e.g. Scaffold Tasks REST API with /health and App Insights"
+              className="w-full bg-white dark:bg-gray-900 border border-gray-300 dark:border-gray-700 rounded-lg px-3 py-2 text-sm text-gray-900 dark:text-gray-100 placeholder-gray-400 focus:outline-none focus:ring-2 focus:ring-cyan-500"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-medium text-gray-400 mb-1" htmlFor="custom-ticket-description">Description</label>
+            <textarea
+              id="custom-ticket-description"
+              value={customTicketDescription}
+              onChange={(e) => setCustomTicketDescription(e.target.value)}
+              placeholder="Acceptance criteria, business value, constraints..."
+              rows={5}
+              className="w-full bg-white dark:bg-gray-900 border border-gray-300 dark:border-gray-700 rounded-lg px-3 py-2 text-sm text-gray-900 dark:text-gray-100 placeholder-gray-400 focus:outline-none focus:ring-2 focus:ring-cyan-500 resize-y"
+            />
+          </div>
+          <div className="flex items-center gap-3">
+            <label className="flex items-center gap-2 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={isCustomTicketVague}
+                onChange={(e) => setIsCustomTicketVague(e.target.checked)}
+                className="w-4 h-4 accent-indigo-500"
+              />
+              <span className="text-sm text-gray-400">Vague (triggers HITL clarification checkpoint)</span>
+            </label>
+          </div>
+          <button
+            type="button"
+            onClick={() => void submitCustomTicket()}
+            disabled={isSubmittingCustomTicket || !customTicketTitle.trim() || !customTicketDescription.trim()}
+            className="bg-violet-600 hover:bg-violet-500 text-white font-semibold px-4 py-2 rounded-lg text-sm transition-all duration-150 disabled:opacity-50"
+          >
+            {isSubmittingCustomTicket ? 'Creating ticket...' : 'Submit Custom Ticket'}
           </button>
         </div>
       </div>

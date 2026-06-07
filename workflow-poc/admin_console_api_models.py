@@ -257,6 +257,20 @@ class LiveScenarioCreateResponse(BaseModel):
     expected_behavior: str
 
 
+class CustomTicketCreateRequest(BaseModel):
+    """Body for the Dev-Mode-only custom test ticket creator.
+
+    Allows arbitrary title/description so the self-healing Tasks API backlog tickets can be
+    submitted through the pipeline without hardcoding them as fixed scenarios.
+    """
+
+    title: str = Field(..., min_length=1, max_length=500, description="Short title / subject of the ServiceNow incident.")
+    description: str = Field(..., min_length=1, description="Full description including acceptance criteria and constraints.")
+    # When True the incident is tagged as a Business Stakeholder request — short on acceptance criteria —
+    # so Definition-of-Ready validation fails and the PO-clarification checkpoint fires (HITL path).
+    is_vague: bool = Field(False, description="When True, the ticket is intentionally under-specified so the HITL clarification checkpoint fires.")
+
+
 # ── Jira request / response models ────────────────────────────────────────────
 
 
