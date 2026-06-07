@@ -1,4 +1,4 @@
-# Tests for the Tasks API: scaffold (T1), create+list (T2).
+# Tests for the Tasks API: scaffold (T1), create+list (T2), get/update/delete (T3).
 
 import pytest
 from fastapi.testclient import TestClient
@@ -73,3 +73,76 @@ def test_list_tasks_returns_all_created_tasks_in_order():
     response = client.get("/tasks")
     titles = [t["title"] for t in response.json()]
     assert titles == ["Alpha", "Beta"]
+
+
+# ── T3: get / update / delete by id ──────────────────────────────────────────
+
+
+def _create(title: str, description: str = "") -> dict:
+    return client.post("/tasks", json={"title": title, "description": description}).json()
+
+
+def test_get_task_returns_task():
+    task = _create("My task")
+    response = client.get(f"/tasks/{task['id']}")
+    assert response.status_code == 200
+    assert response.json()["title"] == "My task"
+
+
+def test_get_task_returns_404_for_unknown_id():
+    response = client.get("/tasks/999")
+    assert response.status_code == 404
+
+
+def test_update_task_title():
+    task = _create("Old title")
+    response = client.put(f"/tasks/{task['id']}", json={"title": "New title"})
+    assert response.status_code == 200
+    assert response.json()["title"] == "New title"
+    assert response.json()["description"] == task["description"]  # unchanged
+
+
+def test_update_task_status_to_completed_stamps_completed_at():
+    task = _create("Finish me")
+    response = client.put(f"/tasks/{task['id']}", json={"status": "completed"})
+    body = response.json()
+    assert body["status"] == "completed"
+    assert body["completed_at"] is not None
+
+
+def test_update_task_status_back_to_open_clears_completed_at():
+    task = _create("Finish me")
+    client.put(f"/tasks/{task['id']}", json={"status": "completed"})
+    response = client.put(f"/tasks/{task['id']}", json={"status": "open"})
+    body = response.json()
+    assert body["status"] == "open"
+    assert body["completed_at"] is None
+
+
+def test_update_task_invalid_status_returns_422():
+    task = _create("Some task")
+    response = client.put(f"/tasks/{task['id']}", json={"status": "invalid_status"})
+    assert response.status_code == 422
+
+
+def test_update_task_returns_404_for_unknown_id():
+    response = client.put("/tasks/999", json={"title": "Ghost"})
+    assert response.status_code == 404
+
+
+def test_delete_task_returns_204():
+    task = _create("Temp task")
+    response = client.delete(f"/tasks/{task['id']}")
+    assert response.status_code == 204
+
+
+def test_delete_task_removes_it_from_list():
+    task = _create("To be deleted")
+    client.delete(f"/tasks/{task['id']}")
+    response = client.get("/tasks")
+    assert all(t["id"] != task["id"] for t in response.json())
+
+
+def test_delete_task_returns_404_for_unknown_id():
+    response = client.delete("/tasks/999")
+    assert response.status_code == 404
