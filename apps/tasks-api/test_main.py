@@ -248,13 +248,15 @@ def test_stats_counts_only_completed_tasks_correctly():
     assert body["avg_completion_seconds"] >= 0
 
 
-def test_stats_500_when_open_tasks_present():
-    """DEFECT: the endpoint crashes with 500 when any task has completed_at=None (open task)."""
-    r = _create("Open task")
+def test_stats_200_when_open_and_completed_tasks_mixed():
+    """FIX (SBRO-64): stats skips open tasks for avg; returns 200 even when open tasks present."""
+    r = _create("Done task")
     client.put(f"/tasks/{r['id']}", json={"status": "completed"})
     _create("Still open task")  # open task — completed_at is None
-    # raise_server_exceptions=False makes the client return a 500 response instead of re-raising.
-    lenient_client = TestClient(app, raise_server_exceptions=False)
-    response = lenient_client.get("/tasks/stats")
-    # The bug: fromisoformat(None) raises TypeError → FastAPI returns 500
-    assert response.status_code == 500
+    response = client.get("/tasks/stats")
+    assert response.status_code == 200
+    body = response.json()
+    assert body["total"] == 2
+    assert body.get("open") == 1
+    assert body.get("completed") == 1
+    assert body["avg_completion_seconds"] >= 0

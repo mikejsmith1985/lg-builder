@@ -104,13 +104,12 @@ def get_task_stats() -> dict:
     for task in _tasks:
         counts[task["status"]] = counts.get(task["status"], 0) + 1
 
-    # BUG: iterates over ALL tasks — open tasks have completed_at=None which causes
-    # TypeError when passed to datetime.fromisoformat(), producing a 500 on any
-    # store that contains at least one open task. Fix = filter to completed only.
     completion_times = []
     for task in _tasks:
+        if task["completed_at"] is None:
+            continue
         created = datetime.fromisoformat(task["created_at"])
-        completed = datetime.fromisoformat(task["completed_at"])  # crashes when None
+        completed = datetime.fromisoformat(task["completed_at"])
         completion_times.append((completed - created).total_seconds())
 
     avg = sum(completion_times) / len(completion_times) if completion_times else 0.0
