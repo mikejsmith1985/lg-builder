@@ -18,6 +18,7 @@ import AgentBuilder from './pages/AgentBuilder';
 import UserGuide from './pages/UserGuide';
 import { ChatProvider } from './contexts/ChatContext';
 import { FontSizeProvider } from './contexts/FontSizeContext';
+import { DevModeProvider } from './contexts/DevModeContext';
 import ChatContainer from './components/chat/ChatContainer';
 import FlowbotSpotlight from './components/chat/FlowbotSpotlight';
 
@@ -28,6 +29,7 @@ export default function App() {
   return (
     <FontSizeProvider>
     <ChatProvider>
+    <DevModeProvider>
       <BrowserRouter>
         <Layout>
           <Routes>
@@ -48,6 +50,7 @@ export default function App() {
         <FlowbotSpotlight />
         <ChatContainer />
       </BrowserRouter>
+    </DevModeProvider>
     </ChatProvider>
     </FontSizeProvider>
   );

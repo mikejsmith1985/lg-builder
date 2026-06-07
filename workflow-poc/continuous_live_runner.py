@@ -1682,25 +1682,32 @@ async def run_continuous_live_runner(
     _close_step_present = WORKFLOW_STEP_SERVICENOW_CLOSE in _blueprint_step_ids
     _jira_cfg = active_admin_console_config.jira if active_admin_console_config else None
     _snow_cfg = active_admin_console_config.servicenow if active_admin_console_config else None
+    from admin_console_models import ServiceNowCloseConfig as _ServiceNowCloseConfig
     _close_cfg = (
         active_admin_console_config.servicenow_close if active_admin_console_config else None
     )
-    if _close_cfg is not None:
-        configured_triggers.append(
-            JiraDoneCloseTrigger(
-                link_registry=jira_snow_link_registry,
-                close_config=_close_cfg,
-                is_step_present=_close_step_present,
-                jira_base_url=_jira_cfg.base_url if _jira_cfg else None,
-                jira_username=_jira_cfg.username if _jira_cfg else None,
-                jira_api_token=_jira_cfg.api_token if _jira_cfg else None,
-                snow_instance_url=_snow_cfg.instance_url if _snow_cfg else None,
-                snow_username=_snow_cfg.username if _snow_cfg else None,
-                snow_password=_snow_cfg.password if _snow_cfg else None,
-            )
+    # ALWAYS host the close trigger (it self-gates via is_enabled() reading the LIVE config each
+    # cycle). Appending unconditionally — even when the startup config was None/raced — means a
+    # cold start can never permanently drop the trigger; once the close-step blueprint is seeded the
+    # trigger picks it up on its next cycle. Fall back to default close settings until live config loads.
+    configured_triggers.append(
+        JiraDoneCloseTrigger(
+            link_registry=jira_snow_link_registry,
+            close_config=_close_cfg if _close_cfg is not None else _ServiceNowCloseConfig(),
+            is_step_present=_close_step_present,
+            jira_base_url=_jira_cfg.base_url if _jira_cfg else None,
+            jira_username=_jira_cfg.username if _jira_cfg else None,
+            jira_api_token=_jira_cfg.api_token if _jira_cfg else None,
+            snow_instance_url=_snow_cfg.instance_url if _snow_cfg else None,
+            snow_username=_snow_cfg.username if _snow_cfg else None,
+            snow_password=_snow_cfg.password if _snow_cfg else None,
+            # Read live config each cycle so a cold-start race (runner reads config before
+            # startup_configure seeds the close-step blueprint) can't permanently disable closes.
+            store=execution_log_store,
         )
-        if _close_step_present:
-            logger.info("Close-the-loop trigger active — will close ServiceNow tickets when their Jira issues reach a done status.")
+    )
+    if _close_step_present:
+        logger.info("Close-the-loop trigger active — will close ServiceNow tickets when their Jira issues reach a done status.")
 
     # Jira<->ServiceNow status sync: keep the two records cross-referenced and the incident narrated
     # (Jira Key field + reciprocal web link at creation; a progress comment on each Jira status change)

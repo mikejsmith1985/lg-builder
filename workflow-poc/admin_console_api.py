@@ -169,8 +169,19 @@ LIVE_TEST_SCENARIO_HITL_PATH = "hitl_path"
 # "Blocked — senior review" (posting to the escalation channel). Escalation is a production feature;
 # SimHITL is only the local stand-in for the silent human, so this scenario exercises the real path.
 LIVE_TEST_SCENARIO_ESCALATION_PATH = "escalation_path"
+# Production-defect path: a fully-specified incident shaped like the production-monitoring watcher's
+# auto-raised defect ("[Auto-detected] …"). It passes Definition-of-Ready (no intake HITL), flows
+# straight through intake → Jira → build → deploy, and — because the default blueprint carries the
+# deferred Close step — the originating ServiceNow incident is auto-closed when the fix's Jira reaches
+# Done. Proves the "second loop": a defect ticket that resolves when the production bug is fixed.
+LIVE_TEST_SCENARIO_PRODUCTION_DEFECT = "production_defect"
 SUPPORTED_LIVE_TEST_SCENARIOS = frozenset(
-    {LIVE_TEST_SCENARIO_READY_PATH, LIVE_TEST_SCENARIO_HITL_PATH, LIVE_TEST_SCENARIO_ESCALATION_PATH}
+    {
+        LIVE_TEST_SCENARIO_READY_PATH,
+        LIVE_TEST_SCENARIO_HITL_PATH,
+        LIVE_TEST_SCENARIO_ESCALATION_PATH,
+        LIVE_TEST_SCENARIO_PRODUCTION_DEFECT,
+    }
 )
 
 logger = logging.getLogger(__name__)
@@ -482,7 +493,27 @@ def _runtime_to_response(config: RuntimeExperienceConfig) -> RuntimeExperienceRe
             system_prompt=config.ai_runtime.system_prompt,
             temperature=config.ai_runtime.temperature,
         ),
+        dev_mode_enabled=config.dev_mode_enabled,
     )
+
+
+def _is_dev_mode_enabled(store: "AdminConsoleStore") -> bool:
+    """Return the active Dev Mode flag (server-config source of truth), defaulting to OFF.
+
+    Gated/builder features (agent + playbook creation) read this so they stay hidden/declined in a
+    normal demo. Deliberately fail-safe: any error or missing config means Dev Mode is OFF.
+    """
+    try:
+        active_config = store.get_active_config()
+        return bool(active_config is not None and active_config.runtime is not None
+                    and active_config.runtime.dev_mode_enabled)
+    except Exception:
+        return False
+
+
+# Operator-facing message when a Dev-Mode-gated capability is reached while the flag is off.
+# Intentionally generic — it never names "Dev Mode", so the hidden capability isn't advertised.
+_DEV_MODE_GATED_DETAIL = "That action isn't available in this environment."
 
 
 def _full_config_to_response(config: AdminConsoleConfig) -> FullConfigResponse:
@@ -1327,6 +1358,25 @@ def _build_live_scenario_ticket_payload(servicenow_config: ServiceNowConnectionC
             "API calls, no rate limit needed."
         )
         requester_role_value = "Product Owner"
+    elif scenario_name == LIVE_TEST_SCENARIO_PRODUCTION_DEFECT:
+        # Shaped like the production-monitoring watcher's auto-raised defect ("[Auto-detected] …"),
+        # but fully specified so DoR passes and it flows straight through to a fix + deploy. The
+        # deferred Close step then resolves THIS incident when the fix's Jira reaches Done — that
+        # closing leg is what this scenario exists to prove.
+        incident_title = "[Auto-detected] failed_request: Hello World CLI greeting missing exclamation mark"
+        incident_description = (
+            "Production defect detected by monitoring: the deployed Hello World onboarding CLI prints "
+            "'Hello, World' WITHOUT the required trailing exclamation mark, so it fails its acceptance "
+            "criteria and misleads new engineers using it as the reference example.\n"
+            "Business value: the onboarding reference must be correct so new hires can trust it.\n"
+            "Acceptance criteria: the app prints exactly 'Hello, World!' WITH the exclamation mark; it "
+            "runs via 'python hello_world.py'; it exits with status code 0.\n"
+            "System constraints: Python 3.8+, standard library only, no third-party packages, no external "
+            "API calls.\n"
+            "Resolution: this is a production defect fix — when the corrected build is deployed, resolve "
+            "this originating incident."
+        )
+        requester_role_value = "Production Monitor"
     else:
         # Vague hello-world request — intentionally missing acceptance criteria, measurable business
         # value, and constraints, so Definition-of-Ready validation fails and intake raises the
@@ -1401,6 +1451,13 @@ def _create_servicenow_incident_record(
     if scenario_name == LIVE_TEST_SCENARIO_READY_PATH:
         expected_behavior = (
             "This ticket should pass validation and continue without Product Owner intervention."
+        )
+    elif scenario_name == LIVE_TEST_SCENARIO_PRODUCTION_DEFECT:
+        expected_behavior = (
+            "This defect ticket passes validation and flows intake → Jira → build → deploy. When the "
+            "fix deploys and its Jira issue reaches Done, the close-the-loop trigger automatically "
+            "resolves THIS ServiceNow incident — proving a production defect is resolved when its fix "
+            "ships. Enable SimHITL so the build's PR-review checkpoint auto-advances to deploy."
         )
     elif scenario_name == LIVE_TEST_SCENARIO_ESCALATION_PATH:
         expected_behavior = (
@@ -1903,6 +1960,10 @@ async def chat_message(request: ChatMessageRequest, store: StoreDep) -> Streamin
     logger.info("POST /api/chat/message — session=%s", request.session_id or "new")
     session_id = request.session_id or f"chat_{uuid4().hex[:12]}"
     user_message = request.message
+    # Read Dev Mode from the active config so the assistant only exposes agent/playbook authoring
+    # when it's on. When off the authoring tools are withheld AND the system prompt omits them, so
+    # the model behaves as if the capability doesn't exist (it's never named in the guide either).
+    dev_mode_enabled = _is_dev_mode_enabled(store)
 
     async def event_stream():
         # Tell the client its session id up front so follow-up turns continue the same session.
@@ -1919,7 +1980,7 @@ async def chat_message(request: ChatMessageRequest, store: StoreDep) -> Streamin
             return
 
         conversation_history = store.get_chat_session(session_id)
-        agent = ConfiguratorAgent(streaming_client)
+        agent = ConfiguratorAgent(streaming_client, dev_mode_enabled=dev_mode_enabled)
         try:
             async for sse_frame in agent.respond(conversation_history, user_message, store):
                 yield sse_frame
@@ -3767,6 +3828,8 @@ async def draft_playbook(request: PlaybookDraftRequest, store: StoreDep) -> Play
     review. Nothing is written to the library until POST /api/playbooks (the approval).
     """
     logger.info("POST /api/playbooks/draft — name=%s steps=%s", request.name, request.worker_agent_ids)
+    if not _is_dev_mode_enabled(store):
+        raise HTTPException(status_code=403, detail=_DEV_MODE_GATED_DETAIL)
     try:
         draft = _draft_playbook_from_request(request, store)
     except ValueError as validation_error:
@@ -3782,6 +3845,8 @@ async def create_playbook(request: PlaybookDraftRequest, store: StoreDep) -> Pla
     so an approved playbook is always well-formed and composed only from registered worker agents.
     """
     logger.info("POST /api/playbooks — name=%s", request.name)
+    if not _is_dev_mode_enabled(store):
+        raise HTTPException(status_code=403, detail=_DEV_MODE_GATED_DETAIL)
     try:
         playbook = _draft_playbook_from_request(request, store)
     except ValueError as validation_error:
@@ -3904,6 +3969,8 @@ async def get_agent(agent_id: str, store: StoreDep) -> AgentRecordResponse:
 async def create_agent(request: AgentRecordRequest, store: StoreDep) -> AgentRecordResponse:
     """Create a new custom agent. A server-generated id is used when the request omits one."""
     logger.info("POST /api/agents — name=%s kind=%s", request.name, request.kind)
+    if not _is_dev_mode_enabled(store):
+        raise HTTPException(status_code=403, detail=_DEV_MODE_GATED_DETAIL)
     agent_id = (request.agent_id or "").strip() or f"agent_{uuid.uuid4().hex[:12]}"
     if store.get_agent_record(agent_id) is not None:
         raise HTTPException(status_code=409, detail=f"Agent '{agent_id}' already exists.")

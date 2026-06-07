@@ -185,3 +185,68 @@ def test_close_payload_includes_state_code_and_notes(monkeypatch, tmp_path):
         "close_code": "Solution provided",
         "close_notes": "done notes",
     }
+
+
+# ── Live-config refresh (cold-start race fix) ──────────────────────────────────
+
+
+class _FakeBlueprint:
+    def __init__(self, steps):
+        self.pipeline_steps = steps
+
+
+class _FakeJiraCfg:
+    base_url = "https://jira.example"
+    username = "u"
+    api_token = "t"
+
+
+class _FakeSnowCfg:
+    instance_url = "https://snow.example"
+    username = "u"
+    password = "p"
+
+
+class _FakeActiveConfig:
+    def __init__(self, steps):
+        self.workflow_blueprint = _FakeBlueprint(steps)
+        self.servicenow_close = _CloseConfig(["Done"])
+        self.jira = _FakeJiraCfg()
+        self.servicenow = _FakeSnowCfg()
+
+
+class _FakeStore:
+    def __init__(self, steps):
+        self._steps = steps
+
+    def get_active_config(self):
+        return _FakeActiveConfig(self._steps)
+
+
+def test_is_enabled_reads_live_blueprint_when_store_provided(tmp_path):
+    """Regression (cold-start race): a trigger constructed with is_step_present=False (config not yet
+    seeded) becomes enabled once the LIVE blueprint carries the close step — read each cycle via the
+    store, not captured once at startup."""
+    from workflow_step_catalog import WORKFLOW_STEP_SERVICENOW_CLOSE
+
+    reg = _registry(tmp_path)
+    trigger = JiraDoneCloseTrigger(
+        link_registry=reg, close_config=_CloseConfig(["Done"]), is_step_present=False,
+        jira_base_url=None, jira_username=None, jira_api_token=None,
+        snow_instance_url=None, snow_username=None, snow_password=None,
+        store=_FakeStore([WORKFLOW_STEP_SERVICENOW_CLOSE]),
+    )
+    # Startup snapshot said False, but the live blueprint has the step → enabled.
+    assert trigger.is_enabled() is True
+
+
+def test_is_enabled_false_when_live_blueprint_lacks_close_step(tmp_path):
+    """When the live blueprint does NOT contain the close step, the trigger stays disabled."""
+    reg = _registry(tmp_path)
+    trigger = JiraDoneCloseTrigger(
+        link_registry=reg, close_config=_CloseConfig(["Done"]), is_step_present=True,
+        jira_base_url=None, jira_username=None, jira_api_token=None,
+        snow_instance_url=None, snow_username=None, snow_password=None,
+        store=_FakeStore(["intake", "validation"]),  # no close step
+    )
+    assert trigger.is_enabled() is False

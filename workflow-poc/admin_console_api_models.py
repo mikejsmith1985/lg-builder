@@ -611,6 +611,10 @@ class RuntimeExperienceRequest(BaseModel):
         default_factory=AIRuntimeRequest,
         description="AI provider/runtime settings used during workflow execution.",
     )
+    dev_mode_enabled: bool = Field(
+        False,
+        description="Master Dev Mode flag; when on, gated/builder features are revealed.",
+    )
 
 
 class RuntimeExperienceResponse(BaseModel):
@@ -619,6 +623,7 @@ class RuntimeExperienceResponse(BaseModel):
     is_enabled: bool
     conversation_policy: ConversationPolicyResponse
     ai_runtime: AIRuntimeResponse
+    dev_mode_enabled: bool
 
 
 # ── Validation keyword request / response models ───────────────────────────────

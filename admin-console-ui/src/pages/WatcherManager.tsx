@@ -27,6 +27,7 @@ import { InfoTip } from '../components/Tooltip';
 import GitHubConfigSection from '../components/config/GitHubConfigSection';
 import AiSettingsPanel from '../components/config/AiSettingsPanel';
 import { useSearchParams } from 'react-router-dom';
+import { useDevModeEnabled } from '../contexts/DevModeContext';
 
 // ── Constants ───────────────────────────────────────────────────────────────
 
@@ -78,6 +79,7 @@ const ENVIRONMENT_LABELS = ['development', 'staging', 'production'] as const;
 const LIVE_SCENARIO_READY_PATH: LiveScenarioResult['scenarioName'] = 'ready_path';
 const LIVE_SCENARIO_HITL_PATH: LiveScenarioResult['scenarioName'] = 'hitl_path';
 const LIVE_SCENARIO_ESCALATION_PATH: LiveScenarioResult['scenarioName'] = 'escalation_path';
+const LIVE_SCENARIO_PRODUCTION_DEFECT: LiveScenarioResult['scenarioName'] = 'production_defect';
 const TEST_EXECUTION_LOG_LIMIT = 50;
 const EXECUTION_LOG_STORAGE_KEY = 'dbai_test_execution_log';
 const WORKFLOW_TRACE_POLL_INTERVAL_MS = 5000;
@@ -712,6 +714,7 @@ function TestTab() {
   const [isStartingReadyScenario, setIsStartingReadyScenario] = useState(false);
   const [isStartingHitlScenario, setIsStartingHitlScenario] = useState(false);
   const [isStartingEscalationScenario, setIsStartingEscalationScenario] = useState(false);
+  const [isStartingDefectScenario, setIsStartingDefectScenario] = useState(false);
   const [scenarioResult, setScenarioResult] = useState<LiveScenarioResult | null>(null);
   const [scenarioErrorMessage, setScenarioErrorMessage] = useState<string | null>(null);
   const [executionLogEntries, setExecutionLogEntries] = useState<TestExecutionLogEntry[]>(() => {
@@ -791,6 +794,8 @@ function TestTab() {
       setIsStartingReadyScenario(true);
     } else if (scenarioName === LIVE_SCENARIO_ESCALATION_PATH) {
       setIsStartingEscalationScenario(true);
+    } else if (scenarioName === LIVE_SCENARIO_PRODUCTION_DEFECT) {
+      setIsStartingDefectScenario(true);
     } else {
       setIsStartingHitlScenario(true);
     }
@@ -809,8 +814,12 @@ function TestTab() {
       setIsStartingReadyScenario(false);
       setIsStartingHitlScenario(false);
       setIsStartingEscalationScenario(false);
+      setIsStartingDefectScenario(false);
     }
   };
+
+  const anyScenarioStarting =
+    isStartingReadyScenario || isStartingHitlScenario || isStartingEscalationScenario || isStartingDefectScenario;
 
   const logLevelClass: Record<TestExecutionLogLevel, string> = {
     info: 'text-cyan-400',
@@ -832,12 +841,14 @@ function TestTab() {
           Workflow path: Intake → Validation → (Ready path to Jira) or (HITL pause waiting for Product Owner input).
           The Escalation Path test leaves the PO pause unanswered so the response SLA breaches and it escalates to
           "Blocked — senior review" (posts to the escalation channel) — set a short Response SLA and SimHITL "Escalation test" (or off) first.
+          The Production Defect test raises an auto-detected defect ticket that runs all the way through to a fix + deploy; when the fix's Jira
+          reaches Done the originating incident is auto-closed (the loop closes). Turn SimHITL on so the build's PR-review checkpoint auto-advances.
         </p>
         <div className="flex flex-wrap gap-3">
           <button
             type="button"
             onClick={() => startScenario(LIVE_SCENARIO_READY_PATH)}
-            disabled={isStartingReadyScenario || isStartingHitlScenario || isStartingEscalationScenario}
+            disabled={anyScenarioStarting}
             className="bg-cyan-500 hover:bg-cyan-400 text-gray-950 font-semibold px-4 py-2 rounded-lg text-sm transition-all duration-150 disabled:opacity-50"
           >
             {isStartingReadyScenario ? 'Creating Ready incident...' : 'Run Ready Path Test'}
@@ -845,7 +856,7 @@ function TestTab() {
           <button
             type="button"
             onClick={() => startScenario(LIVE_SCENARIO_HITL_PATH)}
-            disabled={isStartingReadyScenario || isStartingHitlScenario || isStartingEscalationScenario}
+            disabled={anyScenarioStarting}
             className="bg-indigo-500 hover:bg-indigo-400 text-white font-semibold px-4 py-2 rounded-lg text-sm transition-all duration-150 disabled:opacity-50"
           >
             {isStartingHitlScenario ? 'Creating HITL incident...' : 'Run HITL Path Test'}
@@ -853,11 +864,20 @@ function TestTab() {
           <button
             type="button"
             onClick={() => startScenario(LIVE_SCENARIO_ESCALATION_PATH)}
-            disabled={isStartingReadyScenario || isStartingHitlScenario || isStartingEscalationScenario}
+            disabled={anyScenarioStarting}
             className="bg-amber-500 hover:bg-amber-400 text-gray-950 font-semibold px-4 py-2 rounded-lg text-sm transition-all duration-150 disabled:opacity-50"
             title="Creates a Product Owner pause; leave it unanswered (set a short Response SLA and SimHITL 'Escalation test' or off) to watch it escalate to the escalation channel."
           >
             {isStartingEscalationScenario ? 'Creating Escalation incident...' : 'Run Escalation Path Test'}
+          </button>
+          <button
+            type="button"
+            onClick={() => startScenario(LIVE_SCENARIO_PRODUCTION_DEFECT)}
+            disabled={anyScenarioStarting}
+            className="bg-rose-500 hover:bg-rose-400 text-white font-semibold px-4 py-2 rounded-lg text-sm transition-all duration-150 disabled:opacity-50"
+            title="Creates an auto-detected production defect ticket. With SimHITL on it runs intake → build → deploy, and the originating incident is auto-closed when the fix's Jira reaches Done — proving the production defect loop closes."
+          >
+            {isStartingDefectScenario ? 'Creating Defect incident...' : 'Run Production Defect Test'}
           </button>
         </div>
       </div>
@@ -926,6 +946,16 @@ export default function WatcherManager() {
     ? (requestedTab as ConfigTabId)
     : 'servicenow';
   const [activeTabId, setActiveTabId] = useState<ConfigTabId>(initialTabId);
+  const devModeEnabled = useDevModeEnabled();
+  // The Test tab is a Dev-Mode-only surface — hide it (and bounce off it if it was deep-linked).
+  const visibleTabs = devModeEnabled
+    ? CONFIGURATION_TABS
+    : CONFIGURATION_TABS.filter((tab) => tab.id !== 'test');
+  useEffect(() => {
+    if (!devModeEnabled && activeTabId === 'test') {
+      setActiveTabId('servicenow');
+    }
+  }, [devModeEnabled, activeTabId]);
   const [adminConfig, setAdminConfig] = useState<AdminConsoleConfig | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [loadErrorMessage, setLoadErrorMessage] = useState<string | null>(null);
@@ -1034,7 +1064,7 @@ export default function WatcherManager() {
       )}
 
       <TabBar
-        tabs={[...CONFIGURATION_TABS]}
+        tabs={[...visibleTabs]}
         activeTabId={activeTabId}
         onTabChange={(tabId) => setActiveTabId(tabId as ConfigTabId)}
       />
@@ -1054,7 +1084,7 @@ export default function WatcherManager() {
       {activeTabId === 'runner' && (
         <RunnerTab initialConfig={adminConfig?.runner ?? DEFAULT_RUNNER_CONFIG} isSaving={isSaving} onSave={handleSaveRunner} />
       )}
-      {activeTabId === 'test' && <TestTab />}
+      {activeTabId === 'test' && devModeEnabled && <TestTab />}
     </div>
   );
 }

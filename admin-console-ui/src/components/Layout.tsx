@@ -1,10 +1,11 @@
 // Shared application shell — provides the sidebar navigation and top header
 // used by every page in the admin console.
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { NavLink, useLocation } from 'react-router-dom';
 import { useTheme } from '../contexts/ThemeContext';
 import { useOptionalChat } from '../contexts/ChatContext';
 import { useFontSize, MIN_STEP, MAX_STEP } from '../contexts/FontSizeContext';
+import { useOptionalDevMode } from '../contexts/DevModeContext';
 import { HeaderArchitectureButton } from './ArchitectureInfo';
 
 // ── Constants ──────────────────────────────────────────────────────────────
@@ -69,6 +70,32 @@ export default function Layout({ children }: LayoutProps) {
   // panel sits beside the content instead of covering it (large screens only).
   const chat = useOptionalChat();
   const isChatPanelDocked = chat?.dockMode === 'panel';
+  const { enabled: devModeEnabled, revealed: devModeRevealed, setEnabled: setDevModeEnabled, toggleRevealed: toggleDevModeRevealed } = useOptionalDevMode();
+  const [isTogglingDevMode, setIsTogglingDevMode] = useState(false);
+
+  // Hidden reveal: Ctrl+Shift+Z surfaces (or re-hides) the Dev Mode switch. There's no other
+  // affordance, so it stays invisible during a normal demo until someone who knows the combo asks.
+  useEffect(() => {
+    function handleKeyDown(event: KeyboardEvent) {
+      if (event.ctrlKey && event.shiftKey && event.key.toLowerCase() === 'z') {
+        event.preventDefault();
+        toggleDevModeRevealed();
+      }
+    }
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [toggleDevModeRevealed]);
+
+  async function handleToggleDevMode() {
+    setIsTogglingDevMode(true);
+    try {
+      await setDevModeEnabled(!devModeEnabled);
+    } catch {
+      /* surfaced by the unchanged switch position; non-fatal */
+    } finally {
+      setIsTogglingDevMode(false);
+    }
+  }
 
   function handleCloseSidebar() {
     setIsMobileSidebarOpen(false);
@@ -161,6 +188,32 @@ export default function Layout({ children }: LayoutProps) {
           <div className="flex-1" />
 
           <div className="flex items-center gap-3">
+            {/* Dev Mode switch — only rendered once revealed via Ctrl+Shift+Z. Deliberately
+                undocumented so it stays out of sight during a normal demo. */}
+            {devModeRevealed && (
+              <button
+                type="button"
+                onClick={handleToggleDevMode}
+                disabled={isTogglingDevMode}
+                title="Dev Mode (Ctrl+Shift+Z to hide)"
+                aria-pressed={devModeEnabled}
+                className={[
+                  'flex items-center gap-2 px-2.5 py-1.5 rounded-lg border text-xs font-medium transition-colors disabled:opacity-50',
+                  devModeEnabled
+                    ? 'border-amber-500/50 bg-amber-500/10 text-amber-500'
+                    : 'border-gray-200 dark:border-gray-700 text-gray-500 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-800',
+                ].join(' ')}
+              >
+                <span
+                  className={[
+                    'inline-block w-2 h-2 rounded-full',
+                    devModeEnabled ? 'bg-amber-400 animate-pulse' : 'bg-gray-400',
+                  ].join(' ')}
+                />
+                Dev Mode {devModeEnabled ? 'On' : 'Off'}
+              </button>
+            )}
+
             {/* Font size control */}
             <div
               className="hidden sm:flex items-center border border-gray-200 dark:border-gray-700 rounded-lg overflow-hidden"

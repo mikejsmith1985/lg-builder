@@ -9,6 +9,7 @@ import { useEffect, useState } from 'react';
 import { getPlaybooks, getAgents, draftPlaybook, createPlaybook, deletePlaybook, runPlaybook, runPlaybookLive } from '../api/client';
 import type { Playbook, PlaybookNode, AgentRecord, PlaybookDraftInput, PlaybookRun } from '../types';
 import { useOptionalChat, type DraftSignal } from '../contexts/ChatContext';
+import { useDevModeEnabled } from '../contexts/DevModeContext';
 import ChatPanel from '../components/chat/ChatPanel';
 
 // ── Run trace (monitoring view) ─────────────────────────────────────────────
@@ -326,6 +327,7 @@ export default function PlaybookViewer() {
   const [isLoading, setIsLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [isComposing, setIsComposing] = useState(false);
+  const devModeEnabled = useDevModeEnabled();
   // Authoring is assistant-driven: the docked assistant drafts a playbook (draft_playbook tool) and
   // the draft flows into the composer/preview via draftSignal. Optional so the page still renders
   // (composer inline) when mounted without a ChatProvider, e.g. in unit tests.
@@ -427,13 +429,24 @@ export default function PlaybookViewer() {
 
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="text-2xl font-semibold text-gray-50">Playbooks</h1>
-        <p className="text-sm text-gray-400 mt-1">
-          The registered, gated flows the Supervisor routes work to. See each flow's trigger and
-          graph, and run it. To create one, describe it to the assistant on the right — it drafts the
-          playbook here for you to preview and approve.
-        </p>
+      <div className="flex items-start justify-between gap-4">
+        <div>
+          <h1 className="text-2xl font-semibold text-gray-50">Playbooks</h1>
+          <p className="text-sm text-gray-400 mt-1">
+            The registered, gated flows the Supervisor routes work to. See each flow's trigger and
+            graph, and run it. To create one, describe it to the assistant on the right — it drafts the
+            playbook here for you to preview and approve.
+          </p>
+        </div>
+        {/* Manual create — Dev Mode only (assistant-driven authoring is the normal path). */}
+        {devModeEnabled && !isComposing && (
+          <button
+            onClick={openComposer}
+            className="shrink-0 bg-cyan-500 hover:bg-cyan-400 text-gray-950 font-semibold px-4 py-2 rounded-lg text-sm"
+          >
+            + New Playbook
+          </button>
+        )}
       </div>
 
       {isLoading && <div className="text-sm text-gray-400">Loading playbooks…</div>}

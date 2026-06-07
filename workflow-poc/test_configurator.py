@@ -44,8 +44,10 @@ def test_system_prompt_is_de_named_and_enables_authoring():
 
 
 def test_system_prompt_describes_workflow_spec_ingest():
-    """The prompt guides building a whole workflow from a pasted/attached spec (Mermaid or prose)."""
-    prompt = build_system_prompt("GUIDE TEXT")
+    """The prompt guides building a whole workflow from a pasted/attached spec (Mermaid or prose).
+
+    Only when Dev Mode is on — the authoring capabilities are gated behind it."""
+    prompt = build_system_prompt("GUIDE TEXT", dev_mode_enabled=True)
     assert "Mermaid" in prompt
     # Reuse-first authoring and the linear-only caveat are both spelled out.
     assert "REUSE" in prompt
@@ -201,6 +203,7 @@ def test_create_agent_tool_adds_a_custom_agent():
             TOOL_CREATE_AGENT,
             {"name": "Release Notes Writer", "kind": "worker", "description": "Use me to draft release notes."},
             store,
+            dev_mode_enabled=True,
         )
     )
     created_id = result["created_agent_id"]
@@ -214,7 +217,7 @@ def test_create_agent_tool_rejects_bad_kind():
 
     store = _temp_store()
     result = execute_configurator_tool(
-        TOOL_CREATE_AGENT, {"name": "X", "kind": "boss", "description": "d"}, store
+        TOOL_CREATE_AGENT, {"name": "X", "kind": "boss", "description": "d"}, store, dev_mode_enabled=True
     )
     assert "Invalid kind" in result
 
@@ -233,6 +236,7 @@ def test_draft_playbook_tool_previews_without_saving():
             TOOL_DRAFT_PLAYBOOK,
             {"name": "Triage", "trigger": "Run me for triage.", "worker_agent_ids": ["worker_intake", "worker_validator"]},
             store,
+            dev_mode_enabled=True,
         )
     )
     assert result["draft"] is True and result["saved"] is False
@@ -250,6 +254,7 @@ def test_save_playbook_tool_persists_after_approval():
             TOOL_SAVE_PLAYBOOK,
             {"name": "Triage", "trigger": "Run me for triage.", "worker_agent_ids": ["worker_intake"]},
             store,
+            dev_mode_enabled=True,
         )
     )
     assert result["saved"] is True
@@ -265,6 +270,7 @@ def test_draft_playbook_tool_rejects_a_watcher_step():
         TOOL_DRAFT_PLAYBOOK,
         {"name": "Bad", "trigger": "run", "worker_agent_ids": ["watcher_servicenow_poller"]},
         store,
+        dev_mode_enabled=True,
     )
     assert "Could not draft" in result
 
@@ -297,9 +303,61 @@ def test_draft_playbook_gap_detection_surfaces_missing_agents():
             TOOL_DRAFT_PLAYBOOK,
             {"name": "DoD flow", "trigger": "run me", "worker_agent_ids": ["worker_validator", "worker_dod_gate"]},
             store,
+            dev_mode_enabled=True,
         )
     )
     assert result["draft"] is False
     assert result["missing_agents"] == ["worker_dod_gate"]
     # Nothing was saved.
     assert all(p.playbook_id != "DoD flow" for p in store.list_playbooks())
+
+
+# ── Dev Mode gating (authoring is hidden unless Dev Mode is on) ─────────────────
+
+
+def test_authoring_tools_withheld_from_model_when_dev_mode_off():
+    """GIVEN Dev Mode off WHEN building the advertised tool list THEN the authoring tools are absent
+    (so the model never learns it can create agents/playbooks), and present when Dev Mode is on."""
+    from configurator_tools import (
+        get_configurator_tools,
+        TOOL_CREATE_AGENT,
+        TOOL_DRAFT_PLAYBOOK,
+        TOOL_SAVE_PLAYBOOK,
+        TOOL_LIST_AGENTS,
+    )
+
+    off_names = {tool["name"] for tool in get_configurator_tools(False)}
+    on_names = {tool["name"] for tool in get_configurator_tools(True)}
+
+    for gated in (TOOL_CREATE_AGENT, TOOL_DRAFT_PLAYBOOK, TOOL_SAVE_PLAYBOOK):
+        assert gated not in off_names
+        assert gated in on_names
+    # Read-only tools remain available regardless.
+    assert TOOL_LIST_AGENTS in off_names
+
+
+def test_execute_authoring_tool_refused_when_dev_mode_off():
+    """GIVEN Dev Mode off WHEN an authoring tool is executed anyway THEN it is refused with a generic
+    message (no mention of Dev Mode) and nothing is created — the executor is a backstop gate."""
+    from configurator_tools import TOOL_CREATE_AGENT
+
+    store = _temp_store()
+    before = len(store.list_agent_records())
+    # dev_mode_enabled defaults to False.
+    result = execute_configurator_tool(
+        TOOL_CREATE_AGENT, {"name": "Sneaky", "kind": "worker", "description": "d"}, store
+    )
+    assert "isn't available" in result
+    assert "dev mode" not in result.lower()  # never advertises the hidden feature
+    assert len(store.list_agent_records()) == before  # nothing created
+
+
+def test_system_prompt_omits_authoring_when_dev_mode_off():
+    """GIVEN Dev Mode off WHEN building the prompt THEN the authoring guidance is absent so the model
+    won't offer to create agents/playbooks; present when on."""
+    off_prompt = build_system_prompt("GUIDE TEXT")  # default: off
+    on_prompt = build_system_prompt("GUIDE TEXT", dev_mode_enabled=True)
+    assert "create_agent" not in off_prompt
+    assert "draft_playbook" not in off_prompt
+    assert "create_agent" in on_prompt
+    assert "draft_playbook" in on_prompt

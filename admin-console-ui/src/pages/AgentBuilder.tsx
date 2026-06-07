@@ -10,9 +10,10 @@
 import { useEffect, useState } from 'react';
 import type { FormEvent } from 'react';
 import { Link } from 'react-router-dom';
-import { getAgents, updateAgent, deleteAgent, testAgent } from '../api/client';
+import { getAgents, updateAgent, deleteAgent, testAgent, createAgent } from '../api/client';
 import type { AgentRecord, AgentRecordInput, AgentTestResult } from '../types';
 import { useOptionalChat, type DraftSignal } from '../contexts/ChatContext';
+import { useDevModeEnabled } from '../contexts/DevModeContext';
 
 // Connectors whose field configuration lives in a Config tab — used to deep-link from an agent card
 // to the (global) connector configuration, so an operator can "open an agent and reach its config".
@@ -194,6 +195,105 @@ function AgentForm({
   );
 }
 
+// ── Manual create form (Dev Mode only) ───────────────────────────────────────
+
+const EMPTY_AGENT_INPUT: AgentRecordInput = {
+  name: '',
+  kind: 'worker',
+  description: '',
+  systemPrompt: '',
+  model: '',
+  connectors: [],
+  ioContract: { inputs: [], outputs: [] },
+  rails: {},
+};
+
+function CreateAgentForm({
+  isBusy,
+  onCreate,
+  onCancel,
+}: {
+  isBusy: boolean;
+  onCreate: (draft: AgentRecordInput) => void;
+  onCancel: () => void;
+}) {
+  // Full identity is editable here (unlike the config-only edit form) — this is the re-introduced
+  // manual authoring path, available only in Dev Mode.
+  const [name, setName] = useState('');
+  const [kind, setKind] = useState<'watcher' | 'worker'>('worker');
+  const [description, setDescription] = useState('');
+  const [systemPrompt, setSystemPrompt] = useState('');
+  const [model, setModel] = useState('');
+  const [connectors, setConnectors] = useState('');
+
+  const inputClass =
+    'w-full px-3 py-2 rounded-lg text-sm bg-gray-800 border border-gray-700 text-gray-100 focus:outline-none focus:ring-2 focus:ring-cyan-500';
+
+  function handleSubmit(event: FormEvent) {
+    event.preventDefault();
+    onCreate({
+      ...EMPTY_AGENT_INPUT,
+      name: name.trim(),
+      kind,
+      description: description.trim(),
+      systemPrompt: systemPrompt.trim(),
+      model: model.trim(),
+      connectors: parseList(connectors),
+    });
+  }
+
+  const canSubmit = name.trim().length > 0 && description.trim().length > 0 && !isBusy;
+
+  return (
+    <form onSubmit={handleSubmit} className="space-y-3 text-sm">
+      <p className="text-xs text-gray-500">Author a new agent by hand. Name and description are required.</p>
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <label className="block">
+          <span className="text-[11px] uppercase tracking-wider text-gray-500">Name</span>
+          <input className={inputClass} value={name} onChange={(e) => setName(e.target.value)} placeholder="Release Notes Writer" />
+        </label>
+        <label className="block">
+          <span className="text-[11px] uppercase tracking-wider text-gray-500">Kind</span>
+          <select className={inputClass} value={kind} onChange={(e) => setKind(e.target.value as 'watcher' | 'worker')}>
+            <option value="worker">worker (summoned on demand)</option>
+            <option value="watcher">watcher (always-on source)</option>
+          </select>
+        </label>
+      </div>
+      <label className="block">
+        <span className="text-[11px] uppercase tracking-wider text-gray-500">Description (the "use me when…" routing text)</span>
+        <textarea className={inputClass} rows={2} value={description} onChange={(e) => setDescription(e.target.value)} placeholder="Use me to draft release notes from merged PRs." />
+      </label>
+      <label className="block">
+        <span className="text-[11px] uppercase tracking-wider text-gray-500">System prompt (optional)</span>
+        <textarea className={inputClass} rows={3} value={systemPrompt} onChange={(e) => setSystemPrompt(e.target.value)} />
+      </label>
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <label className="block">
+          <span className="text-[11px] uppercase tracking-wider text-gray-500">Model (optional)</span>
+          <input className={inputClass} value={model} onChange={(e) => setModel(e.target.value)} placeholder="inherit runtime" />
+        </label>
+        <label className="block">
+          <span className="text-[11px] uppercase tracking-wider text-gray-500">Connectors (comma-sep)</span>
+          <input className={inputClass} value={connectors} onChange={(e) => setConnectors(e.target.value)} placeholder="jira, github" />
+        </label>
+      </div>
+      <div className="flex gap-2 pt-1">
+        <button
+          type="submit"
+          disabled={!canSubmit}
+          className="bg-cyan-500 hover:bg-cyan-400 text-gray-950 font-semibold px-4 py-2 rounded-lg text-sm disabled:opacity-50"
+        >
+          {isBusy ? 'Creating…' : 'Create agent'}
+        </button>
+        <button type="button" onClick={onCancel} className="px-4 py-2 rounded-lg text-sm text-gray-400 hover:text-gray-200">
+          Cancel
+        </button>
+      </div>
+    </form>
+  );
+}
+
 // ── Test panel ──────────────────────────────────────────────────────────────
 
 function AgentTestPanel({ agent }: { agent: AgentRecord }) {
@@ -252,9 +352,10 @@ function AgentTestPanel({ agent }: { agent: AgentRecord }) {
 
 // ── Page ──────────────────────────────────────────────────────────────────────
 
-type Mode = 'view' | 'edit' | 'test';
+type Mode = 'view' | 'edit' | 'test' | 'create';
 
 export default function AgentBuilder() {
+  const devModeEnabled = useDevModeEnabled();
   const [agents, setAgents] = useState<AgentRecord[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [mode, setMode] = useState<Mode>('view');
@@ -318,6 +419,21 @@ export default function AgentBuilder() {
     }
   }
 
+  async function handleCreate(draft: AgentRecordInput) {
+    setIsBusy(true);
+    setError(null);
+    try {
+      const created = await createAgent(draft);
+      await refresh(created.agentId);
+      setJustCreatedId(created.agentId);
+      setMode('view');
+    } catch (createError) {
+      setError(createError instanceof Error ? createError.message : 'Create failed.');
+    } finally {
+      setIsBusy(false);
+    }
+  }
+
   async function handleDelete(agent: AgentRecord) {
     if (!window.confirm(`Delete agent "${agent.name}"?`)) return;
     setError(null);
@@ -334,13 +450,24 @@ export default function AgentBuilder() {
 
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="text-2xl font-semibold text-gray-50">Agents</h1>
-        <p className="text-sm text-gray-400 mt-1">
-          The single-purpose agents the Supervisor routes work to. View them as business cards or raw
-          records, edit or test your own. To create a new agent, describe it to the assistant on the
-          right — it authors the agent and it appears here for you to review.
-        </p>
+      <div className="flex items-start justify-between gap-4">
+        <div>
+          <h1 className="text-2xl font-semibold text-gray-50">Agents</h1>
+          <p className="text-sm text-gray-400 mt-1">
+            The single-purpose agents the Supervisor routes work to. View them as business cards or raw
+            records, edit or test your own. To create a new agent, describe it to the assistant on the
+            right — it authors the agent and it appears here for you to review.
+          </p>
+        </div>
+        {/* Manual create — Dev Mode only (assistant-driven authoring is the normal path). */}
+        {devModeEnabled && (
+          <button
+            onClick={() => { setMode('create'); setError(null); }}
+            className="shrink-0 bg-cyan-500 hover:bg-cyan-400 text-gray-950 font-semibold px-4 py-2 rounded-lg text-sm"
+          >
+            + New Agent
+          </button>
+        )}
       </div>
 
       {error && (
@@ -380,7 +507,12 @@ export default function AgentBuilder() {
 
           {/* Detail / form / test */}
           <section className="flex-1 min-w-0">
-            {selected ? (
+            {mode === 'create' ? (
+              <div className="bg-gray-900/40 border border-gray-800 rounded-xl p-5 space-y-4">
+                <h2 className="text-lg font-semibold text-gray-100">New agent</h2>
+                <CreateAgentForm isBusy={isBusy} onCreate={handleCreate} onCancel={() => setMode('view')} />
+              </div>
+            ) : selected ? (
               <div className="space-y-4">
                 {justCreatedId === selected.agentId && (
                   <div className="flex items-start justify-between gap-3 rounded-xl border border-emerald-400/30 bg-emerald-400/10 px-4 py-3">

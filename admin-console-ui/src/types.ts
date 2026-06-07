@@ -121,7 +121,7 @@ export interface ServiceNowFieldOption {
 
 /** Response payload for one-click live ServiceNow test scenarios */
 export interface LiveScenarioResult {
-  scenarioName: 'ready_path' | 'hitl_path' | 'escalation_path';
+  scenarioName: 'ready_path' | 'hitl_path' | 'escalation_path' | 'production_defect';
   incidentNumber: string;
   incidentSysId: string;
   expectedBehavior: string;
@@ -304,6 +304,8 @@ export interface RuntimeExperienceConfig {
   isEnabled: boolean;
   conversationPolicy: ConversationPolicyConfig;
   aiRuntime: AIRuntimeConfig;
+  /** Master Dev Mode flag (server-persisted). When on, gated/builder features are revealed. */
+  devModeEnabled: boolean;
 }
 
 /** Runtime status summary for PO-friendly readiness checks */

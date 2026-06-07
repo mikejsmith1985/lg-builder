@@ -1214,6 +1214,50 @@ def test_escalation_path_scenario_is_supported_and_reaches_po_pause():
     assert "expense" not in combined_text
 
 
+def test_production_defect_scenario_is_supported_and_dor_ready():
+    """The production-defect scenario is registered and produces a fully-specified, defect-shaped,
+    DoR-ready ticket (so it flows straight through to a fix + deploy, where the close-the-loop
+    trigger resolves the originating incident)."""
+    import admin_console_api
+    from admin_console_models import ServiceNowConnectionConfig, ServiceNowIssueTypeConfig
+
+    assert (
+        admin_console_api.LIVE_TEST_SCENARIO_PRODUCTION_DEFECT
+        in admin_console_api.SUPPORTED_LIVE_TEST_SCENARIOS
+    )
+
+    service_now_config = ServiceNowConnectionConfig(
+        instance_url="https://example.service-now.com",
+        username="admin",
+        password="password",
+        issue_types=(ServiceNowIssueTypeConfig(
+            issue_type_name="Incident",
+            table_name="incident",
+            selected_fields=(
+                {"field_name": "short_description", "field_label": "Short Description"},
+                {"field_name": "description", "field_label": "Description"},
+            ),
+            display_field_names=("short_description",),
+        ),),
+    )
+
+    incident_payload = admin_console_api._build_live_scenario_ticket_payload(
+        service_now_config,
+        admin_console_api.LIVE_TEST_SCENARIO_PRODUCTION_DEFECT,
+    )
+
+    title = incident_payload["short_description"].lower()
+    description = incident_payload["description"].lower()
+    # Shaped like the watcher's auto-raised defect.
+    assert "[auto-detected]" in title
+    # DoR-ready so it passes validation without an intake HITL pause.
+    assert "acceptance criteria" in description
+    assert "business value" in description
+    assert "hello, world!" in description  # the corrected greeting (the fix)
+    # Reads as a production defect whose resolution is gated on the fix shipping.
+    assert "production defect" in description
+
+
 # ── AI connection test endpoint tests ─────────────────────────────────────────
 
 
@@ -2120,6 +2164,7 @@ def test_list_agents_returns_builtin_workers_and_watchers(test_client_and_store)
 def test_create_edit_and_delete_custom_agent(test_client_and_store):
     """GIVEN the API WHEN creating, editing, and deleting a custom agent THEN each step persists."""
     api_client, _store = test_client_and_store
+    _enable_dev_mode(api_client)  # agent creation is Dev-Mode-gated
 
     created = api_client.post(
         "/api/agents",
@@ -2195,6 +2240,7 @@ def test_test_connector_agent_reports_not_offline_testable(test_client_and_store
 def test_draft_playbook_validates_without_saving(test_client_and_store):
     """GIVEN a valid spec WHEN drafting THEN a graph is returned but the library is unchanged."""
     api_client, store = test_client_and_store
+    _enable_dev_mode(api_client)  # playbook authoring is Dev-Mode-gated
     before = len(store.list_playbooks())
 
     response = api_client.post(
@@ -2217,6 +2263,7 @@ def test_draft_playbook_validates_without_saving(test_client_and_store):
 def test_draft_playbook_rejects_a_watcher_step(test_client_and_store):
     """GIVEN a watcher in the steps WHEN drafting THEN the API rejects it (422)."""
     api_client, _store = test_client_and_store
+    _enable_dev_mode(api_client)  # playbook authoring is Dev-Mode-gated
     response = api_client.post(
         "/api/playbooks/draft",
         json={"name": "Bad", "trigger": "run me when", "worker_agent_ids": ["watcher_servicenow_poller"]},
@@ -2227,6 +2274,7 @@ def test_draft_playbook_rejects_a_watcher_step(test_client_and_store):
 def test_create_then_delete_generated_playbook(test_client_and_store):
     """GIVEN an approved spec WHEN created THEN it joins the library and can be deleted."""
     api_client, store = test_client_and_store
+    _enable_dev_mode(api_client)  # playbook authoring is Dev-Mode-gated
 
     created = api_client.post(
         "/api/playbooks",
@@ -2258,6 +2306,7 @@ _RUN_SAMPLE = {"title": "Add CSV export", "description": "As an analyst I want C
 def test_end_to_end_draft_approve_run(test_client_and_store):
     """The whole chain: draft a playbook of offline workers, approve it, then run it over the registry."""
     api_client, _store = test_client_and_store
+    _enable_dev_mode(api_client)  # playbook authoring is Dev-Mode-gated
     spec = {
         "name": "Readiness + clarify",
         "trigger": "Run me to check readiness and ask questions.",
@@ -2312,6 +2361,7 @@ def test_test_gap_agent_runs_offline(test_client_and_store):
 def test_run_live_playbook_uses_live_executors(test_client_and_store, monkeypatch):
     """GIVEN live executors WHEN running a playbook live THEN the connector steps run via them."""
     api_client, _store = test_client_and_store
+    _enable_dev_mode(api_client)  # playbook authoring is Dev-Mode-gated
     created = api_client.post(
         "/api/playbooks",
         json={"name": "Live", "trigger": "run me live", "worker_agent_ids": ["worker_validator"]},
@@ -2342,6 +2392,7 @@ def test_run_live_unknown_playbook_returns_404(test_client_and_store):
 def test_run_live_returns_503_when_connectors_unconfigured(test_client_and_store, monkeypatch):
     """GIVEN no connector credentials WHEN running live THEN a clear 503 is returned (not a 500)."""
     api_client, _store = test_client_and_store
+    _enable_dev_mode(api_client)  # playbook authoring is Dev-Mode-gated
     created = api_client.post(
         "/api/playbooks",
         json={"name": "Live", "trigger": "run me live", "worker_agent_ids": ["worker_validator"]},
@@ -2431,3 +2482,50 @@ def test_put_langfuse_new_secret_overwrites_stored_secret(test_client_and_store)
     api_client.put("/api/config/langfuse", json=_build_langfuse_payload(secret_key="sk-lf-brand-new"))
     saved = store.get_active_config()
     assert saved.langfuse.secret_key == "sk-lf-brand-new"
+
+
+# ── Dev Mode gating on creation endpoints ──────────────────────────────────────
+
+
+def _enable_dev_mode(api_client) -> None:
+    """Flip the server-side Dev Mode flag on via the runtime config endpoint."""
+    response = api_client.put("/api/config/runtime", json={"dev_mode_enabled": True})
+    assert response.status_code == 200
+    assert response.json()["dev_mode_enabled"] is True
+
+
+def test_create_agent_is_forbidden_when_dev_mode_off(test_client_and_store):
+    """GIVEN Dev Mode off (default) WHEN creating an agent THEN the endpoint refuses with 403 and a
+    generic message that never names Dev Mode."""
+    api_client, _store = test_client_and_store
+    response = api_client.post(
+        "/api/agents", json={"name": "Gated", "kind": "worker", "description": "should not be created"}
+    )
+    assert response.status_code == 403
+    assert "dev mode" not in response.json()["detail"].lower()
+
+
+def test_create_agent_succeeds_when_dev_mode_on(test_client_and_store):
+    """GIVEN Dev Mode on WHEN creating an agent THEN it is created (201)."""
+    api_client, _store = test_client_and_store
+    _enable_dev_mode(api_client)
+    response = api_client.post(
+        "/api/agents", json={"name": "Builder Agent", "kind": "worker", "description": "use me to build"}
+    )
+    assert response.status_code == 201
+
+
+def test_playbook_draft_and_save_forbidden_when_dev_mode_off(test_client_and_store):
+    """GIVEN Dev Mode off WHEN drafting or saving a playbook THEN both endpoints refuse with 403."""
+    api_client, _store = test_client_and_store
+    payload = {"name": "P", "trigger": "run me", "worker_agent_ids": ["worker_intake"]}
+    assert api_client.post("/api/playbooks/draft", json=payload).status_code == 403
+    assert api_client.post("/api/playbooks", json=payload).status_code == 403
+
+
+def test_runtime_config_round_trips_dev_mode_flag(test_client_and_store):
+    """GIVEN dev_mode_enabled saved via the runtime endpoint THEN it persists and reads back on."""
+    api_client, store = test_client_and_store
+    _enable_dev_mode(api_client)
+    assert store.get_active_config().runtime.dev_mode_enabled is True
+    assert api_client.get("/api/config").json()["runtime"]["dev_mode_enabled"] is True

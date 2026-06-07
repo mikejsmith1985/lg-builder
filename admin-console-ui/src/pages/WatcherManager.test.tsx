@@ -85,6 +85,13 @@ const { mockAdminConfig } = vi.hoisted(() => ({
   },
 }));
 
+// The Test tab is Dev-Mode-gated; force Dev Mode on so these tests exercise it as before.
+vi.mock('../contexts/DevModeContext', () => ({
+  useDevModeEnabled: () => true,
+  useDevMode: () => ({ enabled: true, revealed: false, loading: false, setEnabled: vi.fn(), toggleRevealed: vi.fn() }),
+  useOptionalDevMode: () => ({ enabled: true, revealed: false, loading: false, setEnabled: vi.fn(), toggleRevealed: vi.fn() }),
+}));
+
 vi.mock('../api/client', () => ({
   getAdminConfig: vi.fn().mockResolvedValue(mockAdminConfig),
   saveServiceNowConfig: vi.fn().mockResolvedValue(mockAdminConfig.servicenow),

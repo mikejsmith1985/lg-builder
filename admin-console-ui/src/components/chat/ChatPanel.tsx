@@ -8,12 +8,14 @@ import React, { useEffect, useRef, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { useChat, type DockMode } from '../../contexts/ChatContext';
+import { useDevModeEnabled } from '../../contexts/DevModeContext';
 import FlowbotSetup from './FlowbotSetup';
 import UserSelector from './UserSelector';
 
-const QUICK_ACTIONS = [
-  'Create an agent',
-  'Build a playbook',
+// Quick-action chips. The agent/playbook authoring prompts are Dev-Mode-only so they don't
+// advertise the hidden builder capability during a normal demo.
+const DEV_MODE_QUICK_ACTIONS = ['Create an agent', 'Build a playbook'];
+const BASE_QUICK_ACTIONS = [
   'Show me the workflow templates',
   'How does the review queue work?',
 ];
@@ -48,6 +50,8 @@ function ModeButton({
 
 export default function ChatPanel() {
   const { dockMode, setDockMode, messages, isStreaming, sendMessage, isOnboarding, isSelectingUser, currentUser, completeOnboarding, switchUser } = useChat();
+  const devModeEnabled = useDevModeEnabled();
+  const quickActions = devModeEnabled ? [...DEV_MODE_QUICK_ACTIONS, ...BASE_QUICK_ACTIONS] : BASE_QUICK_ACTIONS;
   const [draft, setDraft] = useState('');
   const transcriptEndRef = useRef<HTMLDivElement>(null);
 
@@ -149,7 +153,7 @@ export default function ChatPanel() {
               console works.
             </p>
             <div className="flex flex-wrap gap-2">
-              {QUICK_ACTIONS.map((action) => (
+              {quickActions.map((action) => (
                 <button
                   key={action}
                   type="button"

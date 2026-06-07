@@ -21,6 +21,7 @@ import type {
 } from '../types';
 import { InfoTip } from '../components/Tooltip';
 import AiSettingsPanel from '../components/config/AiSettingsPanel';
+import { useDevModeEnabled } from '../contexts/DevModeContext';
 
 const SUPPORTED_PLATFORM_OPTIONS: NotificationPlatform[] = ['discord', 'teams', 'slack', 'webex'];
 
@@ -56,6 +57,7 @@ const DEFAULT_RUNTIME_CONFIG: RuntimeExperienceConfig = {
       'Validate readiness, ask clarifying questions, and keep explanations business-friendly.',
     temperature: 0.2,
   },
+  devModeEnabled: false,
 };
 
 // ── Shared form field components ─────────────────────────────────────────────
@@ -191,6 +193,7 @@ function TimelineCard({ stopEvent }: TimelineCardProps) {
 // ── Main Page ────────────────────────────────────────────────────────────────
 
 export default function Runtime() {
+  const devModeEnabled = useDevModeEnabled();
   const [runtimeConfig, setRuntimeConfig] = useState<RuntimeExperienceConfig>(DEFAULT_RUNTIME_CONFIG);
   const [runtimeStatus, setRuntimeStatus] = useState<RuntimeStatus | null>(null);
   const [timelineStopEvents, setTimelineStopEvents] = useState<StopEvent[]>([]);
@@ -513,7 +516,8 @@ export default function Runtime() {
           </div>
         </div>
 
-        {/* SimHITL Section */}
+        {/* SimHITL Section — Dev Mode only (hidden in a normal demo). */}
+        {devModeEnabled && (
         <div className="bg-white dark:bg-gray-900 rounded-xl border border-gray-200 dark:border-gray-800 p-5 shadow-lg shadow-black/20">
           <div className="mb-4">
             <h2 className="text-xs font-medium text-gray-400 uppercase tracking-wider flex items-center">
@@ -587,6 +591,7 @@ export default function Runtime() {
             </div>
           </div>
         </div>
+        )}
 
         <div className="flex items-center gap-3">
           <button

@@ -30,11 +30,15 @@ _active_run_registry: Any = None
 # The shared admin store, kept so the intake→build handoff can create a BuildState (mirrors the
 # poll runner) when a pushed ticket completes intake on the ready path.
 _store: Any = None
+# The shared Jira↔ServiceNow link registry. Recorded at Jira-create time so the close-the-loop
+# trigger (running in the runner) can close the originating incident once its Jira reaches Done.
+# Without this, push-mode tickets created a Jira issue but never linked it, so the loop never closed.
+_jira_snow_link_registry: Any = None
 
 
 async def _ensure_orchestrator() -> tuple[Any, Any]:
     """Build (once) and return the shared intake orchestrator + active-run registry."""
-    global _orchestrator, _resource_stack, _active_run_registry, _store
+    global _orchestrator, _resource_stack, _active_run_registry, _store, _jira_snow_link_registry
     if _orchestrator is not None:
         return _orchestrator, _active_run_registry
 
@@ -107,6 +111,13 @@ async def _ensure_orchestrator() -> tuple[Any, Any]:
         _active_run_registry = SQLiteActiveWorkflowRunRegistry(
             database_path=os.path.join(checkpoint_directory, WORKFLOW_STATE_DATABASE_FILE_NAME)
         )
+        from close_loop_trigger import SQLiteJiraSnowLinkRegistry
+
+        # Same shared SQLite DB the runner's close-the-loop trigger reads, so a link recorded here
+        # (push path) is visible to the trigger and the incident is closed when its Jira reaches Done.
+        _jira_snow_link_registry = SQLiteJiraSnowLinkRegistry(
+            database_path=os.path.join(checkpoint_directory, WORKFLOW_STATE_DATABASE_FILE_NAME)
+        )
         logger.info(
             "push trigger: intake orchestrator ready (checkpoint_dir=%s) — driven by ServiceNow webhook.",
             checkpoint_directory,
@@ -172,6 +183,28 @@ async def start_intake_for_ticket(ticket_id: str) -> dict[str, Any]:
     jira_issue_id = getattr(ticket_state, "jira_issue_id", None) if ticket_state is not None else None
     jira_issue_url = getattr(ticket_state, "jira_issue_url", None) if ticket_state is not None else None
     if not is_interrupted and jira_issue_id and _store is not None:
+        # Record the Jira↔ServiceNow link so the close-the-loop trigger can close THIS incident when
+        # its Jira reaches Done. The poll runner records this at Jira-create time; the push path must
+        # do the same or the loop never closes (e.g. a production-defect ticket would deploy a fix but
+        # the originating incident would stay open forever).
+        if _jira_snow_link_registry is not None:
+            try:
+                active_config = _store.get_active_config()
+                _first_issue_type = (
+                    active_config.servicenow.issue_types[0]
+                    if active_config is not None and active_config.servicenow is not None
+                    and active_config.servicenow.issue_types
+                    else None
+                )
+                snow_table = _first_issue_type.table_name if _first_issue_type else "incident"
+                _jira_snow_link_registry.record_link(
+                    jira_issue_key=jira_issue_id,
+                    snow_ticket_identifier=ticket_id,
+                    snow_table=snow_table,
+                )
+                logger.info("push trigger: linked Jira %s ↔ ServiceNow %s for close-the-loop.", jira_issue_id, ticket_id)
+            except Exception as link_error:  # never fail the webhook over the link record
+                logger.warning("push trigger: could not record Jira↔SNow link for %s: %s", ticket_id, link_error)
         try:
             from types import SimpleNamespace
 

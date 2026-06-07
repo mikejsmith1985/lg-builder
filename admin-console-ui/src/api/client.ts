@@ -637,6 +637,7 @@ function mapRuntimeFromApi(raw: Record<string, unknown>): RuntimeExperienceConfi
       (raw['conversation_policy'] as Record<string, unknown>) ?? {},
     ),
     aiRuntime: mapAiRuntimeFromApi((raw['ai_runtime'] as Record<string, unknown>) ?? {}),
+    devModeEnabled: Boolean(raw['dev_mode_enabled'] ?? false),
   };
 }
 
@@ -660,6 +661,7 @@ function mapRuntimeToApi(config: RuntimeExperienceConfig): Record<string, unknow
     is_enabled: config.isEnabled,
     conversation_policy: mapConversationPolicyToApi(config.conversationPolicy),
     ai_runtime: mapAiRuntimeToApi(config.aiRuntime),
+    dev_mode_enabled: config.devModeEnabled,
   };
 }
 

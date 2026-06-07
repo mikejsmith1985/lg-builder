@@ -125,6 +125,15 @@ def test_workflow_blueprint_default_contains_locked_intake_and_validation_steps(
     assert workflow_blueprint.ready_path_steps == ["jira_create", "servicenow_writeback"]
 
 
+def test_workflow_blueprint_default_activates_close_the_loop():
+    """The default blueprint carries the deferred Close step so the loop actually closes — a
+    deployed ticket's originating ServiceNow incident is resolved when its Jira reaches Done."""
+    from workflow_step_catalog import WORKFLOW_STEP_SERVICENOW_CLOSE
+
+    workflow_blueprint = WorkflowBlueprintConfig.default()
+    assert WORKFLOW_STEP_SERVICENOW_CLOSE in workflow_blueprint.pipeline_steps
+
+
 def test_admin_console_config_from_dict_defaults_workflow_blueprint_when_missing():
     """GIVEN legacy payload without workflow blueprint WHEN restored THEN workflow blueprint defaults are applied."""
     restored_admin_console_config = AdminConsoleConfig.from_dict(

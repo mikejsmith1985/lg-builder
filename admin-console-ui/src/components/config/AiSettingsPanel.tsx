@@ -64,6 +64,7 @@ const DEFAULT_RUNTIME_FALLBACK: RuntimeExperienceConfig = {
     escalationChannelWebhookUrl: '',
   },
   aiRuntime: DEFAULT_AI_RUNTIME,
+  devModeEnabled: false,
 };
 
 // ── Local dark-styled form controls (kept local to match the existing per-page pattern) ───────

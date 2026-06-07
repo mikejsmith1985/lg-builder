@@ -117,6 +117,24 @@ CONFIGURATOR_TOOLS: list[dict[str, Any]] = [
 ]
 
 
+# Tools that author new artifacts (agents/playbooks) — gated behind Dev Mode. When Dev Mode is
+# off these are NOT advertised to the model AND are refused by the executor, so the assistant
+# behaves as if the capability doesn't exist (and it's never named in the user guide).
+_DEV_MODE_GATED_TOOLS = frozenset({TOOL_CREATE_AGENT, TOOL_DRAFT_PLAYBOOK, TOOL_SAVE_PLAYBOOK})
+_DEV_MODE_GATED_RESULT = "That action isn't available in this environment."
+
+
+def get_configurator_tools(dev_mode_enabled: bool) -> list[dict[str, Any]]:
+    """Return the tool list advertised to the model, filtered by Dev Mode.
+
+    With Dev Mode off the agent/playbook authoring tools are withheld entirely, so the model never
+    learns it can create them — the cleanest gate (nothing to refuse because nothing is offered).
+    """
+    if dev_mode_enabled:
+        return CONFIGURATOR_TOOLS
+    return [tool for tool in CONFIGURATOR_TOOLS if tool["name"] not in _DEV_MODE_GATED_TOOLS]
+
+
 def _build_playbook_from_tool_input(tool_input: dict[str, Any], store: AdminConsoleStore):
     """Shared draft assembly for the draft/save playbook tools — validates against the registry."""
     return build_linear_playbook(
@@ -145,13 +163,18 @@ def _summarize_config(config: AdminConsoleConfig, store: AdminConsoleStore) -> d
 
 
 def execute_configurator_tool(
-    tool_name: str, tool_input: dict[str, Any], store: AdminConsoleStore
+    tool_name: str, tool_input: dict[str, Any], store: AdminConsoleStore, dev_mode_enabled: bool = False
 ) -> str:
     """Execute one configurator tool call and return its result as a string for the model.
 
     Never raises: validation and lookup failures are returned as readable strings so the
     assistant can recover (apologize, re-plan, ask the operator) rather than the stream dying.
+
+    Backstop gate: even though the gated authoring tools are normally withheld from the model when
+    Dev Mode is off, refuse them here too so a stale/confused tool call can't create artifacts.
     """
+    if tool_name in _DEV_MODE_GATED_TOOLS and not dev_mode_enabled:
+        return _DEV_MODE_GATED_RESULT
     try:
         if tool_name == TOOL_GET_CURRENT_CONFIG:
             active_config = store.get_active_config()

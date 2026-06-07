@@ -62,19 +62,17 @@ ServiceNow incident
 
 - **The assistant — conversational workspace + focal point** — a built-in chat **dock**
   pinned to the right of every page (collapses to a slim edge rail; never a floating corner
-  bubble). It answers questions about any feature, and — the primary way you work now —
-  **authors your agents and playbooks** from plain English, applying changes via tools. It
-  opens automatically on first launch so each teammate connects their own AI key before
-  using the shared URL.
+  bubble). It answers questions about any feature in plain English, explains how things work,
+  and helps you find and apply pre-built workflow templates. It opens automatically on first
+  launch so each teammate connects their own AI key before using the shared URL.
 - **Inline onboarding** — on first launch (or any launch before a key is set) the assistant
   guides the operator through choosing an AI provider, loading live models, and verifying
   the connection — all without leaving the page.
 - **Playbook #1 — the fixed SDLC flow** — the live workflow (intake → validation →
   gap/HITL on the not-ready path → Jira create → ServiceNow writeback) runs as a single
   validated playbook. The assistant can also apply the built-in templates (Software Feature
-  Delivery, Customer Request, Incident Response, BPA Approval) conversationally. New agents
-  and playbooks are **authored by the assistant** — there are no hand-built create forms;
-  the UI is where you review, verify, and configure what it produces.
+  Delivery, Customer Request, Incident Response, BPA Approval) conversationally. The UI is
+  where you review, verify, and configure the workflow.
 - **Integration configuration** — ServiceNow, Jira, GitHub (both read-only PR
   auto-detection *and* an App-authenticated **write** connector for issue
   create/comment/label/close), the AI provider (Anthropic / OpenAI / Gemini), Langfuse
@@ -143,31 +141,19 @@ slim edge rail or expand it full-screen using the buttons in its header.
 ## 4. The assistant — your in-app workspace
 
 The assistant is the chat **dock** built into the console and the **focal point** of the
-app: it is how you author, and how you get help. It is not just a configurator — it helps
-with **every feature**, and it is the only way to create agents and playbooks (there are no
-hand-build forms).
+app: it is how you get help with **every feature**, in plain English.
 
 ### What the assistant can do
 
 | Task | Example prompt |
 |------|---------------|
-| Author an agent | "Create a worker that checks if a ticket is in the backlog" |
-| Author a playbook | "Build a triage playbook: intake → validation → Jira" |
-| Build from a spec | Paste a Mermaid diagram, or 📎 attach a .md/.mmd description |
 | Apply a template | "Show me the available templates" |
 | Explain any feature | "How does the HITL review queue work?" |
 | Explain the pipeline | "Why is my ticket stuck in WAITING_DEV?" |
+| Read your setup | "What sources are connected?" |
 
-When the assistant authors something, you **review it before it's real**: a new agent jumps
-into view on the Agents page with a "just created — review it" banner; a drafted playbook
-auto-opens its graph preview for you to approve. Nothing is saved until you approve.
-
-> **Building from a workflow spec:** hand the assistant a whole workflow as a Mermaid diagram
-> *or* a plain-language description — paste it, or click 📎 to attach a `.md`/`.mmd`/`.txt`
-> file (read in your browser; nothing is uploaded). The assistant reuses existing catalog
-> agents where it can, creates only the missing ones, and drafts a playbook for your
-> approval. Generated playbooks are **linear** today — if your spec has branches, it builds
-> the best linear approximation and tells you what it couldn't express.
+When the assistant applies a change (like a template), it describes what will change and
+asks you to confirm first. Your connection credentials are always preserved.
 
 ### Dock modes
 
@@ -179,8 +165,8 @@ auto-opens its graph preview for you to approve. Nothing is saved until you appr
 
 ### Quick actions
 
-Below the greeting, the assistant shows one-click prompts (e.g. "Create an agent", "Build a
-playbook") to get started quickly. Click any to send it immediately.
+Below the greeting, the assistant shows one-click prompts (e.g. "Show me the workflow
+templates", "How does the review queue work?") to get started quickly. Click any to send it immediately.
 
 ### How the assistant is powered
 
@@ -252,19 +238,13 @@ Integration configuration, organized into tabs:
   authenticated read of the repository with the token, so an invalid token or repo
   fails the test. The separate App-authenticated **write** connector (for
   Create/Writeback/Close → GitHub actions) is part of the stored Playbook #1
-  configuration, authored as part of the playbook rather than in a standalone form.
-- **Test** — one-click **Run Ready Path Test**, **Run HITL Path Test**, and **Run
-  Escalation Path Test** buttons that create tagged demo ServiceNow incidents
-  (`POST /api/test/live-scenarios/...`). These need valid ServiceNow credentials —
-  if they return a 502 with an auth error, fix the ServiceNow credentials first.
+  configuration, part of the stored Playbook #1 settings rather than a standalone form.
 
 ### The SDLC workflow — "Playbook #1"
 
-> **What changed:** the step-by-step **Workflow Builder** page is gone, and so are the
-> hand-built create forms. You now **describe** agents and playbooks to the assistant (or
-> hand it a Mermaid/markdown spec) and it authors them for you to review and approve — the
-> UI's job is to verify and configure, not to hand-wire pipelines. The built-in SDLC flow
-> runs as a single fixed flow called **Playbook #1**.
+> **What changed:** the step-by-step **Workflow Builder** page is gone. The built-in SDLC
+> flow runs as a single fixed flow called **Playbook #1**; the UI's job is to verify and
+> configure it, and to apply pre-built templates via the assistant.
 
 **Playbook #1** is the live SDLC flow, and it keeps running unchanged:
 
@@ -282,8 +262,7 @@ What this means for you today:
   word/question limits (validation); the ServiceNow intake **field mappings** and
   writeback; the **GitHub App write connector** (App ID / installation / PEM); and the
   **ServiceNow close-on-production** settings are all part of the stored Playbook #1
-  configuration. The parametric pieces are edited on the **Config** tabs; the structural
-  pieces are authored as part of the playbook by the assistant.
+  configuration. The parametric pieces are edited on the **Config** tabs.
 - **What you can still edit now** lives on the **Config** page (ServiceNow, Jira, the AI
   provider, and the read-only GitHub PR-detection connection) and the **Runtime** page (the
   same AI provider panel, conversation policy, Langfuse). The AI settings are intentionally
@@ -379,18 +358,9 @@ work to. Each playbook shows its **trigger** ("run me when…"), a description, 
 Definition-of-Ready gate) and its two branches (Ready → Jira; Not ready → gap questions →
 Product Owner pause).
 
-**Authoring is assistant-driven** — there is no manual "+ New playbook" form. Ask the
-assistant (the dock on the right) to build one, or hand it a Mermaid/markdown spec. When it
-drafts a playbook the **composer/preview opens automatically here**: you see the generated
-graph, can tweak the ordered worker steps, click **Preview** to regenerate, and **Approve &
-save to library** — saving is gated behind that human approval, and the graph is built only
-from real registered workers (nothing is freeform). If the flow needs an agent that doesn't
-exist yet, the assistant notices the gap and offers to **create that agent inline** (shaped to
-fit the flow) before drafting — authoring a playbook discovers the agents it needs. There is
-**no stored playbook→agent link**: at runtime the Supervisor routes to agents by their
-description, so playbooks and agents stay independent. Generated playbooks can be deleted;
-built-ins (Playbook #1) are protected. Generated playbooks are **linear** sequences for now;
-branching flows like Playbook #1 stay built-in until generation widens.
+There is **no stored playbook→agent link**: at runtime the Supervisor routes to agents by
+their description, so playbooks and agents stay independent. Built-in playbooks (Playbook #1)
+are protected.
 
 **Run a playbook** with **Run (offline)** to see it execute over the agent workforce: the
 console shows a per-step **trace** — which agents ran, were skipped, or errored, with each
@@ -409,16 +379,12 @@ ServiceNow incident on a detected defect) and **workers**
 audiences: a business **card** view (name, what it does, connectors, inputs/outputs) and a
 **Raw** toggle showing the exact underlying record.
 
-**Authoring is assistant-driven** — there is no "+ New agent" form. Ask the assistant ("add a
-worker that drafts release notes") and it creates the agent; the page **jumps to it with a
-"just created — review it" banner** so you immediately see what was built. You can
-**Configure** an agent — its identity (name, kind, persona, I/O contract) is authored by the
-assistant and shown **read-only**; only the config knobs, **model** and **connectors**, are
-editable — **Test** it on a sample input, and **delete** custom ones (built-ins are protected,
-the Supervisor relies on them). Each connector on a card links to its field configuration
-(**Config →** that connector). Offline testing currently covers the Definition-of-Ready
-validator and the gap-question generator (no credentials needed); connector-backed agents
-become testable when their live execution lands.
+You can **Configure** an agent's config knobs (**model** and **connectors**), **Test** it on a
+sample input, and view its identity (name, kind, persona, I/O contract). Built-ins are
+protected — the Supervisor relies on them. Each connector on a card links to its field
+configuration (**Config →** that connector). Offline testing currently covers the
+Definition-of-Ready validator and the gap-question generator (no credentials needed);
+connector-backed agents become testable when their live execution lands.
 
 ### User Guide (`/guide`)
 
@@ -618,7 +584,7 @@ provider, conversation policy, and Langfuse are all editable now.
 - The **spine and the post-validation path** are fixed in Playbook #1: Intake →
   Validation → (Gap Analysis → HITL Pause on the not-ready path) → Jira Create →
   ServiceNow Writeback. The runners implement the spine and dispatch each action to
-  its connector. To compose a bespoke flow, ask the assistant to author a new playbook.
+  its connector.
 - The ServiceNow and Jira field mappings carried by Playbook #1 cover most standard
   schemas; they only matter if your ServiceNow uses non-standard field names.
 - The GitHub poller, Discord bridge, and App Insights scanner are infrastructure

@@ -978,6 +978,10 @@ class RuntimeExperienceConfig:
     is_enabled: bool = True
     conversation_policy: ConversationPolicyConfig = field(default_factory=ConversationPolicyConfig)
     ai_runtime: AIRuntimeConfig = field(default_factory=AIRuntimeConfig)
+    # Master feature flag for in-app "Dev Mode". OFF by default (demo-safe): when off, gated
+    # features (SimHITL controls, the Test tab, and manual/assistant agent+playbook creation) are
+    # hidden/declined. Deliberately a single boolean so one switch reveals everything for builders.
+    dev_mode_enabled: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize runtime experience settings to JSON-friendly data."""
@@ -990,6 +994,7 @@ class RuntimeExperienceConfig:
             is_enabled=bool(payload.get("is_enabled", True)),
             conversation_policy=ConversationPolicyConfig.from_dict(payload.get("conversation_policy") or {}),
             ai_runtime=AIRuntimeConfig.from_dict(payload.get("ai_runtime") or {}),
+            dev_mode_enabled=bool(payload.get("dev_mode_enabled", False)),
         )
 
 
@@ -1109,6 +1114,11 @@ class WorkflowBlueprintConfig:
                 WORKFLOW_STEP_HITL_PAUSE,
                 WORKFLOW_STEP_JIRA_CREATE,
                 WORKFLOW_STEP_SERVICENOW_WRITEBACK,
+                # Deferred close-the-loop step (no graph node — it only activates
+                # JiraDoneCloseTrigger): once the created Jira issue reaches a "done" status at
+                # deploy, the originating ServiceNow incident is closed. Default-on so the loop
+                # actually closes — a production defect ticket is resolved when its fix ships.
+                WORKFLOW_STEP_SERVICENOW_CLOSE,
             ],
             is_not_ready_path_enabled=True,
             ready_path_steps=list(default_ready_path_steps),

@@ -163,6 +163,7 @@ class JiraDoneCloseTrigger:
         snow_instance_url: Optional[str],
         snow_username: Optional[str],
         snow_password: Optional[str],
+        store: Any = None,
     ) -> None:
         self._link_registry = link_registry
         self._close_config = close_config
@@ -173,9 +174,44 @@ class JiraDoneCloseTrigger:
         self._snow_instance_url = snow_instance_url
         self._snow_username = snow_username
         self._snow_password = snow_password
+        # When a store is provided, the trigger reads the LIVE config (close-step presence, close
+        # settings, and Jira/SNow credentials) each cycle instead of a startup snapshot. This avoids
+        # a cold-start race where the runner reads the config before startup_configure has seeded the
+        # close-step blueprint, which would otherwise disable the trigger for the whole process life.
+        self._store = store
+
+    def _refresh_from_store(self) -> None:
+        """Refresh enable-state + close settings + credentials from the live active config."""
+        if self._store is None:
+            return
+        try:
+            from workflow_step_catalog import WORKFLOW_STEP_SERVICENOW_CLOSE
+
+            active_config = self._store.get_active_config()
+            if active_config is None:
+                return
+            blueprint = getattr(active_config, "workflow_blueprint", None)
+            if blueprint is not None:
+                self._is_step_present = WORKFLOW_STEP_SERVICENOW_CLOSE in list(blueprint.pipeline_steps)
+            if getattr(active_config, "servicenow_close", None) is not None:
+                self._close_config = active_config.servicenow_close
+            jira_cfg = getattr(active_config, "jira", None)
+            if jira_cfg is not None:
+                self._jira_base_url = jira_cfg.base_url
+                self._jira_username = jira_cfg.username
+                self._jira_api_token = jira_cfg.api_token
+            snow_cfg = getattr(active_config, "servicenow", None)
+            if snow_cfg is not None:
+                self._snow_instance_url = snow_cfg.instance_url
+                self._snow_username = snow_cfg.username
+                self._snow_password = snow_cfg.password
+        except Exception as refresh_error:  # never let a config read break the cycle
+            logger.debug("Close-the-loop: live config refresh failed, using last values: %s", refresh_error)
 
     def is_enabled(self) -> bool:
-        # Only act when the author added the Close ServiceNow Ticket step to the workflow.
+        # Only act when the Close ServiceNow Ticket step is in the workflow. Read it live (when a
+        # store is wired) so a cold-start race can't permanently disable the trigger.
+        self._refresh_from_store()
         return bool(self._is_step_present)
 
     async def run_cycle(self) -> list[str]:
