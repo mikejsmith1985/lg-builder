@@ -21,10 +21,20 @@ _next_task_id: int = 1
 # ── Request / response models ─────────────────────────────────────────────────
 
 
+_VALID_STATUSES = {"open", "completed"}
+
+
 class TaskCreateRequest(BaseModel):
     """Body for POST /tasks."""
     title: str
     description: str = ""
+
+
+class TaskUpdateRequest(BaseModel):
+    """Body for PUT /tasks/{id} — all fields optional (partial update)."""
+    title: str | None = None
+    description: str | None = None
+    status: str | None = None
 
 
 class TaskResponse(BaseModel):
@@ -70,6 +80,49 @@ def create_task(task_request: TaskCreateRequest) -> dict:
 def list_tasks() -> list[dict]:
     """Return all tasks in insertion order."""
     return _tasks
+
+
+# ── Task item endpoints (T3) ──────────────────────────────────────────────────
+
+
+def _find_task(task_id: int) -> dict:
+    """Return the task dict for task_id, or raise 404."""
+    for task in _tasks:
+        if task["id"] == task_id:
+            return task
+    raise HTTPException(status_code=404, detail=f"Task {task_id} not found")
+
+
+@app.get("/tasks/{task_id}", response_model=TaskResponse)
+def get_task(task_id: int) -> dict:
+    """Return a single task by id, or 404 if it does not exist."""
+    return _find_task(task_id)
+
+
+@app.put("/tasks/{task_id}", response_model=TaskResponse)
+def update_task(task_id: int, update: TaskUpdateRequest) -> dict:
+    """Partially update a task. Setting status='completed' stamps completed_at; 'open' clears it."""
+    task = _find_task(task_id)
+    if update.status is not None and update.status not in _VALID_STATUSES:
+        raise HTTPException(status_code=422, detail=f"status must be one of {sorted(_VALID_STATUSES)}")
+    if update.title is not None:
+        task["title"] = update.title
+    if update.description is not None:
+        task["description"] = update.description
+    if update.status is not None:
+        task["status"] = update.status
+        if update.status == "completed":
+            task["completed_at"] = datetime.now(timezone.utc).isoformat()
+        elif update.status == "open":
+            task["completed_at"] = None
+    return task
+
+
+@app.delete("/tasks/{task_id}", status_code=204)
+def delete_task(task_id: int) -> None:
+    """Delete a task by id. Returns 204 on success, 404 if not found."""
+    task = _find_task(task_id)
+    _tasks.remove(task)
 
 
 if __name__ == "__main__":
