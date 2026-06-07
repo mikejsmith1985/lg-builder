@@ -1200,3 +1200,17 @@ def test_refresh_updates_reply_bridge_llm_client_on_config_change(monkeypatch):
     runner._refresh_runtime_ai_configuration(orchestrator, sig, reply_bridges=[bridge_a, bridge_b])
     assert bridge_a.llm_text_client is None
     assert bridge_b.llm_text_client is None
+
+
+def test_external_dev_mode_flag(monkeypatch):
+    """EXTERNAL_DEV_MODE gates the intake→build handoff: when on, the pipeline stops at Ready-for-Dev
+    (the real developer builds it); when off/absent, the legacy internal build runs."""
+    import continuous_live_runner as runner
+
+    monkeypatch.delenv("EXTERNAL_DEV_MODE", raising=False)
+    assert runner._is_external_dev_mode() is False
+    for truthy in ("true", "1", "yes", "TRUE"):
+        monkeypatch.setenv("EXTERNAL_DEV_MODE", truthy)
+        assert runner._is_external_dev_mode() is True
+    monkeypatch.setenv("EXTERNAL_DEV_MODE", "false")
+    assert runner._is_external_dev_mode() is False

@@ -208,16 +208,21 @@ async def start_intake_for_ticket(ticket_id: str) -> dict[str, Any]:
         try:
             from types import SimpleNamespace
 
-            from continuous_live_runner import _maybe_trigger_build_run
+            from continuous_live_runner import _is_external_dev_mode, _maybe_trigger_build_run
 
-            _maybe_trigger_build_run(
-                _store,
-                SimpleNamespace(
-                    jira_issue_id=jira_issue_id,
-                    jira_issue_url=jira_issue_url,
-                    ticket_identifier=ticket_id,
-                ),
-            )
+            # External-dev mode: stop at Ready-for-Dev — the real developer (autonomous Claude loop)
+            # picks the Jira issue up and builds it in real PRs. Otherwise (legacy) auto-build.
+            if _is_external_dev_mode():
+                logger.info("push trigger: external dev mode — Jira %s left Ready-for-Dev (no internal build).", jira_issue_id)
+            else:
+                _maybe_trigger_build_run(
+                    _store,
+                    SimpleNamespace(
+                        jira_issue_id=jira_issue_id,
+                        jira_issue_url=jira_issue_url,
+                        ticket_identifier=ticket_id,
+                    ),
+                )
         except Exception as handoff_error:  # never fail the webhook over the handoff
             logger.warning("push trigger: intake→build handoff failed for %s: %s", ticket_id, handoff_error)
 

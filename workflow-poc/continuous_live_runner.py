@@ -133,6 +133,19 @@ def _maybe_trigger_build_run(
         )
 
 
+def _is_external_dev_mode() -> bool:
+    """When on, the pipeline STOPS at 'Jira issue created (Ready for Dev)' and does NOT auto-start the
+    internal (SIM) build runner. A real developer — the autonomous Claude dev loop — picks the issue up
+    from the board and does the work in real PRs/commits, deploying only where it matters.
+
+    This strips the fake build / fake PR / fake deploy out of the live flow (the build_workflow_runner
+    code is left dormant behind this flag, not deleted). Everything else the pipeline does is unchanged:
+    intake → DoR → HITL (SimHITL) → create Jira → record the Jira↔SNow link → close the SNow incident
+    when the Jira reaches Done (which the developer sets on merge/deploy).
+    """
+    return os.getenv("EXTERNAL_DEV_MODE", "").strip().lower() in ("1", "true", "yes")
+
+
 DEFAULT_POLL_INTERVAL_SECONDS = 15.0
 DEFAULT_POLL_TICKET_LIMIT = 10
 DEFAULT_POLL_QUERY_FILTER = "active=true^ORDERBYDESCsys_created_on"
@@ -1473,9 +1486,19 @@ class IntakeServiceNowTrigger:
                         except Exception as link_record_error:
                             logger.warning("Could not record Jira<->ServiceNow link: %s", link_record_error)
             all_completed_outcomes.extend(issue_outcomes)
-        # Handoff 1: Intake → Build — auto-create build runs and notify Discord.
+        # Handoff 1: Intake → Build. In external-dev mode the pipeline STOPS here — it leaves the Jira
+        # issue in Ready-for-Dev for the real developer (the autonomous Claude dev loop) and does NOT
+        # spin up the internal SIM build. Otherwise (legacy) it auto-creates the build run.
+        external_dev_mode = _is_external_dev_mode()
         for completed_outcome in all_completed_outcomes:
-            _maybe_trigger_build_run(self._execution_log_store, completed_outcome)
+            if external_dev_mode:
+                if completed_outcome.jira_issue_id:
+                    logger.info(
+                        "External dev mode: Jira %s left Ready-for-Dev for the developer (no internal build).",
+                        completed_outcome.jira_issue_id,
+                    )
+            else:
+                _maybe_trigger_build_run(self._execution_log_store, completed_outcome)
             _notify_jira_created(completed_outcome)
         return all_completed_outcomes
 
