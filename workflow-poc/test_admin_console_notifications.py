@@ -885,6 +885,51 @@ def test_escalation_message_falls_back_to_plain_notice_without_question_block(mo
     assert "INC0099003" in content
 
 
+def test_escalation_message_splits_across_messages_without_dropping_questions(monkeypatch):
+    """GIVEN a question block too long for a single Discord message WHEN escalation fires THEN it
+    is SPLIT across multiple POSTs that together contain every question — never truncated to a
+    'see the console' pointer (which would re-introduce the context switch)."""
+    posted: list[dict] = []
+
+    def _fake_post(url, json=None, timeout=None):
+        posted.append(json)
+
+        class _Resp:
+            status_code = 204
+            def raise_for_status(self): pass
+
+        return _Resp()
+
+    monkeypatch.setattr("admin_console_notifications.requests.post", _fake_post)
+    notifier = DiscordWebhookNotifier(webhook_url="https://discord.com/api/webhooks/fake/url")
+
+    # 12 long questions — comfortably exceeds the single-message limit.
+    questions = [f"{i}. " + ("Please clarify requirement detail " * 12).strip() for i in range(1, 13)]
+    long_block = "📋 **Ticket:** INC0099009 — Big feature\n**Questions awaiting an answer:**\n" + "\n".join(questions)
+
+    notifier.notify_checkpoint_escalated(
+        checkpoint_id="cp_long",
+        ticket_id="INC0099009",
+        task_name="HITL Review",
+        elapsed_minutes=1,
+        escalation_sla_minutes=2,
+        question_block=long_block,
+    )
+
+    assert len(posted) > 1, "Expected the long message to be split across multiple posts"
+    combined = "\n".join(p["content"] for p in posted)
+    # Every Discord message stays within the hard limit.
+    assert all(len(p["content"]) <= 2000 for p in posted)
+    # Every question survives — nothing is dropped.
+    for question in questions:
+        assert question in combined
+    # The drop-to-console fallback text must NOT appear.
+    assert "message too long to inline" not in combined
+    # Reply affordance + checkpoint id still present for correlation.
+    assert "reply to this message" in combined.lower()
+    assert "cp_long" in combined
+
+
 def test_console_notifier_escalation_methods_do_not_raise():
     """GIVEN a ConsoleNotifier WHEN escalation methods are called THEN they run without error."""
     notifier = ConsoleNotifier()

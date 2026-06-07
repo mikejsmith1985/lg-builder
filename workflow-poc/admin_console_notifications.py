@@ -162,7 +162,7 @@ class DiscordWebhookNotifier:
         reply bridge (which polls this channel) correlates the reply back to the checkpoint via the
         checkpoint id shown below, or via a Discord "Reply" to this message.
         """
-        message_text = _build_escalation_message(
+        escalation_messages = _build_escalation_messages(
             checkpoint_id=checkpoint_id,
             ticket_id=ticket_id,
             task_name=task_name,
@@ -170,12 +170,15 @@ class DiscordWebhookNotifier:
             escalation_sla_minutes=escalation_sla_minutes,
             question_block=question_block,
         )
-        response = requests.post(
-            self.webhook_url,
-            json={"content": message_text, "username": self._DISCORD_DISPLAY_NAME},
-            timeout=self.timeout_seconds,
-        )
-        response.raise_for_status()
+        # Post each chunk in order so a long question list spills into follow-up messages
+        # rather than being dropped — the questions are the actionable content of the alert.
+        for message_text in escalation_messages:
+            response = requests.post(
+                self.webhook_url,
+                json={"content": message_text, "username": self._DISCORD_DISPLAY_NAME},
+                timeout=self.timeout_seconds,
+            )
+            response.raise_for_status()
 
     def notify_checkpoint_auto_rejected(
         self,
@@ -314,9 +317,11 @@ def _format_checkpoint_questions(gap_questions: list[str] | object) -> str:
     )
 
 
-# Discord rejects message content longer than 2000 characters. Keep a margin so a long
-# ticket description or question list never makes the escalation POST fail outright.
-_DISCORD_MAX_CONTENT_LENGTH = 1900
+# Discord rejects message content longer than 2000 characters. Keep a small margin and, when
+# the escalation message exceeds it, SPLIT across multiple messages rather than truncating —
+# the Product Owner questions are the whole point of the alert, so they must never be dropped
+# in favour of a "see the console" pointer (that would re-introduce the context switch).
+_DISCORD_MAX_CONTENT_LENGTH = 1990
 
 
 def _checkpoint_state_from_file_payload(checkpoint_payload: dict[str, Any]) -> dict[str, Any]:
@@ -366,19 +371,53 @@ def build_escalation_question_block(checkpoint_payload: dict[str, Any]) -> str:
     return "\n".join(block_parts)
 
 
-def _build_escalation_message(
+def _split_text_into_discord_chunks(
+    text: str, max_length: int = _DISCORD_MAX_CONTENT_LENGTH
+) -> list[str]:
+    """Split text into <= max_length chunks, preferring to break on line boundaries.
+
+    All content is preserved across the returned chunks (nothing is dropped), so a long
+    escalation message with many questions spills into follow-up messages rather than being
+    truncated to a "see the console" pointer. A single line longer than the limit (e.g. one very
+    long question) is hard-split as a last resort.
+    """
+    if len(text) <= max_length:
+        return [text]
+    chunks: list[str] = []
+    current = ""
+    for line in text.split("\n"):
+        while len(line) > max_length:
+            if current:
+                chunks.append(current)
+                current = ""
+            chunks.append(line[:max_length])
+            line = line[max_length:]
+        candidate = line if not current else f"{current}\n{line}"
+        if len(candidate) > max_length:
+            if current:
+                chunks.append(current)
+            current = line
+        else:
+            current = candidate
+    if current:
+        chunks.append(current)
+    return chunks
+
+
+def _build_escalation_messages(
     checkpoint_id: str,
     ticket_id: str,
     task_name: str,
     elapsed_minutes: int,
     escalation_sla_minutes: int,
     question_block: str,
-) -> str:
-    """Assemble the escalation alert text: urgency banner + actionable body + reply-here footer.
+) -> list[str]:
+    """Assemble the escalation alert as one or more Discord messages (split if over the limit).
 
     The footer makes the escalation channel self-serviceable: a senior reviewer replies here and
     the escalation reply bridge resolves the checkpoint, so no context switch to the console is
-    required (the console link remains as a fallback).
+    required. The checkpoint id appears in BOTH the opening banner and the closing footer so a
+    reply correlates back to the checkpoint regardless of which message the reviewer replies to.
     """
     banner = (
         f"🚨 @here **SLA ESCALATION — PRODUCT OWNER RESPONSE OVERDUE**\n"
@@ -393,13 +432,7 @@ def _build_escalation_message(
         f"Auto-reject fires in **{escalation_sla_minutes} more minutes** if no decision is received.\n"
         f"Or review in the console: {ADMIN_CONSOLE_BASE_URL}"
     )
-    message_text = f"{banner}{body}{footer}"
-    if len(message_text) <= _DISCORD_MAX_CONTENT_LENGTH:
-        return message_text
-    # Too long for Discord — drop the (optional) question body but keep the banner + footer so the
-    # reviewer still gets the urgency, the checkpoint id to reply against, and the console fallback.
-    trimmed = f"{banner}_(Full questions are in the admin console — message too long to inline.)_\n{footer}"
-    return trimmed[:_DISCORD_MAX_CONTENT_LENGTH]
+    return _split_text_into_discord_chunks(f"{banner}{body}{footer}")
 
 
 class ConsoleNotifier:
