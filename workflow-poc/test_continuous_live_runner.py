@@ -1147,3 +1147,56 @@ def test_refresh_rebuilds_validator_and_gap_only_when_ai_config_changes(monkeypa
     assert third_signature != second_signature
     assert orchestrator.validator_service == "Validator Agent#3"
     assert orchestrator.gap_service == "Gap Agent#4"
+
+
+def test_refresh_updates_reply_bridge_llm_client_on_config_change(monkeypatch):
+    """GIVEN reply bridges passed to the refresh WHEN the AI config gains a key THEN each bridge's
+    llm_text_client is updated to the live client (so a human reply can be classified), and when no
+    key is configured the bridge client is cleared to None (deterministic, no LLM call)."""
+    import continuous_live_runner as runner
+
+    class _FakeOrchestrator:
+        validator_service = "v"
+        gap_service = "g"
+
+    class _FakeBridge:
+        def __init__(self):
+            self.llm_text_client = "stale-startup-client"
+
+    orchestrator = _FakeOrchestrator()
+    bridge_a, bridge_b = _FakeBridge(), _FakeBridge()
+
+    monkeypatch.setattr(
+        "continuous_live_runner.AdminConsoleStore",
+        lambda *args, **kwargs: type("_S", (), {"get_active_config": lambda self: None})(),
+    )
+
+    applied = {"model": "claude-sonnet-4-6", "key": "sk-ant-live"}
+
+    def fake_apply(active_config):
+        os.environ["MODEL_NAME"] = applied["model"]
+        if applied["key"]:
+            os.environ["ANTHROPIC_API_KEY"] = applied["key"]
+        else:
+            os.environ.pop("ANTHROPIC_API_KEY", None)
+        return ("anthropic", None)
+
+    monkeypatch.setattr("continuous_live_runner._apply_runtime_ai_environment_settings", fake_apply)
+    monkeypatch.setattr("continuous_live_runner._create_live_service", lambda *a, **k: object())
+    monkeypatch.setattr(
+        "continuous_live_runner.build_text_llm_client_from_environment",
+        lambda *a, **k: "live-llm-client",
+    )
+
+    # Key present -> bridges get the live client.
+    sig = runner._refresh_runtime_ai_configuration(
+        orchestrator, None, reply_bridges=[bridge_a, None, bridge_b]
+    )
+    assert bridge_a.llm_text_client == "live-llm-client"
+    assert bridge_b.llm_text_client == "live-llm-client"
+
+    # Key removed -> signature changes -> bridges cleared to None (no LLM => deterministic).
+    applied["key"] = ""
+    runner._refresh_runtime_ai_configuration(orchestrator, sig, reply_bridges=[bridge_a, bridge_b])
+    assert bridge_a.llm_text_client is None
+    assert bridge_b.llm_text_client is None

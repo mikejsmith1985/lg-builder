@@ -42,6 +42,7 @@ from sla_enforcement import (
     resolve_response_sla_total_minutes,
 )
 from discord_reply_bridge import build_discord_reply_bridge_from_environment, build_teams_reply_bridge_from_environment
+from llm_text_client import build_text_llm_client_from_environment
 from hitl_coordinator import HITLCoordinator
 from integration_adapters import create_service_now_record_client
 from langgraph_orchestrator import LangGraphWorkflowOrchestrator, WorkflowExecutionResult
@@ -583,6 +584,7 @@ def _refresh_runtime_ai_configuration(
     workflow_orchestrator: LangGraphWorkflowOrchestrator,
     previous_ai_signature: str | None,
     langfuse_client=None,
+    reply_bridges: list | None = None,
 ) -> str | None:
     """Re-read the admin-configured AI model/key from the shared store and rebuild the LLM-backed
     analytical services — the Definition-of-Ready validator AND the gap-analysis questioner — when
@@ -620,6 +622,20 @@ def _refresh_runtime_ai_configuration(
         workflow_orchestrator.gap_service = _create_live_service(
             AgentType.GAP, "Gap Agent", gap_question_prompt=gap_prompt, langfuse_client=langfuse_client,
         )
+        # Refresh the reply bridges' LLM client too, so human-reply intent classification uses the
+        # LIVE console model/key — not the snapshot captured when each bridge was built at startup
+        # (which, on a cold start before startup_configure seeds the real model, is the default and
+        # may be an invalid id). Without this a natural-language reply is read but never classified,
+        # leaving the checkpoint pending. One shared client is fine — it holds no per-call state.
+        if reply_bridges:
+            refreshed_text_client = (
+                build_text_llm_client_from_environment(langfuse_client=langfuse_client)
+                if configured_key
+                else None
+            )
+            for reply_bridge in reply_bridges:
+                if reply_bridge is not None:
+                    reply_bridge.llm_text_client = refreshed_text_client
         if configured_key:
             logger.info(
                 "Applied runtime AI configuration to validator + gap agent (model=%s).",
@@ -1802,6 +1818,7 @@ async def run_continuous_live_runner(
             # Pick up an AI key/model the operator may have entered in the console this session.
             ai_configuration_signature = _refresh_runtime_ai_configuration(
                 workflow_orchestrator, ai_configuration_signature, langfuse_client=shared_langfuse_client,
+                reply_bridges=[discord_reply_bridge, discord_escalation_reply_bridge, teams_reply_bridge],
             )
             # Tier-1: escalate overdue checkpoints that haven't been notified yet.
             if sla_response_minutes > 0:
