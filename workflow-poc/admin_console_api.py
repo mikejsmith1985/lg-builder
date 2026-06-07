@@ -162,6 +162,9 @@ DEFAULT_FULL_CONFIG_NAME = "Default Workflow Configuration"
 
 # Short timeout for connectivity test pings — we only need to know if the host is reachable.
 CONNECTIVITY_TEST_TIMEOUT_SECONDS = 5
+# Longer timeout for incident creation calls — ServiceNow dev instances can take 15–20s to respond
+# to authenticated POST requests, especially after a period of low activity.
+INCIDENT_CREATION_TIMEOUT_SECONDS = 25
 SERVICENOW_FIELD_DISCOVERY_LIMIT = 200
 LIVE_TEST_SCENARIO_READY_PATH = "ready_path"
 LIVE_TEST_SCENARIO_HITL_PATH = "hitl_path"
@@ -1480,7 +1483,7 @@ def _create_servicenow_incident_record(
         method="POST",
     )
     try:
-        with urllib.request.urlopen(incident_request, timeout=CONNECTIVITY_TEST_TIMEOUT_SECONDS) as incident_response:
+        with urllib.request.urlopen(incident_request, timeout=INCIDENT_CREATION_TIMEOUT_SECONDS) as incident_response:
             raw_payload = json.loads(incident_response.read().decode("utf-8"))
     except urllib.error.HTTPError as incident_http_error:
         error_payload = incident_http_error.read().decode("utf-8", errors="ignore")
@@ -2514,7 +2517,7 @@ async def create_custom_test_ticket(
         method="POST",
     )
     try:
-        with urllib.request.urlopen(incident_request_obj, timeout=CONNECTIVITY_TEST_TIMEOUT_SECONDS) as incident_response:
+        with urllib.request.urlopen(incident_request_obj, timeout=INCIDENT_CREATION_TIMEOUT_SECONDS) as incident_response:
             raw_payload = json.loads(incident_response.read().decode("utf-8"))
     except urllib.error.HTTPError as http_error:
         error_body = http_error.read().decode("utf-8", errors="ignore")
