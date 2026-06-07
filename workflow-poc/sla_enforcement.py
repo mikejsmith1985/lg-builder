@@ -165,6 +165,7 @@ def enforce_pending_checkpoint_sla(
     total_sla_minutes: int,
     is_auto_reject_enabled: bool,
     on_rejected: Optional[Callable[[str, dict[str, Any]], None]] = None,
+    escalation_window_minutes: int = 0,
 ) -> list[str]:
     """Auto-reject pending checkpoints whose unanswered age exceeds the SLA window.
 
@@ -176,11 +177,17 @@ def enforce_pending_checkpoint_sla(
     When ``on_rejected`` is provided it is called with (checkpoint_id, payload) after each
     successful write so callers can dispatch escalation notifications without this module
     needing to know about the notification layer.
+
+    ``escalation_window_minutes`` grants a senior reviewer the full post-escalation window,
+    measured from the moment they were actually alerted. Once a checkpoint has been escalated
+    (``escalation_state == "escalated"`` with an ``escalation_notified_at`` stamp), its deadline
+    is extended to at least ``escalation_notified_at + escalation_window_minutes`` so a reviewer who
+    was just notified is never auto-rejected out from under their reply. The extension only ever
+    pushes the deadline later (``max`` of the two), so it never rejects earlier than the base SLA.
     """
     if not is_auto_reject_enabled or total_sla_minutes <= 0:
         return []
 
-    cutoff = now - timedelta(minutes=total_sla_minutes)
     auto_rejected_checkpoint_ids: list[str] = []
 
     for checkpoint_path in glob.glob(os.path.join(checkpoint_directory, "*.json")):
@@ -195,8 +202,14 @@ def enforce_pending_checkpoint_sla(
         approval_status = str(checkpoint_payload.get("approval_status", "pending")).lower()
         if approval_status not in _PENDING_APPROVAL_STATUSES:
             continue  # already resolved — leave it for the maintenance janitor
-        if _pending_since(checkpoint_path, checkpoint_payload) > cutoff:
-            continue  # still within the SLA window
+
+        deadline = _pending_since(checkpoint_path, checkpoint_payload) + timedelta(minutes=total_sla_minutes)
+        if escalation_window_minutes > 0 and str(checkpoint_payload.get("escalation_state")) == "escalated":
+            escalated_at = _parse_iso_timestamp(checkpoint_payload.get("escalation_notified_at"))
+            if escalated_at is not None:
+                deadline = max(deadline, escalated_at + timedelta(minutes=escalation_window_minutes))
+        if now < deadline:
+            continue  # still within the (possibly escalation-extended) SLA window
 
         checkpoint_payload.update(build_sla_timeout_payload(now, total_sla_minutes))
         checkpoint_id = os.path.splitext(os.path.basename(checkpoint_path))[0]

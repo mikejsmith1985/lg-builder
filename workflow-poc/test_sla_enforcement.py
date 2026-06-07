@@ -209,3 +209,80 @@ def test_escalate_zero_sla_escalates_nothing(tmp_path):
     escalated = escalate_pending_checkpoints(str(tmp_path), now, response_sla_minutes=0)
 
     assert escalated == []
+
+
+# ── escalation grants a fresh review window before auto-reject ──────────────────
+
+
+def _write_escalated_checkpoint(directory, checkpoint_id, paused_at, escalation_notified_at):
+    """Write a pending checkpoint already stamped escalated at a given moment."""
+    payload = {
+        "ticket_id": checkpoint_id,
+        "approval_status": "pending",
+        "po_questions": ["Q1?"],
+        "paused_at": paused_at.isoformat(),
+        "escalation_state": "escalated",
+        "escalation_notified_at": escalation_notified_at.isoformat(),
+    }
+    path = os.path.join(str(directory), f"{checkpoint_id}.json")
+    with open(path, "w", encoding="utf-8") as handle:
+        json.dump(payload, handle)
+    return path
+
+
+def test_escalation_window_defers_auto_reject_until_reviewer_window_elapses(tmp_path):
+    """GIVEN an escalated checkpoint whose base SLA has elapsed but whose post-escalation reviewer
+    window has NOT WHEN enforcing with an escalation window THEN it is not auto-rejected — the
+    senior reviewer is not rejected out from under their reply."""
+    now = datetime(2026, 5, 29, 18, 0, 0, tzinfo=timezone.utc)
+    # Paused 4 min ago, escalated 30 s ago. total_sla = 3 (base elapsed), escalation window = 2 min.
+    path = _write_escalated_checkpoint(
+        tmp_path, "cp_escalated", paused_at=now - timedelta(minutes=4),
+        escalation_notified_at=now - timedelta(seconds=30),
+    )
+
+    rejected = enforce_pending_checkpoint_sla(
+        str(tmp_path), now, total_sla_minutes=3, is_auto_reject_enabled=True,
+        escalation_window_minutes=2,
+    )
+
+    assert rejected == []
+    assert _status(path) == "pending"  # reviewer still has time after being alerted
+
+
+def test_escalation_window_auto_rejects_after_reviewer_window_elapses(tmp_path):
+    """GIVEN an escalated checkpoint whose post-escalation reviewer window has also elapsed
+    WHEN enforcing THEN it is auto-rejected."""
+    now = datetime(2026, 5, 29, 18, 0, 0, tzinfo=timezone.utc)
+    path = _write_escalated_checkpoint(
+        tmp_path, "cp_escalated", paused_at=now - timedelta(minutes=10),
+        escalation_notified_at=now - timedelta(minutes=5),
+    )
+
+    rejected = enforce_pending_checkpoint_sla(
+        str(tmp_path), now, total_sla_minutes=3, is_auto_reject_enabled=True,
+        escalation_window_minutes=2,
+    )
+
+    assert rejected == ["cp_escalated"]
+    assert _status(path) == "rejected"
+
+
+def test_escalation_window_never_rejects_earlier_than_base_sla(tmp_path):
+    """GIVEN escalation fired LATE (so escalated_at + window is still later than paused_at + total)
+    WHEN enforcing THEN the later (escalation) deadline wins — never earlier than the base SLA."""
+    now = datetime(2026, 5, 29, 18, 0, 0, tzinfo=timezone.utc)
+    # Base SLA (paused + 3) elapsed at -1 min, but escalation only fired 30 s ago → +2 window
+    # pushes the deadline to +90 s from now, so it must NOT be rejected yet.
+    path = _write_escalated_checkpoint(
+        tmp_path, "cp_late_escalation", paused_at=now - timedelta(minutes=4),
+        escalation_notified_at=now - timedelta(seconds=30),
+    )
+
+    rejected = enforce_pending_checkpoint_sla(
+        str(tmp_path), now, total_sla_minutes=3, is_auto_reject_enabled=True,
+        escalation_window_minutes=2,
+    )
+
+    assert rejected == []
+    assert _status(path) == "pending"

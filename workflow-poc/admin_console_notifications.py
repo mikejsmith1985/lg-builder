@@ -20,7 +20,7 @@ import json
 import logging
 import os
 import time
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 
 import requests
 
@@ -151,14 +151,24 @@ class DiscordWebhookNotifier:
         task_name: str,
         elapsed_minutes: int,
         escalation_sla_minutes: int,
+        question_block: str = "",
     ) -> None:
-        """Post a tier-1 escalation alert — the PO has not responded within the response SLA window."""
-        message_text = (
-            f"🚨 @here **SLA ESCALATION — PRODUCT OWNER RESPONSE OVERDUE**\n"
-            f"Checkpoint `{checkpoint_id}` has been waiting for **{elapsed_minutes} minutes** with no response.\n"
-            f"Ticket: {ticket_id} | Workflow: {task_name}\n"
-            f"Auto-reject fires in **{escalation_sla_minutes} more minutes** if no decision is received.\n"
-            f"Review at: {ADMIN_CONSOLE_BASE_URL}"
+        """Post a tier-1 escalation alert — the PO has not responded within the response SLA window.
+
+        When ``question_block`` is supplied (the ticket context + the actual Product Owner
+        questions that the original HITL notification carried) it is embedded so a senior
+        reviewer can resolve the checkpoint by replying *here* — answering the questions or
+        saying approve/reject — instead of context-switching to the admin console. The escalation
+        reply bridge (which polls this channel) correlates the reply back to the checkpoint via the
+        checkpoint id shown below, or via a Discord "Reply" to this message.
+        """
+        message_text = _build_escalation_message(
+            checkpoint_id=checkpoint_id,
+            ticket_id=ticket_id,
+            task_name=task_name,
+            elapsed_minutes=elapsed_minutes,
+            escalation_sla_minutes=escalation_sla_minutes,
+            question_block=question_block,
         )
         response = requests.post(
             self.webhook_url,
@@ -304,6 +314,94 @@ def _format_checkpoint_questions(gap_questions: list[str] | object) -> str:
     )
 
 
+# Discord rejects message content longer than 2000 characters. Keep a margin so a long
+# ticket description or question list never makes the escalation POST fail outright.
+_DISCORD_MAX_CONTENT_LENGTH = 1900
+
+
+def _checkpoint_state_from_file_payload(checkpoint_payload: dict[str, Any]) -> dict[str, Any]:
+    """Recover the ticket context + PO questions from a raw checkpoint *file* payload.
+
+    HITLCoordinator stores the ticket context (ticket_id, raw_title, raw_description, po_questions)
+    inside a ``task_output`` JSON string; the reply bridge later also flattens some of those keys
+    onto the top level. Merge both so this works against either shape, with the top-level keys
+    winning when present.
+    """
+    checkpoint_state: dict[str, Any] = {}
+    raw_task_output = checkpoint_payload.get("task_output")
+    if isinstance(raw_task_output, str):
+        try:
+            parsed_task_output = json.loads(raw_task_output)
+            if isinstance(parsed_task_output, dict):
+                checkpoint_state.update(parsed_task_output)
+        except (json.JSONDecodeError, TypeError):
+            pass
+    for context_key in ("ticket_id", "raw_title", "raw_description", "po_questions"):
+        if checkpoint_payload.get(context_key):
+            checkpoint_state[context_key] = checkpoint_payload[context_key]
+    return checkpoint_state
+
+
+def build_escalation_question_block(checkpoint_payload: dict[str, Any]) -> str:
+    """Build the actionable body for an escalation alert from a raw checkpoint file payload.
+
+    Returns the ticket context header plus the Product Owner questions the workflow is waiting
+    on — the same content the original HITL notification carried — so a senior reviewer can answer
+    in the escalation channel directly. Returns "" when no ticket context/questions are found, in
+    which case the alert falls back to the plain overdue notice.
+    """
+    checkpoint_state = _checkpoint_state_from_file_payload(checkpoint_payload)
+    if not checkpoint_state:
+        return ""
+    ticket_context_block = _format_ticket_context_block(checkpoint_state).rstrip("\n")
+    po_questions = checkpoint_state.get("po_questions")
+    has_questions = isinstance(po_questions, list) and any(str(q).strip() for q in po_questions)
+    block_parts: list[str] = []
+    if ticket_context_block:
+        block_parts.append(ticket_context_block)
+    if has_questions:
+        block_parts.append(
+            "**Questions awaiting an answer:**\n" + _format_checkpoint_questions(po_questions)
+        )
+    return "\n".join(block_parts)
+
+
+def _build_escalation_message(
+    checkpoint_id: str,
+    ticket_id: str,
+    task_name: str,
+    elapsed_minutes: int,
+    escalation_sla_minutes: int,
+    question_block: str,
+) -> str:
+    """Assemble the escalation alert text: urgency banner + actionable body + reply-here footer.
+
+    The footer makes the escalation channel self-serviceable: a senior reviewer replies here and
+    the escalation reply bridge resolves the checkpoint, so no context switch to the console is
+    required (the console link remains as a fallback).
+    """
+    banner = (
+        f"🚨 @here **SLA ESCALATION — PRODUCT OWNER RESPONSE OVERDUE**\n"
+        f"Checkpoint `{checkpoint_id}` has been waiting for **{elapsed_minutes} minutes** with no response.\n"
+        f"Ticket: {ticket_id} | Workflow: {task_name}\n"
+    )
+    body = f"{question_block.strip()}\n" if question_block and question_block.strip() else ""
+    footer = (
+        f"↩️ **A senior reviewer can resolve this right here** — reply to this message "
+        f"(or include `{checkpoint_id}` in your reply) with your decision: answer the questions, "
+        f"say **approve** to proceed, or **reject** with a reason.\n"
+        f"Auto-reject fires in **{escalation_sla_minutes} more minutes** if no decision is received.\n"
+        f"Or review in the console: {ADMIN_CONSOLE_BASE_URL}"
+    )
+    message_text = f"{banner}{body}{footer}"
+    if len(message_text) <= _DISCORD_MAX_CONTENT_LENGTH:
+        return message_text
+    # Too long for Discord — drop the (optional) question body but keep the banner + footer so the
+    # reviewer still gets the urgency, the checkpoint id to reply against, and the console fallback.
+    trimmed = f"{banner}_(Full questions are in the admin console — message too long to inline.)_\n{footer}"
+    return trimmed[:_DISCORD_MAX_CONTENT_LENGTH]
+
+
 class ConsoleNotifier:
     """Print stop events and HITL checkpoint notifications to stdout.
 
@@ -334,8 +432,10 @@ class ConsoleNotifier:
         task_name: str,
         elapsed_minutes: int,
         escalation_sla_minutes: int,
+        question_block: str = "",
     ) -> None:
         """Print a tier-1 escalation notice to stdout for local development and CI."""
+        del question_block  # not rendered to stdout; accepted for interface parity with Discord
         print(
             f"[SLA ESCALATION] checkpoint={checkpoint_id} ticket={ticket_id} "
             f"elapsed={elapsed_minutes}min escalation_window={escalation_sla_minutes}min"

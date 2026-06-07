@@ -23,6 +23,7 @@ from admin_console_notifications import (
     NotifierFactory,
     PLATFORM_DISCORD,
     build_escalation_notifier_from_environment,
+    build_escalation_question_block,
 )
 from admin_console_store import AdminConsoleStore
 from runtime_ai_settings import (
@@ -827,6 +828,24 @@ def _create_runner_error_line(polling_error: Exception) -> str:
     """Create a visible error line when the top-level poll loop hits a transient failure."""
     now_text = datetime.now(timezone.utc).strftime("%H:%M:%S")
     return f"[{now_text}] ticket=- route=runner_error error={polling_error}"
+
+
+def _load_escalation_question_block(checkpoint_directory: str, checkpoint_id: str) -> str:
+    """Read a checkpoint file and build the escalation question block, or '' on any problem.
+
+    Non-fatal by design: a missing/unreadable checkpoint or one with no ticket context simply
+    yields an empty block, so the escalation alert degrades to the plain overdue notice.
+    """
+    checkpoint_path = os.path.join(checkpoint_directory, f"{checkpoint_id}.json")
+    try:
+        with open(checkpoint_path, "r", encoding="utf-8") as checkpoint_file:
+            checkpoint_payload = json.load(checkpoint_file)
+    except (OSError, json.JSONDecodeError):
+        return ""
+    try:
+        return build_escalation_question_block(checkpoint_payload)
+    except Exception:
+        return ""
 
 
 def resolve_checkpoint_directory(configured_checkpoint_directory: str | None = None) -> str:
@@ -1795,6 +1814,13 @@ async def run_continuous_live_runner(
                             execution_log_store.mark_stop_event_escalated(escalated_id)
                         except Exception as stop_mark_error:
                             logger.debug("Could not mark stop event escalated for %s: %s", escalated_id, stop_mark_error)
+                        # Re-post the actual checkpoint question (ticket context + PO questions) into
+                        # the escalation channel so a senior reviewer can resolve it by replying there,
+                        # not just a pointer to the console. Falls back to the plain overdue notice when
+                        # the checkpoint payload can't be read or carries no question context.
+                        escalation_question_block = _load_escalation_question_block(
+                            resolved_checkpoint_directory, escalated_id
+                        )
                         try:
                             escalation_notifier.notify_checkpoint_escalated(
                                 checkpoint_id=escalated_id,
@@ -1802,6 +1828,7 @@ async def run_continuous_live_runner(
                                 task_name="HITL Review",
                                 elapsed_minutes=sla_response_minutes,
                                 escalation_sla_minutes=max(0, sla_total_minutes - sla_response_minutes),
+                                question_block=escalation_question_block,
                             )
                         except Exception as escalation_notify_error:
                             logger.warning("Escalation notification failed: %s", escalation_notify_error)
@@ -1831,6 +1858,9 @@ async def run_continuous_live_runner(
                         total_sla_minutes=sla_total_minutes,
                         is_auto_reject_enabled=sla_auto_reject_enabled,
                         on_rejected=_on_sla_rejected,
+                        # Grant a senior reviewer the full post-escalation window from when they were
+                        # alerted, so the enriched escalation reply path isn't auto-rejected mid-reply.
+                        escalation_window_minutes=max(0, sla_total_minutes - sla_response_minutes),
                     )
                 except Exception as sla_enforcement_error:
                     logger.warning("Response-SLA enforcement failed: %s", sla_enforcement_error)

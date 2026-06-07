@@ -790,12 +790,108 @@ def test_discord_notifier_notify_checkpoint_auto_rejected_posts_to_webhook(monke
     assert "INC0099002" in content
 
 
+def test_escalation_question_block_includes_ticket_context_and_questions():
+    """GIVEN a raw checkpoint file payload with ticket context + PO questions WHEN the escalation
+    question block is built THEN the ticket title and every question appear so a reviewer can answer."""
+    checkpoint_payload = {
+        "approval_status": "pending",
+        "task_output": json.dumps(
+            {
+                "ticket_id": "INC0012345",
+                "raw_title": "Add CSV export to the reporting page",
+                "raw_description": "Users want to download the current report as CSV.",
+                "po_questions": [
+                    "Which columns should the CSV include?",
+                    "Should the export respect the active filters?",
+                ],
+            }
+        ),
+    }
+
+    block = admin_console_notifications.build_escalation_question_block(checkpoint_payload)
+
+    assert "INC0012345" in block
+    assert "Add CSV export to the reporting page" in block
+    assert "1. Which columns should the CSV include?" in block
+    assert "2. Should the export respect the active filters?" in block
+
+
+def test_escalation_question_block_empty_when_no_context():
+    """GIVEN a checkpoint payload with no ticket context WHEN the block is built THEN it is empty
+    so the escalation alert falls back to the plain overdue notice."""
+    assert admin_console_notifications.build_escalation_question_block({"approval_status": "pending"}) == ""
+
+
+def test_escalation_message_embeds_question_block_and_reply_affordance(monkeypatch):
+    """GIVEN a question block WHEN notify_checkpoint_escalated fires THEN the posted message contains
+    the questions AND a reply-here instruction referencing the checkpoint id (so the escalation
+    channel is self-serviceable, not just a pointer to the console)."""
+    posted: list[dict] = []
+
+    def _fake_post(url, json=None, timeout=None):
+        posted.append({"url": url, "body": json})
+
+        class _Resp:
+            status_code = 204
+            def raise_for_status(self): pass
+
+        return _Resp()
+
+    monkeypatch.setattr("admin_console_notifications.requests.post", _fake_post)
+    notifier = DiscordWebhookNotifier(webhook_url="https://discord.com/api/webhooks/fake/url")
+
+    notifier.notify_checkpoint_escalated(
+        checkpoint_id="waiting_po_input_001",
+        ticket_id="INC0099001",
+        task_name="HITL Review",
+        elapsed_minutes=1,
+        escalation_sla_minutes=2,
+        question_block="📋 **Ticket:** INC0099001 — Add CSV export\n**Questions awaiting an answer:**\n1. Which columns?",
+    )
+
+    content = posted[0]["body"]["content"]
+    assert "SLA ESCALATION" in content
+    assert "1. Which columns?" in content                 # the actual question is inline
+    assert "reply to this message" in content.lower()     # self-serviceable affordance
+    assert "waiting_po_input_001" in content              # reply-correlation id is shown
+
+
+def test_escalation_message_falls_back_to_plain_notice_without_question_block(monkeypatch):
+    """GIVEN no question block WHEN escalation fires THEN the message still posts with the banner."""
+    posted: list[dict] = []
+
+    def _fake_post(url, json=None, timeout=None):
+        posted.append(json)
+
+        class _Resp:
+            status_code = 204
+            def raise_for_status(self): pass
+
+        return _Resp()
+
+    monkeypatch.setattr("admin_console_notifications.requests.post", _fake_post)
+    notifier = DiscordWebhookNotifier(webhook_url="https://discord.com/api/webhooks/fake/url")
+
+    notifier.notify_checkpoint_escalated(
+        checkpoint_id="cp_no_ctx",
+        ticket_id="INC0099003",
+        task_name="HITL Review",
+        elapsed_minutes=1,
+        escalation_sla_minutes=2,
+    )
+
+    content = posted[0]["content"]
+    assert "SLA ESCALATION" in content
+    assert "INC0099003" in content
+
+
 def test_console_notifier_escalation_methods_do_not_raise():
     """GIVEN a ConsoleNotifier WHEN escalation methods are called THEN they run without error."""
     notifier = ConsoleNotifier()
     notifier.notify_checkpoint_escalated(
         checkpoint_id="cp_console", ticket_id="INC0000001",
         task_name="Test", elapsed_minutes=61, escalation_sla_minutes=240,
+        question_block="📋 **Ticket:** INC0000001 — Demo",
     )
     notifier.notify_checkpoint_auto_rejected(
         checkpoint_id="cp_console", ticket_id="INC0000001", total_minutes=300,
