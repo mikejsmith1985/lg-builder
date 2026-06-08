@@ -141,8 +141,12 @@ class JiraSnowSyncTrigger:
     # ── helpers ───────────────────────────────────────────────────────────────
 
     def _build_jira_client(self):
-        from jira_integration import JiraApiClient
+        from integration_adapters import IntegrationMode, resolve_integration_mode
 
+        if resolve_integration_mode() == IntegrationMode.MCP:
+            from integration_adapters import McpJiraAdapter
+            return McpJiraAdapter()
+        from jira_integration import JiraApiClient
         return JiraApiClient(
             base_url=self._jira_base_url,
             username=self._jira_username,
@@ -150,8 +154,12 @@ class JiraSnowSyncTrigger:
         )
 
     def _build_snow_client(self, table_name: str):
-        from intake_logic import ServiceNowApiClient
+        from integration_adapters import IntegrationMode, resolve_integration_mode
 
+        if resolve_integration_mode() == IntegrationMode.MCP:
+            from integration_adapters import McpServiceNowRecordClient
+            return McpServiceNowRecordClient()
+        from intake_logic import ServiceNowApiClient
         return ServiceNowApiClient(
             instance_url=self._snow_instance_url,
             username=self._snow_username,

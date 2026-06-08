@@ -95,5 +95,47 @@ def jira_transition_issue(issue_key: str, transition_name: str) -> dict[str, Any
     }
 
 
+@mcp.tool()
+def jira_get_issue(issue_id: str) -> dict[str, Any]:
+    """Fetch a single Jira issue by key or numeric ID and return its full payload."""
+    jira_api_client = create_jira_api_client()
+    return jira_api_client.get_issue(issue_id)
+
+
+@mcp.tool()
+def jira_search_issues(
+    jql: str,
+    max_results: int = 100,
+    fields: list[str] | None = None,
+) -> dict[str, Any]:
+    """Run a JQL search and return matching issues under an 'issues' key."""
+    jira_api_client = create_jira_api_client()
+    issues = jira_api_client.search_issues(jql=jql, max_results=max_results)
+    return {"issues": issues}
+
+
+@mcp.tool()
+def jira_add_comment(issue_key: str, comment_body: str) -> dict[str, Any]:
+    """Post a visible comment to a Jira issue."""
+    jira_api_client = create_jira_api_client()
+    jira_api_client.add_comment(issue_key, comment_body)
+    return {"issue_key": issue_key, "status": "commented"}
+
+
+@mcp.tool()
+def jira_add_remote_link(issue_key: str, link_url: str, link_title: str) -> dict[str, Any]:
+    """Attach a remote web link to a Jira issue (e.g. a ServiceNow back-reference)."""
+    jira_api_client = create_jira_api_client()
+    jira_api_client.add_remote_link(issue_key, link_url, link_title)
+    return {"issue_key": issue_key, "link_url": link_url, "status": "linked"}
+
+
+@mcp.tool()
+def jira_get_remote_links(issue_key: str) -> list[dict[str, Any]]:
+    """Return all remote links attached to a Jira issue (e.g. linked GitHub PRs)."""
+    jira_api_client = create_jira_api_client()
+    return jira_api_client.get_remote_links(issue_key)
+
+
 if __name__ == "__main__":
     mcp.run(transport="stdio")

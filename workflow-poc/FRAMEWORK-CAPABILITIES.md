@@ -57,3 +57,27 @@ seam across three providers for marginal gain. Reviewed and intentionally kept (
 is revisited, the path is `bind_tools` + `astream`; do not add a *new* hand-rolled client beside it.
 
 See `plans/langchain-adoption-scope.md` for the ROI/risk analysis and phased history.
+
+## MCP — external integrations (adopted, MCP-first)
+
+MCP is the integration layer for all external systems (Jira, ServiceNow, and eventually GitHub).
+The principle: use a prebuilt or repo-owned MCP server rather than hand-rolling HTTP clients that
+we must maintain as APIs change. See `INTEGRATION_ARCHITECTURE.md` for the full decision record.
+
+| Capability | Use the native feature | Do NOT rebuild |
+|------------|------------------------|----------------|
+| Jira operations | `JiraIntegrationAdapter.create()` → `McpJiraAdapter` (MCP mode) or `RestJiraAdapter` (REST mode) | ❌ `JiraApiClient` instantiated directly outside `integration_adapters.py` |
+| ServiceNow operations | `create_service_now_record_client()` → `McpServiceNowRecordClient` or `ServiceNowApiClient` | ❌ `ServiceNowApiClient` instantiated directly in trigger/orchestrator code |
+| Adding a new external system | New `mcp_<system>_server.py` + both adapters + factory in `integration_adapters.py` | ❌ a standalone REST client class with no adapter seam |
+| Switching integration mode | `INTEGRATION_MODE=mcp` env var | ❌ per-system flags or inline mode checks scattered across files |
+
+**The guard:** `ensure_rest_mode_for_direct_client()` in each REST client constructor raises
+`IntegrationModeError` if you attempt to instantiate `JiraApiClient` or `ServiceNowApiClient`
+directly while `INTEGRATION_MODE=mcp`. If you see that error, the fix is always to go through
+the adapter factory, never to suppress the guard.
+
+**GitHub stays REST — intentionally.** The official GitHub MCP server requires Node.js, which
+would be a new runtime dependency in the container image for one narrow read operation. Direct
+`urllib` calls in `dod_validator_logic.py` are the explicit justified exception. See
+`INTEGRATION_ARCHITECTURE.md §GitHub` for the full rationale. Do not add more hand-rolled GitHub
+REST calls; if GitHub coverage expands, build the adapter first.

@@ -72,5 +72,18 @@ def servicenow_create_incident(
     )
 
 
+@mcp.tool()
+def servicenow_add_comment(ticket_record_identifier: str, comment_text: str) -> dict[str, Any]:
+    """Add a visible work-note comment to a ServiceNow record.
+
+    Delegates to patch_ticket_record with the 'comments' field, which is the
+    standard ServiceNow REST API pattern for adding a work note visible to
+    the requester without changing any other field values.
+    """
+    service_now_api_client = create_service_now_api_client()
+    service_now_api_client.add_comment(ticket_record_identifier, comment_text)
+    return {"ticket_record_identifier": ticket_record_identifier, "status": "commented"}
+
+
 if __name__ == "__main__":
     mcp.run(transport="stdio")

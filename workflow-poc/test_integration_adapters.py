@@ -329,6 +329,123 @@ def test_local_subprocess_mcp_tool_invoker_raises_clear_error_for_non_json_outpu
         tool_invoker.call_tool("jira", "jira_create_issue", {"summary": "Test"})
 
 
+def test_rest_jira_adapter_add_comment_delegates_to_api_client():
+    """GIVEN REST mode WHEN add_comment is called THEN JiraApiClient.add_comment is invoked."""
+    from jira_integration import JiraFieldMapper
+
+    calls: list[tuple[str, str]] = []
+
+    class StubJiraApiClient:
+        base_url = "https://test.atlassian.net"
+
+        def add_comment(self, issue_key: str, comment_body: str) -> None:
+            calls.append((issue_key, comment_body))
+
+    adapter = RestJiraAdapter(api_client=StubJiraApiClient(), field_mapper=JiraFieldMapper())
+    adapter.add_comment("TEST-1", "Pipeline progressing.")
+
+    assert calls == [("TEST-1", "Pipeline progressing.")]
+
+
+def test_rest_jira_adapter_add_remote_link_delegates_to_api_client():
+    """GIVEN REST mode WHEN add_remote_link is called THEN JiraApiClient.add_remote_link is invoked."""
+    from jira_integration import JiraFieldMapper
+
+    calls: list[tuple[str, str, str]] = []
+
+    class StubJiraApiClient:
+        base_url = "https://test.atlassian.net"
+
+        def add_remote_link(self, issue_key: str, link_url: str, link_title: str) -> None:
+            calls.append((issue_key, link_url, link_title))
+
+    adapter = RestJiraAdapter(api_client=StubJiraApiClient(), field_mapper=JiraFieldMapper())
+    adapter.add_remote_link("TEST-1", "https://snow.example.com/INC001", "ServiceNow INC001")
+
+    assert calls == [("TEST-1", "https://snow.example.com/INC001", "ServiceNow INC001")]
+
+
+def test_rest_jira_adapter_get_remote_links_delegates_to_api_client():
+    """GIVEN REST mode WHEN get_remote_links is called THEN JiraApiClient.get_remote_links is invoked."""
+    from jira_integration import JiraFieldMapper
+
+    class StubJiraApiClient:
+        base_url = "https://test.atlassian.net"
+
+        def get_remote_links(self, issue_key: str) -> list:
+            return [{"id": 1, "object": {"url": "https://snow.example.com/INC001", "title": "INC001"}}]
+
+    adapter = RestJiraAdapter(api_client=StubJiraApiClient(), field_mapper=JiraFieldMapper())
+    links = adapter.get_remote_links("TEST-1")
+
+    assert len(links) == 1
+    assert links[0]["object"]["title"] == "INC001"
+
+
+def test_mcp_jira_adapter_add_comment_routes_through_tool_invoker():
+    """GIVEN MCP mode WHEN add_comment is called THEN jira_add_comment MCP tool is invoked."""
+    stub_tool_invoker = StubMcpToolInvoker(
+        {"jira.jira_add_comment": {"issue_key": "SBRO-1", "status": "commented"}}
+    )
+    adapter = McpJiraAdapter(tool_invoker=stub_tool_invoker, default_project_key="SBRO")
+
+    adapter.add_comment("SBRO-1", "Deployed to staging.")
+
+    assert stub_tool_invoker.calls[0]["tool_name"] == "jira_add_comment"
+    assert stub_tool_invoker.calls[0]["tool_arguments"] == {
+        "issue_key": "SBRO-1",
+        "comment_body": "Deployed to staging.",
+    }
+
+
+def test_mcp_jira_adapter_add_remote_link_routes_through_tool_invoker():
+    """GIVEN MCP mode WHEN add_remote_link is called THEN jira_add_remote_link MCP tool is invoked."""
+    stub_tool_invoker = StubMcpToolInvoker(
+        {"jira.jira_add_remote_link": {"issue_key": "SBRO-1", "link_url": "https://snow.example.com/INC001", "status": "linked"}}
+    )
+    adapter = McpJiraAdapter(tool_invoker=stub_tool_invoker, default_project_key="SBRO")
+
+    adapter.add_remote_link("SBRO-1", "https://snow.example.com/INC001", "ServiceNow INC001")
+
+    assert stub_tool_invoker.calls[0]["tool_name"] == "jira_add_remote_link"
+    assert stub_tool_invoker.calls[0]["tool_arguments"] == {
+        "issue_key": "SBRO-1",
+        "link_url": "https://snow.example.com/INC001",
+        "link_title": "ServiceNow INC001",
+    }
+
+
+def test_mcp_jira_adapter_get_remote_links_routes_through_tool_invoker():
+    """GIVEN MCP mode WHEN get_remote_links is called THEN jira_get_remote_links MCP tool is invoked."""
+    stub_tool_invoker = StubMcpToolInvoker(
+        {"jira.jira_get_remote_links": [{"id": 1, "object": {"url": "https://snow.example.com/INC001"}}]}
+    )
+    adapter = McpJiraAdapter(tool_invoker=stub_tool_invoker, default_project_key="SBRO")
+
+    links = adapter.get_remote_links("SBRO-1")
+
+    assert stub_tool_invoker.calls[0]["tool_name"] == "jira_get_remote_links"
+    assert stub_tool_invoker.calls[0]["tool_arguments"] == {"issue_key": "SBRO-1"}
+    assert len(links) == 1
+
+
+def test_mcp_service_now_record_client_add_comment_routes_through_tool_invoker():
+    """GIVEN MCP mode WHEN add_comment is called THEN servicenow_add_comment MCP tool is invoked."""
+    stub_tool_invoker = StubMcpToolInvoker(
+        {"servicenow.servicenow_add_comment": {"ticket_record_identifier": "record-1", "status": "commented"}}
+    )
+    client = McpServiceNowRecordClient(tool_invoker=stub_tool_invoker)
+
+    client.add_comment("record-1", "Jira SBRO-10 moved to In Progress.")
+
+    assert stub_tool_invoker.calls[0]["server_name"] == "servicenow"
+    assert stub_tool_invoker.calls[0]["tool_name"] == "servicenow_add_comment"
+    assert stub_tool_invoker.calls[0]["tool_arguments"] == {
+        "ticket_record_identifier": "record-1",
+        "comment_text": "Jira SBRO-10 moved to In Progress.",
+    }
+
+
 def test_rest_jira_adapter_accepts_and_forwards_field_configs():
     """GIVEN field_configs (always passed by the workflow service) THEN the REST adapter accepts it.
 

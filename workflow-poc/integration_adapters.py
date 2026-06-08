@@ -193,6 +193,18 @@ class JiraIntegrationProtocol(Protocol):
         """
         ...
 
+    def add_comment(self, issue_key: str, comment_body: str) -> None:
+        """Post a visible comment to a Jira issue so the issue narrates workflow progress."""
+        ...
+
+    def add_remote_link(self, issue_key: str, link_url: str, link_title: str) -> None:
+        """Attach a remote web link to a Jira issue (e.g. ServiceNow back-reference)."""
+        ...
+
+    def get_remote_links(self, issue_key: str) -> list[dict[str, Any]]:
+        """Return all remote links attached to a Jira issue (e.g. linked GitHub PRs)."""
+        ...
+
 
 class ServiceNowIntegrationProtocol(Protocol):
     """Protocol defining the ServiceNow integration contract independent of implementation."""
@@ -224,6 +236,9 @@ class ServiceNowRecordClientProtocol(Protocol):
 
     def patch_ticket_record(self, ticket_record_identifier: str, field_updates: dict[str, Any]) -> dict[str, Any]:
         """Patch one ServiceNow ticket record with the provided fields."""
+
+    def add_comment(self, ticket_record_identifier: str, comment_text: str) -> None:
+        """Add a visible work-note comment to a ServiceNow record."""
 
 
 class RestJiraAdapter:
@@ -286,6 +301,27 @@ class RestJiraAdapter:
 
         api_client = self.api_client or JiraApiClient()
         api_client.transition_issue(issue_key, transition_name)
+
+    def add_comment(self, issue_key: str, comment_body: str) -> None:
+        """Post a visible comment to a Jira issue via the REST client."""
+        from jira_integration import JiraApiClient
+
+        api_client = self.api_client or JiraApiClient()
+        api_client.add_comment(issue_key, comment_body)
+
+    def add_remote_link(self, issue_key: str, link_url: str, link_title: str) -> None:
+        """Attach a remote web link to a Jira issue via the REST client."""
+        from jira_integration import JiraApiClient
+
+        api_client = self.api_client or JiraApiClient()
+        api_client.add_remote_link(issue_key, link_url, link_title)
+
+    def get_remote_links(self, issue_key: str) -> list[dict[str, Any]]:
+        """Return all remote links attached to a Jira issue via the REST client."""
+        from jira_integration import JiraApiClient
+
+        api_client = self.api_client or JiraApiClient()
+        return api_client.get_remote_links(issue_key)
 
 
 class McpJiraAdapter:
@@ -398,6 +434,32 @@ class McpJiraAdapter:
             tool_arguments={"issue_key": issue_key, "transition_name": transition_name},
         )
 
+    def add_comment(self, issue_key: str, comment_body: str) -> None:
+        """Post a visible comment to a Jira issue via the jira_add_comment MCP tool."""
+        self.tool_invoker.call_tool(
+            server_name="jira",
+            tool_name="jira_add_comment",
+            tool_arguments={"issue_key": issue_key, "comment_body": comment_body},
+        )
+
+    def add_remote_link(self, issue_key: str, link_url: str, link_title: str) -> None:
+        """Attach a remote web link to a Jira issue via the jira_add_remote_link MCP tool."""
+        self.tool_invoker.call_tool(
+            server_name="jira",
+            tool_name="jira_add_remote_link",
+            tool_arguments={"issue_key": issue_key, "link_url": link_url, "link_title": link_title},
+        )
+
+    def get_remote_links(self, issue_key: str) -> list[dict[str, Any]]:
+        """Return all remote links on a Jira issue via the jira_get_remote_links MCP tool."""
+        mcp_response = self.tool_invoker.call_tool(
+            server_name="jira",
+            tool_name="jira_get_remote_links",
+            tool_arguments={"issue_key": issue_key},
+        )
+        result = unwrap_mcp_result_payload(mcp_response)
+        return result if isinstance(result, list) else []
+
 
 class RestServiceNowAdapter:
     """REST-based ServiceNow integration adapter using ServiceNowApiClient."""
@@ -492,6 +554,17 @@ class McpServiceNowRecordClient:
         if not isinstance(mcp_response, dict):
             raise IntegrationModeError("ServiceNow MCP patch response must be a JSON object.")
         return mcp_response
+
+    def add_comment(self, ticket_record_identifier: str, comment_text: str) -> None:
+        """Add a work-note comment to a ServiceNow record through the MCP server."""
+        self.tool_invoker.call_tool(
+            server_name="servicenow",
+            tool_name="servicenow_add_comment",
+            tool_arguments={
+                "ticket_record_identifier": ticket_record_identifier,
+                "comment_text": comment_text,
+            },
+        )
 
 
 def create_service_now_record_client(

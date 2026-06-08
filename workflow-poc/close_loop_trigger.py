@@ -257,23 +257,34 @@ class JiraDoneCloseTrigger:
         return closed_keys
 
     def _build_jira_client(self):
-        from jira_integration import JiraApiClient
+        from integration_adapters import IntegrationMode, resolve_integration_mode
 
+        if resolve_integration_mode() == IntegrationMode.MCP:
+            from integration_adapters import McpJiraAdapter
+            return McpJiraAdapter()
+        from jira_integration import JiraApiClient
         return JiraApiClient(
             base_url=self._jira_base_url,
             username=self._jira_username,
             api_token=self._jira_api_token,
         )
 
-    def _close_servicenow_ticket(self, link: JiraSnowLink) -> None:
-        from intake_logic import ServiceNowApiClient
+    def _build_snow_client(self, table_name: str):
+        from integration_adapters import IntegrationMode, resolve_integration_mode
 
-        client = ServiceNowApiClient(
+        if resolve_integration_mode() == IntegrationMode.MCP:
+            from integration_adapters import McpServiceNowRecordClient
+            return McpServiceNowRecordClient()
+        from intake_logic import ServiceNowApiClient
+        return ServiceNowApiClient(
             instance_url=self._snow_instance_url,
             username=self._snow_username,
             password=self._snow_password,
-            table_name=link.snow_table or "incident",
+            table_name=table_name or "incident",
         )
+
+    def _close_servicenow_ticket(self, link: JiraSnowLink) -> None:
+        client = self._build_snow_client(link.snow_table)
         # patch_ticket_record addresses the record by sys_id; resolve it from the number first
         # (fetch_ticket accepts either a number or a sys_id).
         ticket_record = client.fetch_ticket(link.snow_ticket_identifier)

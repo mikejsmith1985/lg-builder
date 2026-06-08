@@ -1720,15 +1720,20 @@ async def run_continuous_live_runner(
     _dod_validator = None
     if _dod_step_present and _dod_cfg is not None:
         from dod_validator_logic import DefinitionOfDoneValidator
-        from jira_integration import JiraApiClient as _JiraApiClient
+        from integration_adapters import IntegrationMode, JiraIntegrationAdapter, resolve_integration_mode
         _dod_jira_client = None
         if _jira_cfg is not None:
             try:
-                _dod_jira_client = _JiraApiClient(
-                    base_url=_jira_cfg.base_url,
-                    username=_jira_cfg.username,
-                    api_token=_jira_cfg.api_token,
-                )
+                if resolve_integration_mode() == IntegrationMode.REST:
+                    from jira_integration import JiraApiClient as _JiraApiClient
+                    _raw = _JiraApiClient(
+                        base_url=_jira_cfg.base_url,
+                        username=_jira_cfg.username,
+                        api_token=_jira_cfg.api_token,
+                    )
+                    _dod_jira_client = JiraIntegrationAdapter.create(api_client=_raw)
+                else:
+                    _dod_jira_client = JiraIntegrationAdapter.create()
             except Exception:
                 pass
         _github_cfg = active_admin_console_config.github if active_admin_console_config else None

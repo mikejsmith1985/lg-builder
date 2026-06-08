@@ -5,6 +5,7 @@ Tests for the repo-owned ServiceNow MCP server.
 from __future__ import annotations
 
 from mcp_servicenow_server import (
+    servicenow_add_comment,
     servicenow_fetch_recent_tickets,
     servicenow_fetch_ticket,
     servicenow_patch_ticket_record,
@@ -63,3 +64,20 @@ def test_servicenow_patch_ticket_record_delegates_to_api_client(monkeypatch):
     tool_response = servicenow_patch_ticket_record("record-1", {"state": "2"})
 
     assert tool_response == {"result": "updated"}
+
+
+def test_servicenow_add_comment_delegates_to_api_client(monkeypatch):
+    """GIVEN a comment WHEN the MCP tool posts it THEN the ServiceNow add_comment is called."""
+    calls: list[tuple[str, str]] = []
+
+    class StubServiceNowApiClient:
+        def add_comment(self, ticket_record_identifier: str, comment_text: str) -> None:
+            calls.append((ticket_record_identifier, comment_text))
+
+    monkeypatch.setattr("mcp_servicenow_server.create_service_now_api_client", lambda: StubServiceNowApiClient())
+
+    tool_response = servicenow_add_comment("record-1", "Jira issue SBRO-10 moved to In Progress.")
+
+    assert calls == [("record-1", "Jira issue SBRO-10 moved to In Progress.")]
+    assert tool_response["ticket_record_identifier"] == "record-1"
+    assert tool_response["status"] == "commented"
