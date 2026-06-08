@@ -37,6 +37,7 @@ export type ArchitecturePageKey =
   | 'observability'
   | 'agents'
   | 'playbooks'
+  | 'workflowRoutes'
   | 'guide';
 
 export const ARCHITECTURE_FACTS: Record<ArchitecturePageKey, ArchitectureFacts> = {
@@ -121,6 +122,15 @@ export const ARCHITECTURE_FACTS: Record<ArchitecturePageKey, ArchitectureFacts> 
     governedBy: 'The SupervisorRails constants; source = built-in vs generated. Generated playbooks are linear today (a branchy spec gets a linear approximation).',
     paidEnhancements: 'Optional: LangGraph Studio (Platform) offers a visual graph editor/debugger for flows; LangSmith for flow-level evals. Free path: this viewer + assistant authoring.',
   },
+  workflowRoutes: {
+    summary: 'Route incoming ServiceNow tickets to different pipeline blueprints based on their field values — e.g. send security incidents to a hardened pipeline, feature requests to the standard SDLC.',
+    langgraph: 'The runner resolves the matching blueprint at intake time and compiles a dedicated LangGraph StateGraph per blueprint. Each graph is cached by blueprint_id — no recompile per poll cycle.',
+    llm: 'None — routing is fully deterministic (field/operator/value string matching). No LLM is involved in evaluating routing rules.',
+    lgBuilder: 'Our code: workflow_router.py evaluates routing rules (equals / not_equals / contains / starts_with, dotted-path fields, AND logic, first-match-wins order) and an orchestrator factory hands the right compiled graph to the intake trigger.',
+    livesIn: 'SQLite full_config (workflow_blueprints_json) in the admin DB. Each blueprint serialises its routing rules and pipeline step list as JSON.',
+    governedBy: 'Named blueprints and their routing rules are defined here. Order matters — evaluation is top-to-bottom, first match wins. The default blueprint (is_default=true) is the fallback for unmatched tickets.',
+    paidEnhancements: 'None needed — routing is built-in and deterministic. Enterprise customers could layer an ML-based ticket classifier upstream to populate a "predicted_category" SNow field that these rules then match on.',
+  },
   guide: {
     summary: 'The in-app user manual.',
     langgraph: 'None.',
@@ -143,6 +153,7 @@ const ROUTE_ARCHITECTURE: { matches: (pathname: string) => boolean; key: Archite
   { matches: (p) => p.startsWith('/observability'), key: 'observability', label: 'Observability' },
   { matches: (p) => p.startsWith('/agents'), key: 'agents', label: 'Agents' },
   { matches: (p) => p.startsWith('/playbooks'), key: 'playbooks', label: 'Playbooks' },
+  { matches: (p) => p.startsWith('/workflow-routes'), key: 'workflowRoutes', label: 'Workflows' },
   { matches: (p) => p.startsWith('/guide'), key: 'guide', label: 'User Guide' },
 ];
 

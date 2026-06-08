@@ -727,6 +727,7 @@ class NotificationChannelConfig:
     notify_on_stop: bool = True
     notify_on_complete: bool = False
     notify_on_error: bool = True
+    notify_on_trigger_error: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize notification channel settings to JSON-friendly data."""
@@ -743,6 +744,7 @@ class NotificationChannelConfig:
             notify_on_stop=bool(payload.get("notify_on_stop", True)),
             notify_on_complete=bool(payload.get("notify_on_complete", False)),
             notify_on_error=bool(payload.get("notify_on_error", True)),
+            notify_on_trigger_error=bool(payload.get("notify_on_trigger_error", False)),
         )
 
 
@@ -1161,6 +1163,82 @@ class WorkflowBlueprintConfig:
         )
 
 
+# ── Multi-workflow routing ────────────────────────────────────────────────────
+
+ROUTING_OPERATOR_EQUALS = "equals"
+ROUTING_OPERATOR_NOT_EQUALS = "not_equals"
+ROUTING_OPERATOR_CONTAINS = "contains"
+ROUTING_OPERATOR_STARTS_WITH = "starts_with"
+SUPPORTED_ROUTING_OPERATORS = (
+    ROUTING_OPERATOR_EQUALS,
+    ROUTING_OPERATOR_NOT_EQUALS,
+    ROUTING_OPERATOR_CONTAINS,
+    ROUTING_OPERATOR_STARTS_WITH,
+)
+
+
+@dataclass(frozen=True)
+class RoutingRule:
+    """A single field-match condition for routing a ticket to a named workflow blueprint.
+
+    All rules in a blueprint must match (AND logic). Rules are evaluated case-insensitively
+    against the raw ServiceNow ticket payload fields.
+    """
+
+    field: str  # SNow payload field name, e.g. "category", "urgency", "priority"
+    operator: str  # one of SUPPORTED_ROUTING_OPERATORS
+    value: str  # comparison value — matched case-insensitively
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"field": self.field, "operator": self.operator, "value": self.value}
+
+    @classmethod
+    def from_dict(cls, payload: dict[str, Any]) -> RoutingRule:
+        return cls(
+            field=str(payload.get("field") or ""),
+            operator=str(payload.get("operator") or ROUTING_OPERATOR_EQUALS),
+            value=str(payload.get("value") or ""),
+        )
+
+
+@dataclass(frozen=True)
+class NamedWorkflowBlueprint:
+    """A named, routable workflow blueprint — a step sequence plus routing conditions.
+
+    When a ticket arrives at intake the runner evaluates each non-default blueprint's
+    routing_rules in order. The first blueprint whose rules ALL match is used; the
+    is_default blueprint is the fallback when nothing else matches (or when there are no
+    named blueprints at all — the legacy single-blueprint behaviour is preserved).
+    """
+
+    blueprint_id: str  # stable slug, e.g. "bug-fix", "p1-incident"
+    display_name: str  # human-friendly label shown in logs and Pipeline cards
+    routing_rules: list[RoutingRule] = field(default_factory=list)  # ALL must match (AND)
+    is_default: bool = False  # exactly one blueprint should set this True
+    blueprint: WorkflowBlueprintConfig = field(default_factory=WorkflowBlueprintConfig.default)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "blueprint_id": self.blueprint_id,
+            "display_name": self.display_name,
+            "routing_rules": [r.to_dict() for r in self.routing_rules],
+            "is_default": self.is_default,
+            "blueprint": self.blueprint.to_dict(),
+        }
+
+    @classmethod
+    def from_dict(cls, payload: dict[str, Any]) -> NamedWorkflowBlueprint:
+        return cls(
+            blueprint_id=str(payload.get("blueprint_id") or ""),
+            display_name=str(payload.get("display_name") or ""),
+            routing_rules=[
+                RoutingRule.from_dict(r) for r in (payload.get("routing_rules") or [])
+            ],
+            is_default=bool(payload.get("is_default", False)),
+            blueprint=WorkflowBlueprintConfig.from_dict(payload.get("blueprint") or {}),
+        )
+
+
 # ── Build workflow step and log-event constants ───────────────────────────────
 
 WORKFLOW_STEP_BUILD_ASSIGNMENT = "build_assignment"
@@ -1514,10 +1592,17 @@ class AdminConsoleConfig:
     dod: DodConfig = field(default_factory=DodConfig)
     # Pipeline error alerting, retry, and self-heal settings.
     pipeline_error: PipelineErrorConfig = field(default_factory=PipelineErrorConfig)
+    # Named routable workflow blueprints. When non-empty the runner evaluates each blueprint's
+    # routing_rules against the incoming ticket and uses the first match; the is_default blueprint
+    # is the fallback. Empty list = legacy single-blueprint behaviour (workflow_blueprint above).
+    workflow_blueprints: list[NamedWorkflowBlueprint] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize the full admin config to a JSON-friendly dictionary."""
-        return asdict(self)
+        base = asdict(self)
+        # asdict recursively converts all nested dataclasses; NamedWorkflowBlueprint and its
+        # children are all frozen dataclasses so this round-trips without manual overrides.
+        return base
 
     @classmethod
     def from_dict(cls, payload: dict[str, Any]) -> AdminConsoleConfig:
@@ -1538,6 +1623,10 @@ class AdminConsoleConfig:
             NotificationChannelConfig.from_dict(channel_data)
             for channel_data in payload.get("notification_channels", [])
         ]
+        workflow_blueprints = [
+            NamedWorkflowBlueprint.from_dict(nb)
+            for nb in (payload.get("workflow_blueprints") or [])
+        ]
         return cls(
             config_id=str(payload["config_id"]),
             config_name=str(payload["config_name"]),
@@ -1555,6 +1644,7 @@ class AdminConsoleConfig:
             servicenow_close=ServiceNowCloseConfig.from_dict(payload.get("servicenow_close") or {}),
             dod=DodConfig.from_dict(payload.get("dod") or {}),
             pipeline_error=PipelineErrorConfig.from_dict(payload.get("pipeline_error") or {}),
+            workflow_blueprints=workflow_blueprints,
         )
 
 

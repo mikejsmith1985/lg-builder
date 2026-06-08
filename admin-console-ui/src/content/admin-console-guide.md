@@ -93,7 +93,21 @@ ServiceNow incident
 - **Unified Pipeline view** — a single page shows every request as a nested
   timeline from the originating ServiceNow ticket through intake, HITL, Jira
   creation, developer build, and production monitoring. Filter by status to scope
-  to items that need attention (e.g. pending HITL decisions or active builds).
+  to items that need attention. Work items stale beyond their expected stage
+  duration are flagged with a ⏱ badge. The **Trigger Health Bar** above the filter
+  shows live green/amber/red/grey chips for every background trigger. The
+  **Close-Loop Status** panel below the work items lists all Jira↔ServiceNow links,
+  their DoD block reason (if any), and recently closed tickets.
+- **Definition of Done (DoD) gate** — symmetric exit gate to the Definition of
+  Ready entry gate. Before the close-the-loop trigger closes the originating
+  ServiceNow ticket, it verifies that a merged GitHub PR is linked to the Jira
+  issue (and optionally that an LLM acceptance-criteria check passes). If the gate
+  fails, the close is deferred and the block reason is posted as a Jira comment and
+  shown in the Close-Loop Status panel.
+- **Ops alert channel** — set `OPS_WEBHOOK_URL` in the environment and a `poc-ops`
+  Discord channel is automatically seeded with `notify_on_trigger_error=true`. Any
+  background trigger failure fires an alert there immediately on the first failure
+  transition, without touching the HITL (workflow stop) channels.
 - **Pluggable production monitoring** — a `simulated` provider for CI/offline
   demos and a real **Azure Application Insights** provider that detects genuine
   `failed_request` telemetry via KQL, with a configurable retry loop (default:
@@ -101,6 +115,10 @@ ServiceNow incident
 - **Built-in test scenarios** — one-click "Ready Path" and "HITL Path" buttons
   create tagged ServiceNow incidents so an operator can exercise the whole chain
   on demand (Config → Test tab).
+- **Multi-workflow routing** — named workflow blueprints with field-based routing
+  rules route incoming ServiceNow tickets to different pipeline step sequences.
+  Rules use `equals`, `not_equals`, `contains`, and `starts_with` operators
+  (AND logic; first-match-wins); a default blueprint catches everything else.
 - **Observability** — an execution-log timeline plus optional Langfuse tracing of
   every LLM call. Langfuse connectivity is verified live when you save the keys.
 - **SimHITL demo mode** — automated Discord "Product Owner" and "Boss" bots that
@@ -297,18 +315,39 @@ natural-language message in the checkpoint channel.
 
 Configure where HITL checkpoints are delivered. Add channels (Discord, Teams,
 Slack, Webex) with their webhooks, choose which events notify each channel
-(`notify_on_stop`, `notify_on_complete`, `notify_on_error`), and test delivery.
+(`notify_on_stop`, `notify_on_complete`, `notify_on_error`, `notify_on_trigger_error`),
+and test delivery.
 
 The **primary channel** (`poc-chat`) carries all HITL checkpoint notifications.
 The **escalation channel** (`poc-escalation-chat`) receives SLA escalation alerts.
 Both are seeded automatically on cold start from `DISCORD_WEBHOOK_URL` and
 `DISCORD_ESCALATION_WEBHOOK_URL` environment variables.
 
+The **ops channel** (`poc-ops`) receives infrastructure alerts when a background
+trigger fails. It is seeded from `OPS_WEBHOOK_URL` with `notify_on_trigger_error=true`
+and all other events disabled — it fires only on the first error transition per run,
+not on every cycle. Discord webhooks support custom `username` per message so no new
+bot registration is needed.
+
 ### Pipeline (`/pipeline`)
 
 The unified work-item view — the primary way to track any request end-to-end.
 Every ServiceNow ticket that has entered the system appears here as a card,
 keyed by its INC number, with all phases in one chronological timeline.
+
+**Trigger Health Bar** (above the filter bar) — shows a chip per background trigger:
+- 🟢 Green / pulsing — healthy, last cycle within expected interval
+- 🟡 Amber — stale (no cycle for >3× the expected interval); runner may be down
+- 🔴 Red — last cycle errored; hover for the error message
+- ⬜ Grey — trigger is disabled (step not in the active blueprint)
+
+Work item cards show a ⏱ **Stale** badge when a ticket has not advanced in:
+pending HITL (>1h) · building (>2h) · deploying (>30m) · in production (>24h).
+
+**Close-Loop Status panel** (below the work items) — lists all Jira↔ServiceNow
+links recorded by the runner. The DoD block reason column shows why the close-the-loop
+trigger is not yet closing a ticket (e.g. "No merged GitHub PR is linked to SBRO-67").
+Recently closed tickets collapse into a togglable section.
 
 **Filter bar** scopes the list:
 
@@ -386,6 +425,43 @@ configuration (**Config →** that connector). Offline testing currently covers 
 Definition-of-Ready validator and the gap-question generator (no credentials needed);
 connector-backed agents become testable when their live execution lands.
 
+### Workflows (`/workflow-routes`)
+
+Configure **named workflow blueprints** — each blueprint defines which pipeline
+steps run for tickets that match it and the routing rules that select it.
+
+**How routing works**
+
+Incoming ServiceNow tickets are evaluated top-to-bottom against the list of
+non-default blueprints. The first blueprint whose *all* rules match wins
+(AND logic within a blueprint). If no blueprint matches, the blueprint marked
+**default** is used. If no named blueprints are configured, every ticket takes
+the standard Playbook #1 pipeline.
+
+**Routing rule operators** (all case-insensitive string comparison):
+
+| Operator | Behaviour |
+|----------|-----------|
+| `equals` | Field value exactly matches the rule value |
+| `not_equals` | Field value does not match |
+| `contains` | Rule value appears anywhere in the field |
+| `starts_with` | Field value begins with the rule value |
+
+Fields can be **dot-separated paths** to walk nested SNow payloads, e.g.
+`category.value` to match against `{"category": {"value": "security"}}`.
+
+**Pipeline steps** on a blueprint control which steps run for matched tickets.
+Skipped steps are bypassed entirely — e.g. remove `hitl_pause` for tickets that
+need no human review.
+
+**Example — route security incidents to a hardened pipeline:**
+1. Click **+ New blueprint** and name it "Security Incidents".
+2. Add a routing rule: `category` → `equals` → `security`.
+3. Select only the steps you want (e.g. `intake`, `validation`, `jira_create`,
+   `servicenow_close`).
+4. Add a second blueprint named "All Others", check **Default**, and leave rules
+   empty — it will catch everything that doesn't match.
+
 ### User Guide (`/guide`)
 
 This manual, rendered in-app. Always reflects the current deployed version.
@@ -412,7 +488,40 @@ unresolved after the total SLA, the checkpoint is auto-rejected (if
 
 ---
 
-## 7. SimHITL demo mode (no human required)
+## 7. Definition of Done gate
+
+The DoD gate is the symmetric exit to the Definition of Ready entry gate. It runs
+inside the **close-the-loop trigger** and fires once a Jira issue reaches Done.
+
+### What it checks
+
+1. **PR merged** (default: `require_pr_merged=True`) — a merged GitHub pull request
+   must be linked to the Jira issue (via the GitHub remote-links API or Jira remote
+   link). If no merged PR is found, the close is deferred.
+2. **LLM acceptance-criteria check** (optional, `llm_ac_check_enabled=False` by
+   default) — an LLM re-reads the original ticket description and the acceptance
+   criteria and confirms they are addressed.
+
+### What happens when it blocks
+
+- The ServiceNow ticket is **not** closed — it stays open.
+- The block reason is posted as a Jira comment (e.g. "No merged GitHub pull request
+  is linked to SBRO-67.").
+- The **dod_block_reason** column is updated in the link registry, and it appears
+  in amber in the **Close-Loop Status** panel on the Pipeline page.
+- On the next trigger cycle the check is re-evaluated — once the PR is linked, the
+  gate passes and the ticket closes automatically.
+
+### SimHITL behaviour
+
+SimHITL runs have no real GitHub PRs. With `require_pr_merged=True` (default), the
+DoD gate always blocks auto-close for SimHITL. Set `require_pr_merged=False` in the
+DoD config (Config → Workflow Blueprint → definition_of_done step) **or** link a real
+merged PR to the Jira issue to allow close.
+
+---
+
+## 8. SimHITL demo mode (no human required)
 
 When `SIM_HITL_MODE=true` is set on the container (or toggled on the Runtime
 page), two Discord bots take over the HITL roles automatically:
@@ -430,7 +539,7 @@ SimHITL is a POC-only feature. For real human testing, set `SIM_HITL_MODE=false`
 
 ---
 
-## 8. Configuration reference
+## 9. Configuration reference
 
 ### Environment variables (team.env / ACA secrets)
 
@@ -453,6 +562,9 @@ SimHITL is a POC-only feature. For real human testing, set `SIM_HITL_MODE=false`
 | `LANGFUSE_SECRET_KEY` | Langfuse secret key |
 | `MODEL_NAME` | LLM model name used by the runners |
 | `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` / `GEMINI_API_KEY` | Provider key for the runners |
+| `OPS_WEBHOOK_URL` | Discord webhook URL for infrastructure alerts (trigger failures); seeds `poc-ops` channel with `notify_on_trigger_error=true` on cold start |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | When set, all pipeline events are exported to the specified OTLP endpoint (Datadog, Grafana, Honeycomb, Splunk, etc.) in addition to structured log lines |
+| `OTEL_SERVICE_NAME` | Service name reported in OTEL traces (default: `dbai-pipeline`) |
 
 Cold-start seeding: on every container start, `startup_configure.py` reads these
 variables and writes them into the SQLite DB so the console and runners are fully
@@ -572,6 +684,10 @@ Discord / Teams / Slack channel your team actually watches.
 
 **Connections** (Config / Runtime) — ServiceNow, Jira, GitHub PR-detection, the AI
 provider, conversation policy, and Langfuse are all editable now.
+
+**Workflow routing** (Workflows) — use named blueprints with routing rules to send
+different ticket types (security incidents, change requests, feature work) down
+different pipeline step sequences without deploying a separate environment.
 
 > **Note:** the DoR / AI evaluation prompt, the keyword hints (business value, user
 > persona, acceptance criteria), and the ServiceNow / GitHub-write field settings are

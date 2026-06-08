@@ -20,6 +20,8 @@ from __future__ import annotations
 import logging
 from typing import Any, Callable, Optional, Protocol, runtime_checkable
 
+from pipeline_telemetry import EVT_TRIGGER_CYCLE_COMPLETED, EVT_TRIGGER_ERROR, telemetry
+
 logger = logging.getLogger(__name__)
 
 
@@ -45,6 +47,7 @@ class WorkflowTrigger(Protocol):
 async def run_trigger_cycle(
     triggers: list[WorkflowTrigger],
     on_error: Optional[Callable[[str, Exception], None]] = None,
+    on_cycle_complete: Optional[Callable[[str, bool, Optional[str], bool], None]] = None,
 ) -> list[Any]:
     """Run one poll cycle across all enabled triggers; return their combined outcomes.
 
@@ -55,19 +58,34 @@ async def run_trigger_cycle(
 
     on_error lets the runner decide how a trigger failure surfaces (e.g. print the
     operator-facing runner error line); it defaults to a warning log.
+
+    on_cycle_complete, when provided, is called after each trigger with:
+        (trigger_name: str, ok: bool, error: str | None, is_enabled: bool)
+    Use this to record heartbeats without coupling the trigger loop to any store.
     """
     combined_outcomes: list[Any] = []
     for trigger in triggers:
         trigger_name = getattr(trigger, "name", trigger.__class__.__name__)
+        is_enabled = False
         try:
-            if not trigger.is_enabled():
+            is_enabled = trigger.is_enabled()
+            if not is_enabled:
+                if on_cycle_complete is not None:
+                    on_cycle_complete(trigger_name, True, None, False)
                 continue
             outcomes = await trigger.run_cycle()
             if outcomes:
                 combined_outcomes.extend(outcomes)
+            telemetry.emit(EVT_TRIGGER_CYCLE_COMPLETED, {"trigger": trigger_name})
+            if on_cycle_complete is not None:
+                on_cycle_complete(trigger_name, True, None, True)
         except Exception as trigger_error:  # noqa: BLE001 — isolation is the whole point
+            error_str = str(trigger_error)
+            telemetry.emit(EVT_TRIGGER_ERROR, {"trigger": trigger_name, "error": error_str})
             if on_error is not None:
                 on_error(trigger_name, trigger_error)
             else:
                 logger.warning("Trigger '%s' failed this cycle: %s", trigger_name, trigger_error)
+            if on_cycle_complete is not None:
+                on_cycle_complete(trigger_name, False, error_str, is_enabled)
     return combined_outcomes

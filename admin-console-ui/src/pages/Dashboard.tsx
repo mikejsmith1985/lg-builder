@@ -213,11 +213,16 @@ interface MetricCardProps {
   isAlert?: boolean;
   tip: string;
   icon: string;
+  onClick?: () => void;
 }
 
-function MetricCard({ title, value, isAlert = false, tip, icon }: MetricCardProps) {
+function MetricCard({ title, value, isAlert = false, tip, icon, onClick }: MetricCardProps) {
   return (
-    <div className="bg-white dark:bg-gray-900 rounded-xl border border-gray-200 dark:border-gray-800 p-6 shadow-lg shadow-black/20 hover:border-gray-300 dark:hover:border-gray-700 transition-all duration-200">
+    <div
+      className={`bg-white dark:bg-gray-900 rounded-xl border border-gray-200 dark:border-gray-800 p-6 shadow-lg shadow-black/20 hover:border-gray-300 dark:hover:border-gray-700 transition-all duration-200 ${onClick ? 'cursor-pointer' : ''}`}
+      onClick={onClick}
+      title={onClick ? `Go to ${title}` : undefined}
+    >
       <div className="flex items-start justify-between">
         <div className="flex items-center gap-2">
           <span className="text-2xl">{icon}</span>
@@ -391,6 +396,7 @@ export default function Dashboard() {
           isAlert={true}
           icon="⏳"
           tip="How many tickets are waiting for a Product Owner to respond. These need human input before the AI can continue."
+          onClick={() => navigate('/approvals')}
         />
         <MetricCard
           title="Active Channels"
@@ -458,7 +464,12 @@ export default function Dashboard() {
               </thead>
               <tbody className="divide-y divide-gray-800/50">
                 {recentStopEvents.map((event) => (
-                  <tr key={event.id} className="hover:bg-gray-100 dark:hover:bg-gray-100 dark:hover:bg-gray-800/30 transition-colors">
+                  <tr
+                    key={event.id}
+                    onClick={() => navigate('/approvals')}
+                    className="hover:bg-gray-100 dark:hover:bg-gray-100 dark:hover:bg-gray-800/30 transition-colors cursor-pointer"
+                    title="Go to Approvals"
+                  >
                     <td className="px-6 py-4 whitespace-nowrap text-sm font-medium text-gray-100">
                       {event.workflowName}
                     </td>

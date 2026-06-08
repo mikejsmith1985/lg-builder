@@ -19,6 +19,13 @@ from contextlib import closing
 from dataclasses import dataclass
 from typing import Any, Optional
 
+from pipeline_telemetry import (
+    EVT_DOD_GATE_BLOCKED,
+    EVT_DOD_GATE_PASSED,
+    EVT_SNOW_TICKET_CLOSED,
+    telemetry,
+)
+
 logger = logging.getLogger(__name__)
 
 JIRA_SNOW_LINKS_TABLE_NAME = "jira_snow_links"
@@ -58,18 +65,21 @@ class SQLiteJiraSnowLinkRegistry:
                     is_closed INTEGER NOT NULL DEFAULT 0,
                     created_timestamp TEXT,
                     closed_timestamp TEXT,
-                    last_synced_status TEXT
+                    last_synced_status TEXT,
+                    dod_block_reason TEXT
                 )
                 """
             )
-            # Migrate older databases that predate the status-sync column. SQLite has no
-            # "ADD COLUMN IF NOT EXISTS", so add it and ignore the duplicate-column error.
-            try:
-                connection.execute(
-                    f"ALTER TABLE {JIRA_SNOW_LINKS_TABLE_NAME} ADD COLUMN last_synced_status TEXT"
-                )
-            except sqlite3.OperationalError:
-                pass
+            # Migrate older databases that predate the status-sync and dod columns.
+            # SQLite has no "ADD COLUMN IF NOT EXISTS", so add and ignore duplicate-column errors.
+            for column_ddl in (
+                f"ALTER TABLE {JIRA_SNOW_LINKS_TABLE_NAME} ADD COLUMN last_synced_status TEXT",
+                f"ALTER TABLE {JIRA_SNOW_LINKS_TABLE_NAME} ADD COLUMN dod_block_reason TEXT",
+            ):
+                try:
+                    connection.execute(column_ddl)
+                except sqlite3.OperationalError:
+                    pass
             connection.commit()
 
     def get_last_synced_status(self, jira_issue_key: str) -> str:
@@ -128,10 +138,42 @@ class SQLiteJiraSnowLinkRegistry:
         with closing(self._connect()) as connection:
             connection.execute(
                 f"UPDATE {JIRA_SNOW_LINKS_TABLE_NAME} "
-                f"SET is_closed = 1, closed_timestamp = ? WHERE jira_issue_key = ?",
+                f"SET is_closed = 1, closed_timestamp = ?, dod_block_reason = NULL WHERE jira_issue_key = ?",
                 (closed_timestamp, jira_issue_key),
             )
             connection.commit()
+
+    def set_dod_block_reason(self, jira_issue_key: str, reason: str) -> None:
+        """Record why the DoD gate is blocking this link's close (shown in the UI panel)."""
+        with closing(self._connect()) as connection:
+            connection.execute(
+                f"UPDATE {JIRA_SNOW_LINKS_TABLE_NAME} SET dod_block_reason = ? WHERE jira_issue_key = ?",
+                (reason, jira_issue_key),
+            )
+            connection.commit()
+
+    def clear_dod_block_reason(self, jira_issue_key: str) -> None:
+        """Clear the DoD block reason when the gate passes."""
+        with closing(self._connect()) as connection:
+            connection.execute(
+                f"UPDATE {JIRA_SNOW_LINKS_TABLE_NAME} SET dod_block_reason = NULL WHERE jira_issue_key = ?",
+                (jira_issue_key,),
+            )
+            connection.commit()
+
+    def all_links(self) -> list[tuple]:
+        """Return all links (open and closed) as raw rows for the monitoring panel.
+
+        Returns tuples of (jira_issue_key, snow_ticket_identifier, snow_table, is_closed,
+        created_timestamp, closed_timestamp, last_synced_status, dod_block_reason).
+        """
+        with closing(self._connect()) as connection:
+            rows = connection.execute(
+                f"SELECT jira_issue_key, snow_ticket_identifier, snow_table, is_closed, "
+                f"created_timestamp, closed_timestamp, last_synced_status, dod_block_reason "
+                f"FROM {JIRA_SNOW_LINKS_TABLE_NAME} ORDER BY created_timestamp DESC"
+            ).fetchall()
+        return rows
 
 
 def _extract_jira_status_name(issue_payload: dict[str, Any]) -> str:
@@ -274,11 +316,26 @@ class JiraDoneCloseTrigger:
                 status_name = _extract_jira_status_name(issue_payload)
                 if not status_name or status_name.lower() not in done_statuses:
                     continue
-                if not self._passes_dod_gate(jira_client, link, issue_payload):
+                dod_block = self._passes_dod_gate(jira_client, link, issue_payload)
+                if dod_block is not None:
+                    self._link_registry.set_dod_block_reason(link.jira_issue_key, dod_block)
+                    telemetry.emit(EVT_DOD_GATE_BLOCKED, {
+                        "jira_issue_key": link.jira_issue_key,
+                        "reason": dod_block[:120],
+                    })
                     continue
+                self._link_registry.clear_dod_block_reason(link.jira_issue_key)
+                if self._dod_validator is not None:
+                    telemetry.emit(EVT_DOD_GATE_PASSED, {"jira_issue_key": link.jira_issue_key})
                 self._close_servicenow_ticket(link)
                 self._link_registry.mark_closed(link.jira_issue_key)
                 closed_keys.append(link.jira_issue_key)
+                telemetry.emit(EVT_SNOW_TICKET_CLOSED, {
+                    "jira_issue_key": link.jira_issue_key,
+                    "snow_ticket": link.snow_ticket_identifier,
+                    "snow_table": link.snow_table,
+                    "jira_status": status_name,
+                })
                 logger.info(
                     "Close-the-loop: closed ServiceNow %s (table=%s) after Jira %s reached '%s'.",
                     link.snow_ticket_identifier, link.snow_table, link.jira_issue_key, status_name,
@@ -333,10 +390,10 @@ class JiraDoneCloseTrigger:
             field_updates["close_notes"] = self._close_config.close_comment
         client.patch_ticket_record(record_identifier, field_updates)
 
-    def _passes_dod_gate(self, jira_client: Any, link: JiraSnowLink, issue_payload: dict[str, Any]) -> bool:
-        """Return True when the DoD gate is inactive or all checks pass; False defers the close."""
+    def _passes_dod_gate(self, jira_client: Any, link: JiraSnowLink, issue_payload: dict[str, Any]) -> "str | None":
+        """Return None when the DoD gate passes; return a block-reason string to defer the close."""
         if self._dod_validator is None:
-            return True
+            return None
         fields = issue_payload.get("fields") or {}
         original_title = str((fields.get("summary") or "")).strip()
         original_description = str((fields.get("description") or "")).strip()
@@ -351,15 +408,16 @@ class JiraDoneCloseTrigger:
                 "Close-the-loop: DoD check raised unexpectedly for %s — skipping check: %s",
                 link.jira_issue_key, dod_error,
             )
-            return True
+            return None  # degrade gracefully — let the close proceed
         if not dod_result.is_done:
+            block_reason = dod_result.comment or "Definition of Done check did not pass."
             logger.info(
                 "Close-the-loop: DoD gate blocked close for %s (%s). Comment: %s",
-                link.jira_issue_key, link.snow_ticket_identifier, dod_result.comment,
+                link.jira_issue_key, link.snow_ticket_identifier, block_reason,
             )
             try:
-                jira_client.add_comment(link.jira_issue_key, dod_result.comment)
+                jira_client.add_comment(link.jira_issue_key, block_reason)
             except Exception:
                 pass
-            return False
-        return True
+            return block_reason
+        return None

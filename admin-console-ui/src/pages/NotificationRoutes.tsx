@@ -55,6 +55,7 @@ const DEFAULT_NEW_CHANNEL: NotificationChannel = {
   notifyOnStop: true,
   notifyOnComplete: false,
   notifyOnError: true,
+  notifyOnTriggerError: false,
 };
 
 const HTTPS_URL_PREFIX = 'https://';
@@ -161,6 +162,7 @@ function ChannelCard({ channel, onDelete, onTest, testResult, isTestingThisChann
         <EventBadge label="On Stop" isActive={channel.notifyOnStop} />
         <EventBadge label="On Complete" isActive={channel.notifyOnComplete} />
         <EventBadge label="On Error" isActive={channel.notifyOnError} />
+        <EventBadge label="Infra Alerts" isActive={channel.notifyOnTriggerError} />
       </div>
 
       <div className="flex items-center gap-2 flex-wrap">
@@ -322,6 +324,13 @@ function AddChannelForm({ onSubmit, onCancel, isSubmitting }: AddChannelFormProp
               label="Workflow Error"
               isChecked={formValues.notifyOnError}
               onChange={(checked) => handleFieldChange('notifyOnError', checked)}
+              isDisabled={isSubmitting}
+            />
+            <CheckboxField
+              id="notify-on-trigger-error"
+              label="Infrastructure Alerts (trigger failures)"
+              isChecked={formValues.notifyOnTriggerError}
+              onChange={(checked) => handleFieldChange('notifyOnTriggerError', checked)}
               isDisabled={isSubmitting}
             />
           </div>

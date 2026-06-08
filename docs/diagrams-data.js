@@ -960,6 +960,14 @@ const DIAGRAMS_DATA = {
       },
       {
         "data": {
+          "id": "DOD",
+          "label": "Definition of Done Gate",
+          "parent": "Build"
+        },
+        "classes": "decision"
+      },
+      {
+        "data": {
           "id": "H3",
           "label": "Human: PR Review",
           "parent": "Build"
@@ -1004,6 +1012,14 @@ const DIAGRAMS_DATA = {
           "parent": "Prod"
         },
         "classes": "human"
+      },
+      {
+        "data": {
+          "id": "CTL",
+          "label": "Close-loop Trigger\nJira Done → SNow Closed",
+          "parent": "Prod"
+        },
+        "classes": ""
       },
       {
         "data": {
@@ -1115,6 +1131,15 @@ const DIAGRAMS_DATA = {
       },
       {
         "data": {
+          "id": "eH3DOD",
+          "source": "H3",
+          "target": "DOD",
+          "label": "Approve"
+        },
+        "classes": ""
+      },
+      {
+        "data": {
           "id": "ePH4",
           "source": "P",
           "target": "H4",
@@ -1142,6 +1167,15 @@ const DIAGRAMS_DATA = {
       },
       {
         "data": {
+          "id": "eH4CTL",
+          "source": "H4",
+          "target": "CTL",
+          "label": ""
+        },
+        "classes": ""
+      },
+      {
+        "data": {
           "id": "eH1B",
           "source": "H1",
           "target": "B",
@@ -1160,10 +1194,10 @@ const DIAGRAMS_DATA = {
       },
       {
         "data": {
-          "id": "eH3M",
-          "source": "H3",
+          "id": "eDODM",
+          "source": "DOD",
           "target": "M",
-          "label": "Approve"
+          "label": "PR merged"
         },
         "classes": ""
       },
@@ -1173,6 +1207,15 @@ const DIAGRAMS_DATA = {
           "source": "M",
           "target": "P",
           "label": ""
+        },
+        "classes": ""
+      },
+      {
+        "data": {
+          "id": "eDODH3",
+          "source": "DOD",
+          "target": "H3",
+          "label": "DoD not met"
         },
         "classes": ""
       },
@@ -1211,6 +1254,15 @@ const DIAGRAMS_DATA = {
           "label": "Usage signals"
         },
         "classes": "feedback"
+      },
+      {
+        "data": {
+          "id": "eCTLB1",
+          "source": "CTL",
+          "target": "B1",
+          "label": "closes originating ticket"
+        },
+        "classes": "feedback"
       }
     ],
     "paths": {
@@ -1240,7 +1292,6 @@ const DIAGRAMS_DATA = {
           "eBA",
           "eAAO",
           "eAOH3",
-          "eH3M",
           "eMP",
           "ePH4"
         ]
@@ -1274,7 +1325,6 @@ const DIAGRAMS_DATA = {
           "eAOH3",
           "eH3A",
           "eH3R",
-          "eH3M",
           "eMP",
           "ePH4"
         ]

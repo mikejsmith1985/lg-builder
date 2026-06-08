@@ -93,6 +93,14 @@ from admin_console_api_models import (
     WatcherResponse,
     WorkflowRequest,
     WorkflowResponse,
+    CloseLoopLinkItem,
+    CloseLoopLinksResponse,
+    TriggerHeartbeatItem,
+    TriggerStatusResponse,
+    RoutingRuleModel,
+    NamedWorkflowBlueprintItem,
+    WorkflowBlueprintsResponse,
+    UpsertNamedWorkflowBlueprintRequest,
 )
 import asyncio
 import uuid
@@ -197,6 +205,11 @@ logging.basicConfig(level=logging.INFO)
 # Opening a fresh SQLite connection per operation makes this safe to share across requests.
 _console_store: AdminConsoleStore | None = None
 
+# Module-level monitoring store references — shared with the continuous runner via the same DB file.
+# Populated during startup; None until initialized (endpoints return empty responses when None).
+_jira_snow_link_registry: "SQLiteJiraSnowLinkRegistry | None" = None
+_trigger_heartbeat_store: "TriggerHeartbeatStore | None" = None
+
 
 @asynccontextmanager
 async def _application_lifespan(fastapi_app: FastAPI):
@@ -206,10 +219,20 @@ async def _application_lifespan(fastapi_app: FastAPI):
     Using the lifespan hook (not deprecated @app.on_event) is the FastAPI-recommended
     pattern since version 0.93 for managing startup side-effects.
     """
-    global _console_store
+    global _console_store, _jira_snow_link_registry, _trigger_heartbeat_store
     database_path = resolve_default_database_path()
     _console_store = AdminConsoleStore(database_path=database_path)
     logger.info("Admin console store initialized at %s", database_path)
+    # Initialize the monitoring stores using the same workflow_state DB the runner writes to.
+    try:
+        from close_loop_trigger import SQLiteJiraSnowLinkRegistry
+        from trigger_heartbeat_store import TriggerHeartbeatStore
+        _workflow_state_db_path = _resolve_workflow_state_db_path()
+        _jira_snow_link_registry = SQLiteJiraSnowLinkRegistry(database_path=_workflow_state_db_path)
+        _trigger_heartbeat_store = TriggerHeartbeatStore(database_path=_workflow_state_db_path)
+        logger.info("Monitoring stores initialized at %s", _workflow_state_db_path)
+    except Exception as monitor_init_error:
+        logger.warning("Could not initialize monitoring stores: %s", monitor_init_error)
     # Pre-populate ServiceNow and Jira settings from environment secrets so the console works on a
     # cold start of the ephemeral-database deployment instead of showing empty, unusable forms.
     try:
@@ -228,6 +251,10 @@ async def _application_lifespan(fastapi_app: FastAPI):
         _seed_github_config_from_environment(_console_store)
     except Exception as seed_error:
         logger.warning("Could not seed GitHub build-workflow config from environment: %s", seed_error)
+    try:
+        _seed_ops_notification_route_from_environment(_console_store)
+    except Exception as seed_error:
+        logger.warning("Could not seed ops notification route from environment: %s", seed_error)
     yield
     logger.info("Admin console API shutting down")
 
@@ -463,6 +490,7 @@ def _channel_to_response(config: NotificationChannelConfig) -> NotificationChann
         notify_on_stop=config.notify_on_stop,
         notify_on_complete=config.notify_on_complete,
         notify_on_error=config.notify_on_error,
+        notify_on_trigger_error=getattr(config, "notify_on_trigger_error", False),
     )
 
 
@@ -724,6 +752,44 @@ def _seed_github_config_from_environment(store: AdminConsoleStore) -> None:
         "Seeded GitHub build-workflow config from environment (repo=%s).",
         repo_url or existing.github_repo_url or "(none)",
     )
+
+
+def _resolve_workflow_state_db_path() -> str:
+    """Return the path to the workflow_state SQLite DB that the continuous runner writes to."""
+    checkpoint_dir = os.getenv("HITL_CHECKPOINTS_DIRECTORY", ".hitl_checkpoints")
+    return os.path.join(checkpoint_dir, "workflow_state.sqlite3")
+
+
+def _seed_ops_notification_route_from_environment(store: AdminConsoleStore) -> None:
+    """Seed a 'poc-ops' infrastructure alert channel from OPS_WEBHOOK_URL environment variable.
+
+    When OPS_WEBHOOK_URL is set, this ensures the console always has an ops channel that fires
+    on trigger errors — no manual UI setup required on each cold start. The channel is created
+    with notify_on_trigger_error=True and all other events disabled so it stays quiet except for
+    infrastructure failures. If a channel named 'poc-ops' already exists, this is a no-op.
+    """
+    ops_webhook_url = os.getenv("OPS_WEBHOOK_URL", "").strip()
+    if not ops_webhook_url:
+        return
+    active_config = _get_or_create_default_full_config(store)
+    already_seeded = any(ch.channel_name == "poc-ops" for ch in active_config.notification_channels)
+    if already_seeded:
+        return
+    from admin_console_models import NotificationChannelConfig
+    ops_channel = NotificationChannelConfig(
+        channel_name="poc-ops",
+        platform="discord",
+        webhook_url=ops_webhook_url,
+        is_enabled=True,
+        notify_on_stop=False,
+        notify_on_complete=False,
+        notify_on_error=False,
+        notify_on_trigger_error=True,
+    )
+    updated_channels = list(active_config.notification_channels) + [ops_channel]
+    updated_config = dataclasses.replace(active_config, notification_channels=updated_channels)
+    store.upsert_full_config(updated_config)
+    logger.info("Seeded ops notification channel 'poc-ops' from OPS_WEBHOOK_URL.")
 
 
 def _collect_action_step_warnings(action_steps: list[ActionStepModel]) -> list[str]:
@@ -2582,6 +2648,7 @@ async def add_notification_channel(
         notify_on_stop=channel_request.notify_on_stop,
         notify_on_complete=channel_request.notify_on_complete,
         notify_on_error=channel_request.notify_on_error,
+        notify_on_trigger_error=channel_request.notify_on_trigger_error,
     )
     updated_channels = list(active_config.notification_channels) + [new_channel]
     updated_config = dataclasses.replace(active_config, notification_channels=updated_channels)
@@ -3682,6 +3749,66 @@ async def get_pipeline_work_items(
     return items
 
 
+@app.get("/api/pipeline/close-loop-links", response_model=CloseLoopLinksResponse)
+async def get_close_loop_links() -> CloseLoopLinksResponse:
+    """Return all Jira↔ServiceNow link records for the close-loop monitoring panel.
+
+    Open links appear in the main table; recently closed links (last 20) appear in a
+    collapsible section. The dod_block_reason field is populated when the DoD gate is
+    blocking an otherwise-ready close.
+    """
+    if _jira_snow_link_registry is None:
+        return CloseLoopLinksResponse(open_links=[], recently_closed=[])
+    rows = _jira_snow_link_registry.all_links()
+    open_links = []
+    recently_closed = []
+    for row in rows:
+        jira_key, snow_id, snow_table, is_closed, created_at, closed_at, last_status, dod_reason = row
+        item = CloseLoopLinkItem(
+            jira_issue_key=jira_key,
+            snow_ticket_identifier=snow_id,
+            snow_table=snow_table,
+            is_closed=bool(is_closed),
+            created_at=created_at,
+            closed_at=closed_at,
+            last_jira_status=last_status,
+            dod_block_reason=dod_reason,
+        )
+        if is_closed:
+            recently_closed.append(item)
+        else:
+            open_links.append(item)
+    return CloseLoopLinksResponse(open_links=open_links, recently_closed=recently_closed[:20])
+
+
+@app.get("/api/pipeline/trigger-status", response_model=TriggerStatusResponse)
+async def get_trigger_status() -> TriggerStatusResponse:
+    """Return the latest heartbeat for every background trigger.
+
+    Used by TriggerHealthBar to show green / amber (stale) / red (error) / grey (disabled)
+    chips. Staleness is computed client-side from last_cycle_at vs expected_interval_seconds.
+    Returns an empty list when the runner has never cycled.
+    """
+    if _trigger_heartbeat_store is None:
+        return TriggerStatusResponse(triggers=[])
+    heartbeats = _trigger_heartbeat_store.all_heartbeats()
+    return TriggerStatusResponse(
+        triggers=[
+            TriggerHeartbeatItem(
+                trigger_name=hb.trigger_name,
+                display_name=hb.display_name,
+                last_cycle_at=hb.last_cycle_at,
+                last_cycle_ok=hb.last_cycle_ok,
+                last_error=hb.last_error,
+                is_enabled=hb.is_enabled,
+                cycle_count=hb.cycle_count,
+                expected_interval_seconds=hb.expected_interval_seconds,
+            )
+            for hb in heartbeats
+        ]
+    )
+
+
 @app.post("/api/build-runs", response_model=BuildRunResponse, status_code=201)
 async def start_build_run(
     request: StartBuildRunRequest, store: StoreDep
@@ -4239,6 +4366,174 @@ async def discord_interactions_webhook(request: Request) -> JSONResponse:
         resume=resume_checkpoint_from_button,
     )
     return JSONResponse(status_code=result["http_status"], content=result["response"])
+
+
+# ── Multi-workflow blueprint endpoints ───────────────────────────────────────
+
+
+def _named_blueprint_to_item(nb: "Any") -> NamedWorkflowBlueprintItem:
+    """Convert a NamedWorkflowBlueprint domain object to its API response shape."""
+    return NamedWorkflowBlueprintItem(
+        blueprint_id=nb.blueprint_id,
+        display_name=nb.display_name,
+        routing_rules=[
+            RoutingRuleModel(field=r.field, operator=r.operator, value=r.value)
+            for r in nb.routing_rules
+        ],
+        is_default=nb.is_default,
+        pipeline_steps=list(nb.blueprint.pipeline_steps),
+        is_not_ready_path_enabled=nb.blueprint.is_not_ready_path_enabled,
+        ready_path_steps=list(nb.blueprint.ready_path_steps),
+        not_ready_path_steps=list(nb.blueprint.not_ready_path_steps),
+    )
+
+
+@app.get("/api/workflow-blueprints", response_model=WorkflowBlueprintsResponse)
+async def list_workflow_blueprints() -> WorkflowBlueprintsResponse:
+    """Return all named routable workflow blueprints from the active config.
+
+    Each blueprint carries its display_name, auto-generated blueprint_id slug,
+    routing_rules (field / operator / value triples), is_default flag, and the
+    pipeline_steps sequence the runner executes for matched tickets.  Returns an
+    empty list when no blueprints are configured — every ticket then takes the
+    built-in Playbook #1 pipeline.
+    """
+    config = _console_store.get_active_config() if _console_store else None
+    if config is None:
+        return WorkflowBlueprintsResponse(blueprints=[])
+    return WorkflowBlueprintsResponse(
+        blueprints=[_named_blueprint_to_item(nb) for nb in config.workflow_blueprints]
+    )
+
+
+@app.post("/api/workflow-blueprints", response_model=NamedWorkflowBlueprintItem)
+async def create_workflow_blueprint(request: UpsertNamedWorkflowBlueprintRequest) -> NamedWorkflowBlueprintItem:
+    """Add a new named workflow blueprint to the active config.
+
+    A blueprint_id slug is auto-generated from display_name (lowercase, non-
+    alphanumeric runs replaced with hyphens). Collisions with existing IDs are
+    resolved by appending a counter suffix (-2, -3, …).
+
+    Routing rules are evaluated by the runner in list order using AND logic
+    (all rules in a blueprint must match for it to be selected).  The
+    is_default flag marks this blueprint as the catch-all fallback.
+    Supported operators: equals, not_equals, contains, starts_with.
+
+    Returns 404 when no active config exists; 503 when the store is not ready.
+    """
+    from admin_console_models import (
+        NamedWorkflowBlueprint as _NamedWorkflowBlueprint,
+        RoutingRule as _RoutingRule,
+        WorkflowBlueprintConfig as _WorkflowBlueprintConfig,
+    )
+    import re as _re
+
+    if _console_store is None:
+        raise HTTPException(status_code=503, detail="Store not initialised")
+    config = _console_store.get_active_config()
+    if config is None:
+        raise HTTPException(status_code=404, detail="No active config found")
+
+    blueprint_id = _re.sub(r"[^a-z0-9]+", "-", request.display_name.lower()).strip("-") or "workflow"
+    existing_ids = {nb.blueprint_id for nb in config.workflow_blueprints}
+    base_id = blueprint_id
+    counter = 2
+    while blueprint_id in existing_ids:
+        blueprint_id = f"{base_id}-{counter}"
+        counter += 1
+
+    new_blueprint = _NamedWorkflowBlueprint(
+        blueprint_id=blueprint_id,
+        display_name=request.display_name,
+        routing_rules=[_RoutingRule(field=r.field, operator=r.operator, value=r.value) for r in request.routing_rules],
+        is_default=request.is_default,
+        blueprint=_WorkflowBlueprintConfig(
+            pipeline_steps=list(request.pipeline_steps or _WorkflowBlueprintConfig.default().pipeline_steps),
+            is_not_ready_path_enabled=request.is_not_ready_path_enabled,
+            ready_path_steps=list(request.ready_path_steps),
+            not_ready_path_steps=list(request.not_ready_path_steps),
+        ),
+    )
+    updated_blueprints = list(config.workflow_blueprints) + [new_blueprint]
+    import dataclasses as _dc
+    updated_config = _dc.replace(config, workflow_blueprints=updated_blueprints)
+    _console_store.upsert_full_config(updated_config)
+    return _named_blueprint_to_item(new_blueprint)
+
+
+@app.put("/api/workflow-blueprints/{blueprint_id}", response_model=NamedWorkflowBlueprintItem)
+async def update_workflow_blueprint(
+    blueprint_id: str, request: UpsertNamedWorkflowBlueprintRequest
+) -> NamedWorkflowBlueprintItem:
+    """Update an existing named workflow blueprint by ID.
+
+    The blueprint_id path parameter is the stable slug — it does not change on
+    update even if display_name is edited.  All fields (display_name, routing_rules,
+    is_default, pipeline_steps) are replaced atomically with the request values.
+
+    Returns 404 when the blueprint_id is not found or no active config exists.
+    """
+    from admin_console_models import (
+        NamedWorkflowBlueprint as _NamedWorkflowBlueprint,
+        RoutingRule as _RoutingRule,
+        WorkflowBlueprintConfig as _WorkflowBlueprintConfig,
+    )
+    import dataclasses as _dc
+
+    if _console_store is None:
+        raise HTTPException(status_code=503, detail="Store not initialised")
+    config = _console_store.get_active_config()
+    if config is None:
+        raise HTTPException(status_code=404, detail="No active config found")
+
+    if not any(nb.blueprint_id == blueprint_id for nb in config.workflow_blueprints):
+        raise HTTPException(status_code=404, detail=f"Blueprint '{blueprint_id}' not found")
+
+    updated_blueprint = _NamedWorkflowBlueprint(
+        blueprint_id=blueprint_id,
+        display_name=request.display_name,
+        routing_rules=[_RoutingRule(field=r.field, operator=r.operator, value=r.value) for r in request.routing_rules],
+        is_default=request.is_default,
+        blueprint=_WorkflowBlueprintConfig(
+            pipeline_steps=list(request.pipeline_steps or _WorkflowBlueprintConfig.default().pipeline_steps),
+            is_not_ready_path_enabled=request.is_not_ready_path_enabled,
+            ready_path_steps=list(request.ready_path_steps),
+            not_ready_path_steps=list(request.not_ready_path_steps),
+        ),
+    )
+    updated_blueprints = [
+        updated_blueprint if nb.blueprint_id == blueprint_id else nb
+        for nb in config.workflow_blueprints
+    ]
+    updated_config = _dc.replace(config, workflow_blueprints=updated_blueprints)
+    _console_store.upsert_full_config(updated_config)
+    return _named_blueprint_to_item(updated_blueprint)
+
+
+@app.delete("/api/workflow-blueprints/{blueprint_id}", status_code=204)
+async def delete_workflow_blueprint(blueprint_id: str) -> None:
+    """Remove a named workflow blueprint by ID.
+
+    Deleting the default blueprint means subsequent unmatched tickets fall back
+    to the built-in Playbook #1 pipeline.  The runner's orchestrator cache is
+    not invalidated immediately — any in-flight tickets already routed to this
+    blueprint will continue until their current run completes.
+
+    Returns 204 on success; 404 when not found or no active config exists.
+    """
+    import dataclasses as _dc
+
+    if _console_store is None:
+        raise HTTPException(status_code=503, detail="Store not initialised")
+    config = _console_store.get_active_config()
+    if config is None:
+        raise HTTPException(status_code=404, detail="No active config found")
+    if not any(nb.blueprint_id == blueprint_id for nb in config.workflow_blueprints):
+        raise HTTPException(status_code=404, detail=f"Blueprint '{blueprint_id}' not found")
+
+    updated_blueprints = [nb for nb in config.workflow_blueprints if nb.blueprint_id != blueprint_id]
+    updated_config = _dc.replace(config, workflow_blueprints=updated_blueprints)
+    _console_store.upsert_full_config(updated_config)
 
 
 # ── Static file mount — SDLC Diagram Viewer ───────────────────────────────────

@@ -759,6 +759,7 @@ class NotificationChannelRequest(BaseModel):
     notify_on_stop: bool = Field(True, description="Send a notification when the workflow stops for human review.")
     notify_on_complete: bool = Field(False, description="Send a notification when a workflow run completes.")
     notify_on_error: bool = Field(True, description="Send a notification when an unexpected error occurs.")
+    notify_on_trigger_error: bool = Field(False, description="Send an infrastructure alert when a background trigger fails.")
 
 
 class NotificationChannelResponse(BaseModel):
@@ -771,6 +772,91 @@ class NotificationChannelResponse(BaseModel):
     notify_on_stop: bool
     notify_on_complete: bool
     notify_on_error: bool
+    notify_on_trigger_error: bool = False
+
+
+# ── Pipeline monitoring response models ───────────────────────────────────────
+
+
+class CloseLoopLinkItem(BaseModel):
+    """One Jira↔ServiceNow link record for the close-loop monitoring panel."""
+
+    jira_issue_key: str
+    snow_ticket_identifier: str
+    snow_table: str
+    is_closed: bool
+    created_at: str | None
+    closed_at: str | None
+    last_jira_status: str | None
+    dod_block_reason: str | None
+
+
+class CloseLoopLinksResponse(BaseModel):
+    """All link records returned by GET /api/pipeline/close-loop-links."""
+
+    open_links: list[CloseLoopLinkItem]
+    recently_closed: list[CloseLoopLinkItem]
+
+
+class TriggerHeartbeatItem(BaseModel):
+    """Health snapshot for one background trigger."""
+
+    trigger_name: str
+    display_name: str
+    last_cycle_at: str | None
+    last_cycle_ok: bool
+    last_error: str | None
+    is_enabled: bool
+    cycle_count: int
+    expected_interval_seconds: int
+
+
+class TriggerStatusResponse(BaseModel):
+    """All trigger health snapshots returned by GET /api/pipeline/trigger-status."""
+
+    triggers: list[TriggerHeartbeatItem]
+
+
+# ── Multi-workflow blueprint models ──────────────────────────────────────────
+
+
+class RoutingRuleModel(BaseModel):
+    """One field-match condition for routing a ticket to a named workflow blueprint."""
+
+    field: str
+    operator: str = "equals"  # equals | not_equals | contains | starts_with
+    value: str
+
+
+class NamedWorkflowBlueprintItem(BaseModel):
+    """One named routable blueprint as returned by the list endpoint."""
+
+    blueprint_id: str
+    display_name: str
+    routing_rules: list[RoutingRuleModel] = []
+    is_default: bool = False
+    pipeline_steps: list[str] = []
+    is_not_ready_path_enabled: bool = True
+    ready_path_steps: list[str] = []
+    not_ready_path_steps: list[str] = []
+
+
+class WorkflowBlueprintsResponse(BaseModel):
+    """All named workflow blueprints returned by GET /api/workflow-blueprints."""
+
+    blueprints: list[NamedWorkflowBlueprintItem]
+
+
+class UpsertNamedWorkflowBlueprintRequest(BaseModel):
+    """Body for POST/PUT /api/workflow-blueprints."""
+
+    display_name: str
+    routing_rules: list[RoutingRuleModel] = []
+    is_default: bool = False
+    pipeline_steps: list[str] = []
+    is_not_ready_path_enabled: bool = True
+    ready_path_steps: list[str] = []
+    not_ready_path_steps: list[str] = []
 
 
 # ── Full config response model ────────────────────────────────────────────────

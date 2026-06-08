@@ -259,6 +259,39 @@ export interface NotificationChannel {
   notifyOnStop: boolean;
   notifyOnComplete: boolean;
   notifyOnError: boolean;
+  notifyOnTriggerError: boolean;
+}
+
+// ── Pipeline monitoring types ─────────────────────────────────────────────────
+
+/** One Jira↔ServiceNow link record for the close-loop monitoring panel */
+export interface CloseLoopLinkItem {
+  jiraIssueKey: string;
+  snowTicketIdentifier: string;
+  snowTable: string;
+  isClosed: boolean;
+  createdAt: string | null;
+  closedAt: string | null;
+  lastJiraStatus: string | null;
+  dodBlockReason: string | null;
+}
+
+/** Response for GET /api/pipeline/close-loop-links */
+export interface CloseLoopLinksData {
+  openLinks: CloseLoopLinkItem[];
+  recentlyClosed: CloseLoopLinkItem[];
+}
+
+/** Health snapshot for one background trigger */
+export interface TriggerHeartbeatStatus {
+  triggerName: string;
+  displayName: string;
+  lastCycleAt: string | null;
+  lastCycleOk: boolean;
+  lastError: string | null;
+  isEnabled: boolean;
+  cycleCount: number;
+  expectedIntervalSeconds: number;
 }
 
 /** PO-facing runtime conversation policy for clarification loops and escalation */
@@ -346,6 +379,46 @@ export interface AdminConsoleConfig {
   workflowBlueprint: WorkflowBlueprintConfig;
   notificationChannels: NotificationChannel[];
   servicenowClose: ServiceNowCloseConfig;
+}
+
+// ── Multi-workflow blueprint types ────────────────────────────────────────────
+
+/** Supported routing rule operators (case-insensitive string matching) */
+export type RoutingOperator = 'equals' | 'not_equals' | 'contains' | 'starts_with';
+
+/** One routing condition — a ticket field/operator/value triple */
+export interface RoutingRule {
+  field: string;
+  operator: RoutingOperator;
+  value: string;
+}
+
+/** A named workflow blueprint with its own pipeline step sequence and routing rules */
+export interface NamedWorkflowBlueprint {
+  blueprintId: string;
+  displayName: string;
+  routingRules: RoutingRule[];
+  isDefault: boolean;
+  pipelineSteps: WorkflowStepId[];
+  isNotReadyPathEnabled: boolean;
+  readyPathSteps: WorkflowStepId[];
+  notReadyPathSteps: WorkflowStepId[];
+}
+
+/** Response for GET /api/workflow-blueprints */
+export interface WorkflowBlueprintsResponse {
+  blueprints: NamedWorkflowBlueprint[];
+}
+
+/** Body for POST /api/workflow-blueprints and PUT /api/workflow-blueprints/:id */
+export interface UpsertNamedWorkflowBlueprintRequest {
+  displayName: string;
+  routingRules: RoutingRule[];
+  isDefault: boolean;
+  pipelineSteps: WorkflowStepId[];
+  isNotReadyPathEnabled: boolean;
+  readyPathSteps: WorkflowStepId[];
+  notReadyPathSteps: WorkflowStepId[];
 }
 
 // ── Build Pipeline types ──────────────────────────────────────────────────────

@@ -258,8 +258,8 @@ function ServiceNowTab({ initialConfig, isSaving, onSave }: ServiceNowTabProps) 
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           <div>
             <label htmlFor="sn-ticket-limit" className="block text-xs font-medium text-gray-400 mb-1.5 flex items-center">
-              Ticket Limit Per Poll
-              <InfoTip tip="How many tickets the AI picks up each time it checks ServiceNow across all issue types." />
+              Ticket Limit Per Push Batch
+              <InfoTip tip="Legacy: when push intake is active (recommended), ServiceNow sends one ticket per webhook call and this limit is not used. It only applies if the runner falls back to polling mode." />
             </label>
             <DarkInput
               id="sn-ticket-limit"
@@ -270,6 +270,7 @@ function ServiceNowTab({ initialConfig, isSaving, onSave }: ServiceNowTabProps) 
               onChange={(e) => handleFieldChange('pollTicketLimit', Number(e.target.value))}
               disabled={isSaving}
             />
+            <p className="mt-1 text-xs text-gray-500">Legacy polling setting — not used when push intake (webhook) is active.</p>
           </div>
           <div>
             <label htmlFor="sn-timeout" className="block text-xs font-medium text-gray-400 mb-1.5 flex items-center">
@@ -613,8 +614,8 @@ function RunnerTab({ initialConfig, isSaving, onSave }: RunnerTabProps) {
         <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
           <div>
             <label htmlFor="runner-poll-interval" className="block text-xs font-medium text-gray-400 mb-1.5 flex items-center">
-              Poll Interval (seconds)
-              <InfoTip tip="How often the runner wakes each cycle to advance work — resume HITL-answered runs and run the background watchers (production monitoring, close-the-loop, Jira↔ServiceNow sync). New-ticket intake is event-driven (push), so this no longer polls ServiceNow for new tickets. 15 seconds is a good default; lower = faster but uses more compute." />
+              Cycle Interval (seconds)
+              <InfoTip tip="How often the runner wakes each cycle to advance work — resume HITL-answered runs and run the background triggers (close-the-loop, Jira↔ServiceNow sync, production monitor). New-ticket intake is event-driven (push webhook), so this does NOT poll ServiceNow for new tickets. 15 seconds is a good default; lower = faster but uses more compute." />
             </label>
             <DarkInput
               id="runner-poll-interval"
@@ -625,7 +626,7 @@ function RunnerTab({ initialConfig, isSaving, onSave }: RunnerTabProps) {
               onChange={(e) => handleFieldChange('pollIntervalSeconds', Number(e.target.value))}
               disabled={isSaving}
             />
-            <p className="mt-1 text-xs text-gray-500">Runner cycle cadence — resumes answered runs and runs the background watchers. Intake arrives by push, not polling (minimum 5s).</p>
+            <p className="mt-1 text-xs text-gray-500">Controls background trigger cadence (close-loop, sync, monitoring). Intake arrives by push webhook — not polling (minimum 5s).</p>
           </div>
           <div>
             <label htmlFor="runner-human-timeout" className="block text-xs font-medium text-gray-400 mb-1.5 flex items-center">

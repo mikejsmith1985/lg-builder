@@ -53,6 +53,14 @@ import type {
   AgentRecord,
   AgentRecordInput,
   AgentTestResult,
+  CloseLoopLinkItem,
+  CloseLoopLinksData,
+  TriggerHeartbeatStatus,
+  NamedWorkflowBlueprint,
+  WorkflowBlueprintsResponse,
+  UpsertNamedWorkflowBlueprintRequest,
+  RoutingRule,
+  WorkflowStepId,
 } from '../types';
 
 // ── Constants ──────────────────────────────────────────────────────────────
@@ -545,6 +553,7 @@ function mapChannelFromApi(raw: Record<string, unknown>): NotificationChannel {
     notifyOnStop: Boolean(raw['notify_on_stop'] ?? true),
     notifyOnComplete: Boolean(raw['notify_on_complete'] ?? false),
     notifyOnError: Boolean(raw['notify_on_error'] ?? true),
+    notifyOnTriggerError: Boolean(raw['notify_on_trigger_error'] ?? false),
   };
 }
 
@@ -558,6 +567,7 @@ function mapChannelToApi(channel: NotificationChannel): Record<string, unknown> 
     notify_on_stop: channel.notifyOnStop,
     notify_on_complete: channel.notifyOnComplete,
     notify_on_error: channel.notifyOnError,
+    notify_on_trigger_error: channel.notifyOnTriggerError,
   };
 }
 
@@ -1424,6 +1434,61 @@ export async function saveProductionWorkflowConfig(
   return mapProductionWorkflowConfigFromApi(response.data);
 }
 
+// ── Multi-workflow blueprints ─────────────────────────────────────────────────
+
+function mapRoutingRuleFromApi(raw: Record<string, unknown>): RoutingRule {
+  return {
+    field: String(raw['field'] ?? ''),
+    operator: (raw['operator'] as RoutingRule['operator']) ?? 'equals',
+    value: String(raw['value'] ?? ''),
+  };
+}
+
+function mapNamedBlueprintFromApi(raw: Record<string, unknown>): NamedWorkflowBlueprint {
+  const rules = Array.isArray(raw['routing_rules']) ? raw['routing_rules'] as Record<string, unknown>[] : [];
+  return {
+    blueprintId: String(raw['blueprint_id'] ?? ''),
+    displayName: String(raw['display_name'] ?? ''),
+    routingRules: rules.map(mapRoutingRuleFromApi),
+    isDefault: Boolean(raw['is_default']),
+    pipelineSteps: ((raw['pipeline_steps'] as string[] | undefined) ?? []) as WorkflowStepId[],
+    isNotReadyPathEnabled: raw['is_not_ready_path_enabled'] !== false,
+    readyPathSteps: ((raw['ready_path_steps'] as string[] | undefined) ?? []) as WorkflowStepId[],
+    notReadyPathSteps: ((raw['not_ready_path_steps'] as string[] | undefined) ?? []) as WorkflowStepId[],
+  };
+}
+
+function mapNamedBlueprintToApi(req: UpsertNamedWorkflowBlueprintRequest): Record<string, unknown> {
+  return {
+    display_name: req.displayName,
+    routing_rules: req.routingRules.map((r) => ({ field: r.field, operator: r.operator, value: r.value })),
+    is_default: req.isDefault,
+    pipeline_steps: req.pipelineSteps,
+    is_not_ready_path_enabled: req.isNotReadyPathEnabled,
+    ready_path_steps: req.readyPathSteps,
+    not_ready_path_steps: req.notReadyPathSteps,
+  };
+}
+
+export async function listWorkflowBlueprints(): Promise<NamedWorkflowBlueprint[]> {
+  const response = await httpClient.get<{ blueprints: Record<string, unknown>[] }>('/workflow-blueprints');
+  return (response.data.blueprints ?? []).map(mapNamedBlueprintFromApi);
+}
+
+export async function createWorkflowBlueprint(req: UpsertNamedWorkflowBlueprintRequest): Promise<NamedWorkflowBlueprint> {
+  const response = await httpClient.post<Record<string, unknown>>('/workflow-blueprints', mapNamedBlueprintToApi(req));
+  return mapNamedBlueprintFromApi(response.data);
+}
+
+export async function updateWorkflowBlueprint(blueprintId: string, req: UpsertNamedWorkflowBlueprintRequest): Promise<NamedWorkflowBlueprint> {
+  const response = await httpClient.put<Record<string, unknown>>(`/workflow-blueprints/${blueprintId}`, mapNamedBlueprintToApi(req));
+  return mapNamedBlueprintFromApi(response.data);
+}
+
+export async function deleteWorkflowBlueprint(blueprintId: string): Promise<void> {
+  await httpClient.delete(`/workflow-blueprints/${blueprintId}`);
+}
+
 // ── Playbook library (read-only) ──────────────────────────────────────────────
 
 /** Maps one playbook graph node from the API's snake_case shape to our camelCase interface. */
@@ -1659,5 +1724,56 @@ export async function runPlaybookLive(
     };
   } catch (error) {
     throw new Error(buildUserFriendlyErrorMessage(error));
+  }
+}
+
+// ── Pipeline monitoring API ───────────────────────────────────────────────────
+
+function mapCloseLoopLinkFromApi(raw: Record<string, unknown>): CloseLoopLinkItem {
+  return {
+    jiraIssueKey: String(raw['jira_issue_key'] ?? ''),
+    snowTicketIdentifier: String(raw['snow_ticket_identifier'] ?? ''),
+    snowTable: String(raw['snow_table'] ?? 'incident'),
+    isClosed: Boolean(raw['is_closed']),
+    createdAt: (raw['created_at'] as string | null) ?? null,
+    closedAt: (raw['closed_at'] as string | null) ?? null,
+    lastJiraStatus: (raw['last_jira_status'] as string | null) ?? null,
+    dodBlockReason: (raw['dod_block_reason'] as string | null) ?? null,
+  };
+}
+
+export async function getCloseLoopLinks(): Promise<CloseLoopLinksData> {
+  try {
+    const response = await httpClient.get<Record<string, unknown>>('/pipeline/close-loop-links');
+    const data = response.data;
+    const openLinks = Array.isArray(data['open_links'])
+      ? (data['open_links'] as Record<string, unknown>[]).map(mapCloseLoopLinkFromApi)
+      : [];
+    const recentlyClosed = Array.isArray(data['recently_closed'])
+      ? (data['recently_closed'] as Record<string, unknown>[]).map(mapCloseLoopLinkFromApi)
+      : [];
+    return { openLinks, recentlyClosed };
+  } catch {
+    return { openLinks: [], recentlyClosed: [] };
+  }
+}
+
+export async function getTriggerStatus(): Promise<TriggerHeartbeatStatus[]> {
+  try {
+    const response = await httpClient.get<Record<string, unknown>>('/pipeline/trigger-status');
+    const data = response.data;
+    const triggers = Array.isArray(data['triggers']) ? data['triggers'] as Record<string, unknown>[] : [];
+    return triggers.map((raw) => ({
+      triggerName: String(raw['trigger_name'] ?? ''),
+      displayName: String(raw['display_name'] ?? raw['trigger_name'] ?? ''),
+      lastCycleAt: (raw['last_cycle_at'] as string | null) ?? null,
+      lastCycleOk: Boolean(raw['last_cycle_ok'] ?? true),
+      lastError: (raw['last_error'] as string | null) ?? null,
+      isEnabled: Boolean(raw['is_enabled'] ?? true),
+      cycleCount: Number(raw['cycle_count'] ?? 0),
+      expectedIntervalSeconds: Number(raw['expected_interval_seconds'] ?? 30),
+    }));
+  } catch {
+    return [];
   }
 }

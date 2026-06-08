@@ -3,6 +3,8 @@
 import { useCallback, useEffect, useState } from 'react';
 import { getPipelineWorkItems } from '../api/client';
 import type { PipelineEvent, PipelineWorkItem, PipelineWorkItemStatus } from '../types';
+import { TriggerHealthBar } from '../components/TriggerHealthBar';
+import { CloseLoopPanel } from '../components/CloseLoopPanel';
 
 // ── Constants ──────────────────────────────────────────────────────────────
 
@@ -65,6 +67,30 @@ function formatDate(iso: string): string {
     hour: '2-digit',
     minute: '2-digit',
   });
+}
+
+function formatStaleDuration(updatedAt: string): string {
+  const diffMs = Date.now() - new Date(updatedAt).getTime();
+  const diffMins = Math.floor(diffMs / 60_000);
+  if (diffMins < 1) return 'just now';
+  if (diffMins < 60) return `${diffMins}m ago`;
+  const diffHrs = Math.floor(diffMins / 60);
+  if (diffHrs < 24) return `${diffHrs}h ago`;
+  return `${Math.floor(diffHrs / 24)}d ago`;
+}
+
+const STALE_THRESHOLDS_MS: Partial<Record<PipelineWorkItemStatus, number>> = {
+  pending_hitl: 60 * 60_000,      // 1 hour
+  escalated: 30 * 60_000,         // 30 min
+  building: 2 * 60 * 60_000,      // 2 hours
+  deploying: 30 * 60_000,         // 30 min
+  in_production: 24 * 60 * 60_000, // 24 hours
+};
+
+function isStale(item: PipelineWorkItem): boolean {
+  const threshold = STALE_THRESHOLDS_MS[item.overallStatus];
+  if (!threshold) return false;
+  return Date.now() - new Date(item.updatedAt).getTime() > threshold;
 }
 
 function matchesFilter(item: PipelineWorkItem, filter: FilterKey): boolean {
@@ -161,6 +187,14 @@ function WorkItemCard({ item }: WorkItemCardProps) {
                   ⚠ Defect
                 </span>
               )}
+              {isStale(item) && (
+                <span
+                  className="px-2 py-0.5 rounded-full text-xs font-semibold bg-amber-500/10 text-amber-500 border border-amber-500/30"
+                  title={`No activity for ${formatStaleDuration(item.updatedAt)} — this work item may need attention.`}
+                >
+                  ⏱ Stale
+                </span>
+              )}
             </div>
             <p className="text-sm text-gray-50 font-medium truncate">{item.ticketTitle}</p>
             <div className="flex flex-wrap items-center gap-3 mt-1 text-xs text-gray-400">
@@ -196,7 +230,7 @@ function WorkItemCard({ item }: WorkItemCardProps) {
                   </a>
                 </span>
               )}
-              <span>Updated: {formatDate(item.updatedAt)}</span>
+              <span title={formatDate(item.updatedAt)}>Updated: {formatStaleDuration(item.updatedAt)}</span>
             </div>
           </div>
           <svg
@@ -308,6 +342,8 @@ export default function Pipeline() {
         </p>
       </div>
 
+      <TriggerHealthBar />
+
       <FilterBar active={activeFilter} items={items} onChange={setActiveFilter} />
 
       {isLoading && (
@@ -336,6 +372,8 @@ export default function Pipeline() {
           ))}
         </div>
       )}
+
+      <CloseLoopPanel />
     </div>
   );
 }

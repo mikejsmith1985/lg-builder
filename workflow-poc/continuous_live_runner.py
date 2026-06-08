@@ -52,7 +52,9 @@ from schemas import BuildState, TicketState, WorkflowStatus
 from servicenow_integration import ServiceNowOutboundIntegration
 from workflow_triggers import WorkflowTrigger, run_trigger_cycle
 from close_loop_trigger import SQLiteJiraSnowLinkRegistry, JiraDoneCloseTrigger
+from trigger_heartbeat_store import TriggerHeartbeatStore
 from workflow_step_catalog import WORKFLOW_STEP_SERVICENOW_CLOSE, WORKFLOW_STEP_DEFINITION_OF_DONE
+from pipeline_telemetry import EVT_JIRA_ISSUE_CREATED, EVT_JIRA_SNOW_LINKED, EVT_INTAKE_COMPLETED, telemetry
 
 logger = logging.getLogger(__name__)
 
@@ -1195,6 +1197,11 @@ def _record_ticket_completion(
         jira_issue_id=selected_execution.ticket_state.jira_issue_id,
         jira_issue_url=selected_execution.ticket_state.jira_issue_url,
     )
+    telemetry.emit(EVT_INTAKE_COMPLETED, {
+        "ticket": ticket_identifier,
+        "route": ticket_outcome.route_name,
+        "jira_issue_key": ticket_outcome.jira_issue_id or "",
+    })
     if processed_ticket_registry is not None:
         processed_ticket_registry.mark_ticket_processed(
             ticket_identifier=ticket_identifier,
@@ -1219,6 +1226,7 @@ async def run_single_poll_iteration(
     max_auto_resume_attempts: int = MAX_AUTO_RESUME_ATTEMPTS,
     is_auto_reject_enabled: bool = True,
     external_resolution_refresh: Callable[[str, str], bool] | None = None,
+    orchestrator_factory: Callable[[dict[str, Any]], LangGraphWorkflowOrchestrator] | None = None,
 ) -> list[ContinuousRunnerTicketOutcome]:
     """Run one polling iteration so tests and runtime loops share the same behavior."""
     iteration_outcomes: list[ContinuousRunnerTicketOutcome] = []
@@ -1310,7 +1318,12 @@ async def run_single_poll_iteration(
             continue
 
         try:
-            initial_execution = await workflow_orchestrator.run_workflow(
+            _ticket_orchestrator = (
+                orchestrator_factory(raw_ticket_payload)
+                if orchestrator_factory is not None
+                else workflow_orchestrator
+            )
+            initial_execution = await _ticket_orchestrator.run_workflow(
                 ticket_identifier=ticket_identifier,
                 intake_fetch_raw_data=True,
             )
@@ -1322,7 +1335,7 @@ async def run_single_poll_iteration(
                 selected_execution, was_auto_resumed, should_mark_ticket_processed = await _resolve_interrupted_execution(
                     ticket_identifier=ticket_identifier,
                     initial_execution=initial_execution,
-                    workflow_orchestrator=workflow_orchestrator,
+                    workflow_orchestrator=_ticket_orchestrator,
                     auto_resume_not_ready=auto_resume_not_ready,
                     checkpoint_directory=checkpoint_directory,
                     human_decision_wait_seconds=human_decision_wait_seconds,
@@ -1409,8 +1422,10 @@ class IntakeServiceNowTrigger:
         external_resolution_refresh: Any,
         execution_log_store: Any,
         jira_snow_link_registry: Any = None,
+        orchestrator_factory: Callable[[dict[str, Any]], LangGraphWorkflowOrchestrator] | None = None,
     ) -> None:
         self._issue_type_poll_configs = issue_type_poll_configs
+        self._orchestrator_factory = orchestrator_factory
         self._jira_snow_link_registry = jira_snow_link_registry
         self._active_admin_console_config = active_admin_console_config
         self._service_now_api_client = service_now_api_client
@@ -1470,6 +1485,7 @@ class IntakeServiceNowTrigger:
                 max_auto_resume_attempts=self._max_auto_resume_attempts,
                 is_auto_reject_enabled=self._is_auto_reject_enabled,
                 external_resolution_refresh=self._external_resolution_refresh,
+                orchestrator_factory=self._orchestrator_factory,
             )
             # Record the Jira->ServiceNow link for every issue created this poll so the
             # close-on-production trigger can later close the right ticket. Keyed by the
@@ -1477,12 +1493,21 @@ class IntakeServiceNowTrigger:
             if self._jira_snow_link_registry is not None:
                 for _outcome in issue_outcomes:
                     if _outcome.jira_issue_id:
+                        telemetry.emit(EVT_JIRA_ISSUE_CREATED, {
+                            "jira_issue_key": _outcome.jira_issue_id,
+                            "snow_ticket": _outcome.ticket_identifier,
+                        })
                         try:
                             self._jira_snow_link_registry.record_link(
                                 jira_issue_key=_outcome.jira_issue_id,
                                 snow_ticket_identifier=_outcome.ticket_identifier,
                                 snow_table=_issue_table,
                             )
+                            telemetry.emit(EVT_JIRA_SNOW_LINKED, {
+                                "jira_issue_key": _outcome.jira_issue_id,
+                                "snow_ticket": _outcome.ticket_identifier,
+                                "snow_table": _issue_table,
+                            })
                         except Exception as link_record_error:
                             logger.warning("Could not record Jira<->ServiceNow link: %s", link_record_error)
             all_completed_outcomes.extend(issue_outcomes)
@@ -1613,6 +1638,7 @@ async def run_continuous_live_runner(
     processed_ticket_registry = SQLiteProcessedTicketRegistry(database_path=workflow_state_database_path)
     active_workflow_run_registry = SQLiteActiveWorkflowRunRegistry(database_path=workflow_state_database_path)
     jira_snow_link_registry = SQLiteJiraSnowLinkRegistry(database_path=workflow_state_database_path)
+    trigger_heartbeat_store = TriggerHeartbeatStore(database_path=workflow_state_database_path)
     execution_log_store = AdminConsoleStore()
     # Build the observability tracer once so both the orchestrator and the LLM clients
     # share a single Langfuse client instance — avoids duplicate connections.
@@ -1671,6 +1697,67 @@ async def run_continuous_live_runner(
     # Log Langfuse status here — logging handlers are now registered via agent service init.
     if shared_langfuse_client is not None:
         logger.info("Langfuse generation tracing active — LLM call spans will be linked to workflow traces.")
+
+    # Multi-workflow routing: build a per-ticket orchestrator factory when named blueprints are
+    # configured. Each distinct blueprint gets its own compiled LangGraph; orchestrators are cached
+    # by blueprint_id so we don't recompile on every poll cycle. The default blueprint uses the
+    # already-built workflow_orchestrator above.
+    _named_blueprints = (
+        active_admin_console_config.workflow_blueprints
+        if active_admin_console_config is not None
+        else []
+    )
+    _fallback_blueprint = (
+        active_admin_console_config.workflow_blueprint
+        if active_admin_console_config is not None
+        else None
+    )
+    _blueprint_orchestrator_cache: dict[str, LangGraphWorkflowOrchestrator] = {}
+
+    def _make_blueprint_orchestrator(blueprint: Any) -> LangGraphWorkflowOrchestrator:
+        return LangGraphWorkflowOrchestrator(
+            intake_service=_create_live_service(AgentType.INTAKE, "Intake Agent"),
+            validator_service=_create_live_service(AgentType.VALIDATOR, "Validator Agent", langfuse_client=shared_langfuse_client),
+            gap_service=_create_live_service(AgentType.GAP, "Gap Agent", langfuse_client=shared_langfuse_client),
+            jira_service=_create_live_service(AgentType.JIRA, "Jira Agent"),
+            observability_tracer=shared_observability_tracer,
+            workflow_checkpointer=workflow_checkpointer,
+            hitl_coordinator=HITLCoordinator(
+                checkpoint_directory=resolved_checkpoint_directory,
+                notification_adapter=_build_hitl_notification_adapter(resolved_checkpoint_directory),
+                admin_console_store=AdminConsoleStore(),
+            ),
+            servicenow_outbound=ServiceNowOutboundIntegration(),
+            workflow_blueprint=blueprint,
+            admin_console_store=execution_log_store,
+            connector_action_adapters=registered_connector_adapters,
+            error_config=(
+                active_admin_console_config.pipeline_error if active_admin_console_config else None
+            ),
+        )
+
+    def _orchestrator_factory(raw_ticket_payload: dict[str, Any]) -> LangGraphWorkflowOrchestrator:
+        if not _named_blueprints:
+            return workflow_orchestrator
+        from workflow_router import resolve_blueprint_for_ticket as _resolve_blueprint
+        blueprint, display_name, blueprint_id = _resolve_blueprint(
+            ticket_payload=raw_ticket_payload,
+            named_blueprints=_named_blueprints,
+            fallback_blueprint=_fallback_blueprint,
+        )
+        if blueprint_id == "default":
+            return workflow_orchestrator
+        if blueprint_id not in _blueprint_orchestrator_cache:
+            logger.info("Building orchestrator for named blueprint '%s' (%s).", display_name, blueprint_id)
+            _blueprint_orchestrator_cache[blueprint_id] = _make_blueprint_orchestrator(blueprint)
+        return _blueprint_orchestrator_cache[blueprint_id]
+
+    if _named_blueprints:
+        logger.info(
+            "Multi-workflow routing active — %d named blueprint(s) configured.",
+            len(_named_blueprints),
+        )
+
     service_now_api_client = create_service_now_record_client()
 
     # First-class triggers the runner hosts this session. Today there is one — the
@@ -1694,6 +1781,7 @@ async def run_continuous_live_runner(
             external_resolution_refresh=external_resolution_refresh,
             execution_log_store=execution_log_store,
             jira_snow_link_registry=jira_snow_link_registry,
+            orchestrator_factory=_orchestrator_factory if _named_blueprints else None,
         ),
     ]
 
@@ -1969,9 +2057,12 @@ async def run_continuous_live_runner(
                 # Run every configured trigger this cycle (each polls its own source and
                 # handles its items; one failing is surfaced and skipped so it never stops
                 # the others). The on_error callback preserves the operator-facing error line.
+                # on_cycle_complete records a heartbeat per trigger so the health bar can show
+                # green / amber (stale) / red (error) / grey (disabled) in the UI.
                 await run_trigger_cycle(
                     configured_triggers,
                     on_error=lambda _name, error: print(_create_runner_error_line(error)),
+                    on_cycle_complete=trigger_heartbeat_store.record_cycle,
                 )
             except KeyboardInterrupt:
                 raise
