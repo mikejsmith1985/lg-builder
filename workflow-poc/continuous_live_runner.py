@@ -52,7 +52,7 @@ from schemas import BuildState, TicketState, WorkflowStatus
 from servicenow_integration import ServiceNowOutboundIntegration
 from workflow_triggers import WorkflowTrigger, run_trigger_cycle
 from close_loop_trigger import SQLiteJiraSnowLinkRegistry, JiraDoneCloseTrigger
-from workflow_step_catalog import WORKFLOW_STEP_SERVICENOW_CLOSE
+from workflow_step_catalog import WORKFLOW_STEP_SERVICENOW_CLOSE, WORKFLOW_STEP_DEFINITION_OF_DONE
 
 logger = logging.getLogger(__name__)
 
@@ -1664,6 +1664,9 @@ async def run_continuous_live_runner(
         ),
         admin_console_store=execution_log_store,
         connector_action_adapters=registered_connector_adapters,
+        error_config=(
+            active_admin_console_config.pipeline_error if active_admin_console_config else None
+        ),
     )
     # Log Langfuse status here — logging handlers are now registered via agent service init.
     if shared_langfuse_client is not None:
@@ -1703,12 +1706,45 @@ async def run_continuous_live_runner(
         else []
     )
     _close_step_present = WORKFLOW_STEP_SERVICENOW_CLOSE in _blueprint_step_ids
+    _dod_step_present = WORKFLOW_STEP_DEFINITION_OF_DONE in _blueprint_step_ids
     _jira_cfg = active_admin_console_config.jira if active_admin_console_config else None
     _snow_cfg = active_admin_console_config.servicenow if active_admin_console_config else None
     from admin_console_models import ServiceNowCloseConfig as _ServiceNowCloseConfig
     _close_cfg = (
         active_admin_console_config.servicenow_close if active_admin_console_config else None
     )
+    _dod_cfg = (
+        active_admin_console_config.dod if active_admin_console_config else None
+    )
+    # Build a DoD validator when the definition_of_done step is in the blueprint.
+    _dod_validator = None
+    if _dod_step_present and _dod_cfg is not None:
+        from dod_validator_logic import DefinitionOfDoneValidator
+        from integration_adapters import IntegrationMode, JiraIntegrationAdapter, resolve_integration_mode
+        _dod_jira_client = None
+        if _jira_cfg is not None:
+            try:
+                if resolve_integration_mode() == IntegrationMode.REST:
+                    from jira_integration import JiraApiClient as _JiraApiClient
+                    _raw = _JiraApiClient(
+                        base_url=_jira_cfg.base_url,
+                        username=_jira_cfg.username,
+                        api_token=_jira_cfg.api_token,
+                    )
+                    _dod_jira_client = JiraIntegrationAdapter.create(api_client=_raw)
+                else:
+                    _dod_jira_client = JiraIntegrationAdapter.create()
+            except Exception:
+                pass
+        _github_cfg = active_admin_console_config.github if active_admin_console_config else None
+        _github_token = getattr(_github_cfg, "token", None) if _github_cfg else None
+        _dod_validator = DefinitionOfDoneValidator(
+            dod_config=_dod_cfg,
+            jira_client=_dod_jira_client,
+            github_token=_github_token,
+            llm_client=None,  # wired later via _refresh_runtime_ai_configuration if needed
+        )
+        logger.info("Definition of Done validator active — close-the-loop will gate on DoD checks.")
     # ALWAYS host the close trigger (it self-gates via is_enabled() reading the LIVE config each
     # cycle). Appending unconditionally — even when the startup config was None/raced — means a
     # cold start can never permanently drop the trigger; once the close-step blueprint is seeded the
@@ -1727,6 +1763,7 @@ async def run_continuous_live_runner(
             # Read live config each cycle so a cold-start race (runner reads config before
             # startup_configure seeds the close-step blueprint) can't permanently disable closes.
             store=execution_log_store,
+            dod_validator=_dod_validator,
         )
     )
     if _close_step_present:

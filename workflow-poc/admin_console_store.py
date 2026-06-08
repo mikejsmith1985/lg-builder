@@ -19,11 +19,13 @@ from admin_console_models import (
     AdminConsoleConfig,
     BuildWorkflowConfig,
     DEFAULT_STORAGE_FILE_NAME,
+    DodConfig,
     FieldMappingConfig,
     GitHubConnectionConfig,
     JiraConnectionConfig,
     LangfuseConfig,
     NotificationChannelConfig,
+    PipelineErrorConfig,
     ProductionWorkflowConfig,
     RuntimeExperienceConfig,
     RunnerConfig,
@@ -327,6 +329,10 @@ class AdminConsoleStore:
             # the section on save — so the Observability page always read back "not configured".
             if "langfuse_json" not in configured_columns:
                 database_connection.execute("ALTER TABLE full_config ADD COLUMN langfuse_json TEXT")
+            if "dod_json" not in configured_columns:
+                database_connection.execute("ALTER TABLE full_config ADD COLUMN dod_json TEXT")
+            if "pipeline_error_json" not in configured_columns:
+                database_connection.execute("ALTER TABLE full_config ADD COLUMN pipeline_error_json TEXT")
             # Migrate build/production run tables to add resume_pending columns (Phase 5).
             # Uses PRAGMA rather than try/except so the migration is idempotent on all SQLite versions.
             for migration_column in ("resume_pending_context", "resume_pending_response"):
@@ -960,6 +966,8 @@ class AdminConsoleStore:
         custom_templates_json = json.dumps(list(config.custom_templates))
         servicenow_close_json = json.dumps(asdict(config.servicenow_close)) if config.servicenow_close else None
         langfuse_json = json.dumps(asdict(config.langfuse)) if config.langfuse else None
+        dod_json = json.dumps(asdict(config.dod)) if config.dod else None
+        pipeline_error_json = json.dumps(asdict(config.pipeline_error)) if config.pipeline_error else None
         with closing(sqlite3.connect(self.database_path)) as database_connection:
             database_connection.execute(
                 """
@@ -968,9 +976,10 @@ class AdminConsoleStore:
                     servicenow_json, jira_json, github_json, runner_json,
                     validation_json, runtime_json, workflow_blueprint_json, channels_json,
                     custom_templates_json, servicenow_close_json, langfuse_json,
+                    dod_json, pipeline_error_json,
                     created_at, updated_at
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(config_id) DO UPDATE SET
                     config_name = excluded.config_name,
                     is_active = excluded.is_active,
@@ -985,6 +994,8 @@ class AdminConsoleStore:
                     custom_templates_json = excluded.custom_templates_json,
                     servicenow_close_json = excluded.servicenow_close_json,
                     langfuse_json = excluded.langfuse_json,
+                    dod_json = excluded.dod_json,
+                    pipeline_error_json = excluded.pipeline_error_json,
                     updated_at = excluded.updated_at
                 """,
                 (
@@ -1002,6 +1013,8 @@ class AdminConsoleStore:
                     custom_templates_json,
                     servicenow_close_json,
                     langfuse_json,
+                    dod_json,
+                    pipeline_error_json,
                     now_iso,
                     now_iso,
                 ),
@@ -1016,7 +1029,8 @@ class AdminConsoleStore:
                 SELECT config_id, config_name, is_active,
                        servicenow_json, jira_json, github_json, runner_json,
                        validation_json, runtime_json, workflow_blueprint_json, channels_json,
-                       custom_templates_json, servicenow_close_json, langfuse_json
+                       custom_templates_json, servicenow_close_json, langfuse_json,
+                       dod_json, pipeline_error_json
                 FROM full_config
                 WHERE is_active = 1
                 ORDER BY updated_at DESC
@@ -1035,7 +1049,8 @@ class AdminConsoleStore:
                 SELECT config_id, config_name, is_active,
                        servicenow_json, jira_json, github_json, runner_json,
                        validation_json, runtime_json, workflow_blueprint_json, channels_json,
-                       custom_templates_json, servicenow_close_json, langfuse_json
+                       custom_templates_json, servicenow_close_json, langfuse_json,
+                       dod_json, pipeline_error_json
                 FROM full_config
                 ORDER BY updated_at DESC
                 """
@@ -1059,6 +1074,8 @@ class AdminConsoleStore:
             custom_templates_json,
             servicenow_close_json,
             langfuse_json,
+            dod_json,
+            pipeline_error_json,
         ) = row
         servicenow = (
             ServiceNowConnectionConfig.from_dict(json.loads(servicenow_json)) if servicenow_json else None
@@ -1084,6 +1101,12 @@ class AdminConsoleStore:
             else ServiceNowCloseConfig()
         )
         langfuse = LangfuseConfig.from_dict(json.loads(langfuse_json)) if langfuse_json else None
+        dod = DodConfig.from_dict(json.loads(dod_json)) if dod_json else DodConfig()
+        pipeline_error = (
+            PipelineErrorConfig.from_dict(json.loads(pipeline_error_json))
+            if pipeline_error_json
+            else PipelineErrorConfig()
+        )
         return AdminConsoleConfig(
             config_id=config_id,
             config_name=config_name,
@@ -1099,6 +1122,8 @@ class AdminConsoleStore:
             custom_templates=custom_templates,
             servicenow_close=servicenow_close,
             langfuse=langfuse,
+            dod=dod,
+            pipeline_error=pipeline_error,
         )
 
     # ── Field mapping configuration methods ───────────────────────────────────

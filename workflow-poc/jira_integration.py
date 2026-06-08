@@ -160,6 +160,16 @@ class JiraApiClient:
             {"object": {"url": link_url, "title": link_title}},
         )
 
+    def get_remote_links(self, issue_key: str) -> list[dict[str, Any]]:
+        """Return all remote links attached to a Jira issue (e.g. GitHub PRs, ServiceNow links)."""
+        url = f"{self.base_url}/rest/api/2/issue/{issue_key}/remotelink"
+        http_request = request.Request(url, headers=self._build_headers())
+        try:
+            with request.urlopen(http_request, timeout=20) as response:
+                return json.loads(response.read().decode("utf-8"))
+        except Exception:
+            return []
+
     def _post_json(self, endpoint_url: str, payload: dict[str, Any]) -> None:
         """POST a JSON body to a Jira endpoint, raising JiraApiError on failure (response ignored)."""
         http_request = request.Request(
