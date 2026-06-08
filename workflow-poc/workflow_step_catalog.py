@@ -37,6 +37,10 @@ WORKFLOW_STEP_SERVICENOW_WRITEBACK = "servicenow_writeback"
 # workflow it activates the Jira-reached-Done trigger that closes the originating
 # ServiceNow ticket once its Jira issue lands in a "done" status.
 WORKFLOW_STEP_SERVICENOW_CLOSE = "servicenow_close"
+# Deferred step: activates the Definition of Done gate inside the close-the-loop
+# trigger. When present, the trigger confirms every DoD check passes (PR merged,
+# acceptance criteria met) before it closes the originating ServiceNow ticket.
+WORKFLOW_STEP_DEFINITION_OF_DONE = "definition_of_done"
 
 
 # ── Connector kinds — which external system (or none) a step acts against ──────
@@ -146,6 +150,19 @@ STEP_CATALOG: dict[str, WorkflowStepDescriptor] = {
         node_name="",
         node_method="",
         runs_in_pipeline_graph=False,
+    ),
+    WORKFLOW_STEP_DEFINITION_OF_DONE: WorkflowStepDescriptor(
+        step_id=WORKFLOW_STEP_DEFINITION_OF_DONE,
+        display_label="Definition of Done",
+        connector_kind=CONNECTOR_INTERNAL,
+        action_kind="dod_gate",
+        # Deferred: no graph node. When present, the close-the-loop trigger verifies
+        # the DoD (PR merged + LLM acceptance-criteria check) before closing the
+        # originating ServiceNow ticket.
+        node_name="",
+        node_method="",
+        runs_in_pipeline_graph=False,
+        requires_before=(WORKFLOW_STEP_SERVICENOW_CLOSE,),
     ),
 }
 

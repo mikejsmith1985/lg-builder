@@ -138,6 +138,8 @@ class LangGraphWorkflowOrchestrator:
         admin_console_store: Optional[Any] = None,
         connector_action_adapters: Optional[dict[str, ConnectorActionAdapter]] = None,
         workflow_checkpointer: Optional[BaseCheckpointSaver] = None,
+        error_config: Optional[Any] = None,
+        error_alert_webhook_url: Optional[str] = None,
     ):
         self.intake_service = intake_service
         self.validator_service = validator_service
@@ -162,6 +164,14 @@ class LangGraphWorkflowOrchestrator:
         # (tests, single-process demos) we default to an in-memory saver so the graph is always
         # compiled with one and every run is thread_id-scoped, suspended, and resumed natively.
         self.workflow_checkpointer = workflow_checkpointer or InMemorySaver(serde=build_workflow_serde())
+        self.error_config = error_config
+        # Convenience shortcut: prefer the value wired in via error_config.error_alert_webhook, but
+        # accept a direct URL for callers that do not have a full PipelineErrorConfig yet.
+        self.error_alert_webhook_url = (
+            error_alert_webhook_url
+            or (getattr(error_config, "error_alert_webhook", None) if error_config else None)
+            or ""
+        )
         self.compiled_workflow_graph = self._create_compiled_workflow_graph()
 
     def _record_log(
@@ -621,13 +631,43 @@ class LangGraphWorkflowOrchestrator:
         )
 
     async def _run_graph_error_node(self, graph_state: OrchestrationGraphState) -> OrchestrationGraphState:
-        self._set_error_state(
-            graph_state["ticket_state"],
-            "WORKFLOW_BLUEPRINT",
-            "Workflow blueprint cannot execute this route. Update Workflow Builder configuration.",
-        )
+        error_message = "Workflow blueprint cannot execute this route. Update Workflow Builder configuration."
+        self._set_error_state(graph_state["ticket_state"], "WORKFLOW_BLUEPRINT", error_message)
         graph_state["route_name"] = "error_path"
+        self._post_error_alert(graph_state["ticket_state"], error_message)
         return graph_state
+
+    def _post_error_alert(self, ticket_state: Any, error_message: str) -> None:
+        """POST a JSON alert to the configured webhook URL when the pipeline enters an error state.
+
+        All failures degrade gracefully — a broken webhook must never prevent the pipeline from
+        finishing its error-state bookkeeping.
+        """
+        webhook_url = self.error_alert_webhook_url or ""
+        if not webhook_url:
+            return
+        import json as _json
+        from urllib import request as _request, error as _urlerr
+
+        ticket_id = getattr(ticket_state, "ticket_id", "") or ""
+        payload = _json.dumps({
+            "event": "pipeline_error",
+            "ticket_id": ticket_id,
+            "error_message": error_message,
+            "error_phase": getattr(ticket_state, "error_phase", "") or "",
+        }).encode("utf-8")
+        try:
+            req = _request.Request(
+                webhook_url,
+                data=payload,
+                headers={"Content-Type": "application/json", "User-Agent": "dbai-pipeline/1"},
+                method="POST",
+            )
+            with _request.urlopen(req, timeout=10):
+                pass
+            logger.info("Pipeline error alert posted to webhook for ticket %s.", ticket_id)
+        except Exception as alert_error:
+            logger.warning("Pipeline error alert failed for ticket %s: %s", ticket_id, alert_error)
 
     async def _run_graph_blocked_node(self, graph_state: OrchestrationGraphState) -> OrchestrationGraphState:
         """Park a ticket that exhausted its clarification budget without meeting the DoR.

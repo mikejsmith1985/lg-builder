@@ -164,6 +164,7 @@ class JiraDoneCloseTrigger:
         snow_username: Optional[str],
         snow_password: Optional[str],
         store: Any = None,
+        dod_validator: Any = None,
     ) -> None:
         self._link_registry = link_registry
         self._close_config = close_config
@@ -179,6 +180,9 @@ class JiraDoneCloseTrigger:
         # a cold-start race where the runner reads the config before startup_configure has seeded the
         # close-step blueprint, which would otherwise disable the trigger for the whole process life.
         self._store = store
+        # Optional DoD validator: when provided, a close is gated on the DoD check passing.
+        # A failing check posts a comment on both sides and defers the close to the next cycle.
+        self._dod_validator = dod_validator
 
     def _refresh_from_store(self) -> None:
         """Refresh enable-state + close settings + credentials from the live active config."""
@@ -236,6 +240,8 @@ class JiraDoneCloseTrigger:
                 status_name = _extract_jira_status_name(issue_payload)
                 if not status_name or status_name.lower() not in done_statuses:
                     continue
+                if not self._passes_dod_gate(jira_client, link, issue_payload):
+                    continue
                 self._close_servicenow_ticket(link)
                 self._link_registry.mark_closed(link.jira_issue_key)
                 closed_keys.append(link.jira_issue_key)
@@ -281,3 +287,34 @@ class JiraDoneCloseTrigger:
         if self._close_config.close_comment:
             field_updates["close_notes"] = self._close_config.close_comment
         client.patch_ticket_record(record_identifier, field_updates)
+
+    def _passes_dod_gate(self, jira_client: Any, link: JiraSnowLink, issue_payload: dict[str, Any]) -> bool:
+        """Return True when the DoD gate is inactive or all checks pass; False defers the close."""
+        if self._dod_validator is None:
+            return True
+        fields = issue_payload.get("fields") or {}
+        original_title = str((fields.get("summary") or "")).strip()
+        original_description = str((fields.get("description") or "")).strip()
+        try:
+            dod_result = self._dod_validator.validate(
+                jira_issue_key=link.jira_issue_key,
+                original_title=original_title,
+                original_description=original_description,
+            )
+        except Exception as dod_error:
+            logger.warning(
+                "Close-the-loop: DoD check raised unexpectedly for %s — skipping check: %s",
+                link.jira_issue_key, dod_error,
+            )
+            return True
+        if not dod_result.is_done:
+            logger.info(
+                "Close-the-loop: DoD gate blocked close for %s (%s). Comment: %s",
+                link.jira_issue_key, link.snow_ticket_identifier, dod_result.comment,
+            )
+            try:
+                jira_client.add_comment(link.jira_issue_key, dod_result.comment)
+            except Exception:
+                pass
+            return False
+        return True

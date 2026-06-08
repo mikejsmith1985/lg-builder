@@ -1414,6 +1414,68 @@ class ServiceNowCloseConfig:
         )
 
 
+_DEFAULT_DOD_LLM_PROMPT = (
+    "You are a strict Definition of Done (DoD) validator. "
+    "Given a ticket's acceptance criteria and the pull request that delivers it, "
+    "determine whether every acceptance criterion is satisfied by the delivered work. "
+    "Be precise: partial satisfaction is NOT satisfaction. "
+    "Respond with ONLY a JSON object conforming to this schema:\n{schema}"
+)
+
+
+@dataclass(frozen=True)
+class DodConfig:
+    """Configuration for the Definition of Done gate in the close-the-loop trigger."""
+
+    require_pr_merged: bool = True
+    llm_ac_check_enabled: bool = True
+    dod_llm_prompt: str = _DEFAULT_DOD_LLM_PROMPT
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, payload: dict[str, Any]) -> "DodConfig":
+        if not payload:
+            return cls()
+        return cls(
+            require_pr_merged=bool(payload.get("require_pr_merged", True)),
+            llm_ac_check_enabled=bool(payload.get("llm_ac_check_enabled", True)),
+            dod_llm_prompt=str(payload.get("dod_llm_prompt", _DEFAULT_DOD_LLM_PROMPT)),
+        )
+
+
+@dataclass(frozen=True)
+class PipelineErrorConfig:
+    """Configuration for pipeline error alerting, retry, and self-heal behaviour."""
+
+    # POST a JSON alert to this webhook URL when the pipeline enters an error state.
+    # Empty string = no webhook alert.
+    error_alert_webhook: str = ""
+    # Create a ServiceNow incident for the pipeline error so it re-enters the intake flow.
+    create_incident_on_error: bool = False
+    # Retry the failed ticket up to this many times (0 = no retry).
+    max_retries: int = 0
+    retry_backoff_seconds: int = 30
+    # Future: allow the pipeline to self-heal by authoring a fix PR for its own errors.
+    self_heal_enabled: bool = False
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, payload: dict[str, Any]) -> "PipelineErrorConfig":
+        if not payload:
+            return cls()
+        return cls(
+            error_alert_webhook=str(payload.get("error_alert_webhook", "")),
+            create_incident_on_error=bool(payload.get("create_incident_on_error", False)),
+            max_retries=int(payload.get("max_retries", 0)),
+            retry_backoff_seconds=int(payload.get("retry_backoff_seconds", 30)),
+            self_heal_enabled=bool(payload.get("self_heal_enabled", False)),
+        )
+
+
 @dataclass(frozen=True)
 class AdminConsoleConfig:
     """
@@ -1443,6 +1505,10 @@ class AdminConsoleConfig:
     # Settings for the deferred close-on-production step; only acted on when the
     # servicenow_close step is present in workflow_blueprint.
     servicenow_close: ServiceNowCloseConfig = field(default_factory=ServiceNowCloseConfig)
+    # Definition of Done gate settings; only active when definition_of_done step is present.
+    dod: DodConfig = field(default_factory=DodConfig)
+    # Pipeline error alerting, retry, and self-heal settings.
+    pipeline_error: PipelineErrorConfig = field(default_factory=PipelineErrorConfig)
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize the full admin config to a JSON-friendly dictionary."""
@@ -1482,6 +1548,8 @@ class AdminConsoleConfig:
             notification_channels=channels,
             custom_templates=list(payload.get("custom_templates") or []),
             servicenow_close=ServiceNowCloseConfig.from_dict(payload.get("servicenow_close") or {}),
+            dod=DodConfig.from_dict(payload.get("dod") or {}),
+            pipeline_error=PipelineErrorConfig.from_dict(payload.get("pipeline_error") or {}),
         )
 
 
