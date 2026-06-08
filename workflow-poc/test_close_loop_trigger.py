@@ -250,3 +250,81 @@ def test_is_enabled_false_when_live_blueprint_lacks_close_step(tmp_path):
         store=_FakeStore(["intake", "validation"]),  # no close step
     )
     assert trigger.is_enabled() is False
+
+
+def test_dod_validator_lazily_built_from_live_config_after_cold_start(monkeypatch, tmp_path):
+    """Regression: when the runner starts before startup_configure seeds the blueprint,
+    _dod_validator is None at construction. _refresh_from_store must build it lazily
+    the first cycle where the live config carries definition_of_done.
+    GIVEN a trigger constructed with dod_validator=None
+    WHEN _refresh_from_store reads a live config with definition_of_done in the blueprint
+    THEN the trigger's _dod_validator is populated (not None) after the refresh."""
+    from workflow_step_catalog import WORKFLOW_STEP_DEFINITION_OF_DONE, WORKFLOW_STEP_SERVICENOW_CLOSE
+
+    class _DodCfg:
+        require_pr_merged = True
+        llm_ac_check_enabled = False
+        dod_llm_prompt = ""
+
+    class _FakeActiveConfigWithDod(_FakeActiveConfig):
+        def __init__(self, steps):
+            super().__init__(steps)
+            self.dod = _DodCfg()
+            self.github = None
+
+    class _FakeStoreWithDod:
+        def __init__(self, steps):
+            self._steps = steps
+
+        def get_active_config(self):
+            return _FakeActiveConfigWithDod(self._steps)
+
+    built_validators: list = []
+
+    class _StubDodValidator:
+        def __init__(self, **kwargs):
+            built_validators.append(self)
+
+    monkeypatch.setattr("close_loop_trigger.DefinitionOfDoneValidator", _StubDodValidator, raising=False)
+
+    import close_loop_trigger as clt
+    monkeypatch.setattr(clt, "DefinitionOfDoneValidator", _StubDodValidator, raising=False)
+
+    # Patch the import inside the function
+    import sys
+    import types
+
+    fake_dod_module = types.ModuleType("dod_validator_logic")
+    fake_dod_module.DefinitionOfDoneValidator = _StubDodValidator
+    monkeypatch.setitem(sys.modules, "dod_validator_logic", fake_dod_module)
+
+    fake_adapters_module = types.ModuleType("integration_adapters")
+
+    class _FakeIntegrationMode:
+        REST = "rest"
+
+    fake_adapters_module.IntegrationMode = _FakeIntegrationMode
+    fake_adapters_module.resolve_integration_mode = lambda: "rest"
+    fake_adapters_module.JiraIntegrationAdapter = type(
+        "JIA", (), {"create": staticmethod(lambda **kw: object())}
+    )
+    monkeypatch.setitem(sys.modules, "integration_adapters", fake_adapters_module)
+
+    fake_jira_module = types.ModuleType("jira_integration")
+    fake_jira_module.JiraApiClient = lambda **kw: object()
+    monkeypatch.setitem(sys.modules, "jira_integration", fake_jira_module)
+
+    reg = _registry(tmp_path)
+    trigger = JiraDoneCloseTrigger(
+        link_registry=reg,
+        close_config=_CloseConfig(["Done"]),
+        is_step_present=False,
+        jira_base_url=None, jira_username=None, jira_api_token=None,
+        snow_instance_url=None, snow_username=None, snow_password=None,
+        store=_FakeStoreWithDod([WORKFLOW_STEP_SERVICENOW_CLOSE, WORKFLOW_STEP_DEFINITION_OF_DONE]),
+        dod_validator=None,  # simulates cold-start race
+    )
+
+    assert trigger._dod_validator is None  # not set at construction
+    trigger.is_enabled()  # triggers _refresh_from_store
+    assert trigger._dod_validator is not None  # now lazily built from live config

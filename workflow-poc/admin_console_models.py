@@ -36,6 +36,7 @@ from workflow_step_catalog import (  # noqa: E402
     WORKFLOW_STEP_JIRA_CREATE,
     WORKFLOW_STEP_SERVICENOW_WRITEBACK,
     WORKFLOW_STEP_SERVICENOW_CLOSE,
+    WORKFLOW_STEP_DEFINITION_OF_DONE,
     ALLOWED_WORKFLOW_STEP_IDS,
 )
 
@@ -1119,6 +1120,10 @@ class WorkflowBlueprintConfig:
                 # deploy, the originating ServiceNow incident is closed. Default-on so the loop
                 # actually closes — a production defect ticket is resolved when its fix ships.
                 WORKFLOW_STEP_SERVICENOW_CLOSE,
+                # Deferred DoD gate (no graph node — it gates JiraDoneCloseTrigger): before the
+                # ServiceNow ticket is closed, confirm the PR is merged and LLM AC check passes.
+                # Must come after WORKFLOW_STEP_SERVICENOW_CLOSE (requires_before constraint).
+                WORKFLOW_STEP_DEFINITION_OF_DONE,
             ],
             is_not_ready_path_enabled=True,
             ready_path_steps=list(default_ready_path_steps),

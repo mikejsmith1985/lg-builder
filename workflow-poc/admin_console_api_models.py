@@ -179,6 +179,7 @@ WorkflowStepId = Literal[
     "jira_create",
     "servicenow_writeback",
     "servicenow_close",
+    "definition_of_done",
 ]
 
 

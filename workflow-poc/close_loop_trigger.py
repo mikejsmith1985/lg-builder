@@ -189,14 +189,48 @@ class JiraDoneCloseTrigger:
         if self._store is None:
             return
         try:
-            from workflow_step_catalog import WORKFLOW_STEP_SERVICENOW_CLOSE
+            from workflow_step_catalog import WORKFLOW_STEP_DEFINITION_OF_DONE, WORKFLOW_STEP_SERVICENOW_CLOSE
 
             active_config = self._store.get_active_config()
             if active_config is None:
                 return
             blueprint = getattr(active_config, "workflow_blueprint", None)
             if blueprint is not None:
-                self._is_step_present = WORKFLOW_STEP_SERVICENOW_CLOSE in list(blueprint.pipeline_steps)
+                step_ids = list(blueprint.pipeline_steps)
+                self._is_step_present = WORKFLOW_STEP_SERVICENOW_CLOSE in step_ids
+                # Lazily build the DoD validator the first time the live config shows the
+                # definition_of_done step — fixes the cold-start race where the runner reads
+                # config before startup_configure has seeded the blueprint.
+                if self._dod_validator is None and WORKFLOW_STEP_DEFINITION_OF_DONE in step_ids:
+                    dod_cfg = getattr(active_config, "dod", None)
+                    if dod_cfg is not None:
+                        try:
+                            from dod_validator_logic import DefinitionOfDoneValidator
+                            from integration_adapters import IntegrationMode, JiraIntegrationAdapter, resolve_integration_mode
+                            jira_cfg_now = getattr(active_config, "jira", None)
+                            dod_jira_client = None
+                            if jira_cfg_now is not None:
+                                if resolve_integration_mode() == IntegrationMode.REST:
+                                    from jira_integration import JiraApiClient as _JiraApiClient
+                                    dod_jira_client = JiraIntegrationAdapter.create(
+                                        api_client=_JiraApiClient(
+                                            base_url=jira_cfg_now.base_url,
+                                            username=jira_cfg_now.username,
+                                            api_token=jira_cfg_now.api_token,
+                                        )
+                                    )
+                                else:
+                                    dod_jira_client = JiraIntegrationAdapter.create()
+                            github_token = getattr(getattr(active_config, "github", None), "token", None)
+                            self._dod_validator = DefinitionOfDoneValidator(
+                                dod_config=dod_cfg,
+                                jira_client=dod_jira_client,
+                                github_token=github_token,
+                                llm_client=None,
+                            )
+                            logger.info("Close-the-loop: DoD validator initialised from live config (cold-start race resolved).")
+                        except Exception as dod_init_error:
+                            logger.warning("Close-the-loop: could not initialise DoD validator: %s", dod_init_error)
             if getattr(active_config, "servicenow_close", None) is not None:
                 self._close_config = active_config.servicenow_close
             jira_cfg = getattr(active_config, "jira", None)
