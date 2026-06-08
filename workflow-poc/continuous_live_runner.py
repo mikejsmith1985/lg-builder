@@ -1859,23 +1859,52 @@ async def run_continuous_live_runner(
 
     # Jira<->ServiceNow status sync: keep the two records cross-referenced and the incident narrated
     # (Jira Key field + reciprocal web link at creation; a progress comment on each Jira status change)
-    # so neither goes stale during a long build. Runs whenever ServiceNow + Jira are both configured,
-    # independent of the close step (closure stays the close-the-loop trigger's job).
-    if _snow_cfg is not None and _jira_cfg is not None:
+    # so neither goes stale during a long build. Closure stays the close-the-loop trigger's job.
+    #
+    # Resolve creds from the admin-store config OR the environment: Jira issue creation and the
+    # ServiceNow push both run off env vars, so the store's `jira`/`servicenow` config sections are
+    # frequently None even when the integrations work — gating the trigger on those being non-None
+    # silently disabled it. Build whenever the essentials resolve from EITHER source; log loudly if not.
+    def _config_or_environment_value(config_value: Optional[str], *environment_variable_names: str) -> Optional[str]:
+        if config_value:
+            return config_value
+        for environment_variable_name in environment_variable_names:
+            resolved = os.getenv(environment_variable_name)
+            if resolved:
+                return resolved
+        return None
+
+    _sync_jira_base_url = _config_or_environment_value(_jira_cfg.base_url if _jira_cfg else None, "JIRA_BASE_URL")
+    _sync_jira_username = _config_or_environment_value(_jira_cfg.username if _jira_cfg else None, "JIRA_USERNAME", "JIRA_EMAIL")
+    _sync_jira_api_token = _config_or_environment_value(_jira_cfg.api_token if _jira_cfg else None, "JIRA_API_TOKEN")
+    _sync_snow_instance_url = _config_or_environment_value(_snow_cfg.instance_url if _snow_cfg else None, "SERVICE_NOW_INSTANCE_URL")
+    _sync_snow_username = _config_or_environment_value(_snow_cfg.username if _snow_cfg else None, "SERVICE_NOW_USERNAME")
+    _sync_snow_password = _config_or_environment_value(_snow_cfg.password if _snow_cfg else None, "SERVICE_NOW_PASSWORD")
+
+    _can_run_sync = bool(_sync_snow_instance_url and _sync_jira_base_url and _sync_snow_username and _sync_jira_api_token)
+    if _can_run_sync:
         from jira_snow_sync import JiraSnowSyncTrigger
 
         configured_triggers.append(
             JiraSnowSyncTrigger(
                 link_registry=jira_snow_link_registry,
-                jira_base_url=_jira_cfg.base_url,
-                jira_username=_jira_cfg.username,
-                jira_api_token=_jira_cfg.api_token,
-                snow_instance_url=_snow_cfg.instance_url,
-                snow_username=_snow_cfg.username,
-                snow_password=_snow_cfg.password,
+                jira_base_url=_sync_jira_base_url,
+                jira_username=_sync_jira_username,
+                jira_api_token=_sync_jira_api_token,
+                snow_instance_url=_sync_snow_instance_url,
+                snow_username=_sync_snow_username,
+                snow_password=_sync_snow_password,
             )
         )
-        logger.info("Jira<->ServiceNow sync trigger active — incident Jira Key + progress comments will be kept in sync.")
+        logger.info(
+            "Jira<->ServiceNow sync trigger active (jira_base=%s, snow=%s) — Jira Key + comments will be kept in sync.",
+            _sync_jira_base_url, _sync_snow_instance_url,
+        )
+    else:
+        logger.warning(
+            "Jira<->ServiceNow sync trigger NOT active — missing creds (snow_url=%s jira_base=%s snow_user=%s jira_token=%s).",
+            bool(_sync_snow_instance_url), bool(_sync_jira_base_url), bool(_sync_snow_username), bool(_sync_jira_api_token),
+        )
 
     # Production monitoring watcher: the SDLC workflow now terminates at deploy, so ongoing
     # production health lives here as a standalone watcher. Each cycle it scans the monitoring
