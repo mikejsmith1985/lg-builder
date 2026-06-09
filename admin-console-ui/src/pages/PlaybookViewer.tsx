@@ -7,7 +7,7 @@
 
 import { useEffect, useState } from 'react';
 import { getPlaybooks, getAgents, draftPlaybook, createPlaybook, deletePlaybook, runPlaybook, runPlaybookLive } from '../api/client';
-import type { Playbook, PlaybookNode, AgentRecord, PlaybookDraftInput, PlaybookRun } from '../types';
+import type { Playbook, PlaybookNode, AgentRecord, PlaybookDraftInput, PlaybookRun, WorkflowStepInput } from '../types';
 import { useOptionalChat, type DraftSignal } from '../contexts/ChatContext';
 import { useDevModeEnabled } from '../contexts/DevModeContext';
 import ChatPanel from '../components/chat/ChatPanel';
@@ -43,6 +43,38 @@ function RunTrace({ run }: { run: PlaybookRun }) {
   );
 }
 
+// ── Node type metadata ────────────────────────────────────────────────────────
+
+type FilterableKind = 'agent' | 'function' | 'hitl_gate' | 'watcher' | 'connector' | 'gate';
+const FILTERABLE_KINDS: FilterableKind[] = ['agent', 'function', 'hitl_gate', 'watcher', 'connector', 'gate'];
+
+const FILTER_META: Record<FilterableKind, { label: string; icon: string; tagline: string; activeClass: string }> = {
+  agent:     { label: 'Agents',     icon: '◉', tagline: 'LLM reasoning — read → decide → write',           activeClass: 'bg-cyan-400/15 border-cyan-500/40 text-cyan-300' },
+  function:  { label: 'Functions',  icon: '⚙', tagline: 'Deterministic — no model reasoning',               activeClass: 'bg-emerald-400/15 border-emerald-500/40 text-emerald-300' },
+  hitl_gate: { label: 'HITL',       icon: '⏸', tagline: 'Human decision — flow pauses until approved',      activeClass: 'bg-blue-400/15 border-blue-400/40 text-blue-300' },
+  watcher:   { label: 'Watchers',   icon: '◎', tagline: 'Passive listener — waits for an external event',   activeClass: 'bg-orange-400/15 border-orange-400/40 text-orange-300' },
+  connector: { label: 'Connectors', icon: '⇄', tagline: 'Pure API call — no logic, no model',               activeClass: 'bg-violet-400/15 border-violet-500/40 text-violet-300' },
+  gate:      { label: 'Routing',    icon: '◆', tagline: 'Harness routing — branches the flow on a result',  activeClass: 'bg-amber-400/15 border-amber-400/40 text-amber-300' },
+};
+
+// ── Agent loop indicator ──────────────────────────────────────────────────────
+
+/** Visualises the read → decide → write cycle inside every true agent node. */
+function AgentLoopIndicator() {
+  return (
+    <div className="mt-2 select-none" aria-label="Agent reasoning cycle: read, decide, write, repeat">
+      <div className="flex items-center gap-1 text-[10px] font-mono">
+        <span className="px-1.5 py-0.5 rounded bg-cyan-400/10 border border-cyan-400/20 text-cyan-300/80">read</span>
+        <span className="text-cyan-400/35">→</span>
+        <span className="px-1.5 py-0.5 rounded bg-cyan-400/10 border border-cyan-400/20 text-cyan-300/80">decide</span>
+        <span className="text-cyan-400/35">→</span>
+        <span className="px-1.5 py-0.5 rounded bg-cyan-400/10 border border-cyan-400/20 text-cyan-300/80">write</span>
+        <span className="text-cyan-400/40 ml-0.5">↺</span>
+      </div>
+    </div>
+  );
+}
+
 // ── Node rendering ────────────────────────────────────────────────────────────
 
 const LANE_LABELS: Record<PlaybookNode['lane'], string> = {
@@ -51,32 +83,151 @@ const LANE_LABELS: Record<PlaybookNode['lane'], string> = {
   not_ready: 'Not ready — clarify',
 };
 
-/** A single playbook node, styled by kind (agent step / decision gate / terminal). */
-function PlaybookNodeCard({ node }: { node: PlaybookNode }) {
+/**
+ * One node card — visually distinct by kind so you can instantly tell what the model owns (agent),
+ * what the harness owns (function / connector / gate), where humans are in the loop (hitl_gate),
+ * and what's passively listening (watcher).
+ */
+function PlaybookNodeCard({ node, muted = false }: { node: PlaybookNode; muted?: boolean }) {
+  const mutedCls = muted ? 'opacity-20 grayscale pointer-events-none' : '';
+
+  if (node.kind === 'agent') {
+    return (
+      <div className={`flex flex-col px-4 py-3 rounded-xl border border-cyan-500/40 bg-cyan-950/30 min-w-[15rem] ${mutedCls}`}>
+        <div className="flex items-start justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <span className="text-cyan-400 text-base shrink-0" aria-hidden>◉</span>
+            <span className="text-sm font-semibold text-cyan-100">{node.label}</span>
+          </div>
+          <span className="text-[9px] uppercase tracking-widest text-cyan-400/50 font-medium shrink-0 mt-0.5">AI Agent</span>
+        </div>
+        <AgentLoopIndicator />
+      </div>
+    );
+  }
+
+  if (node.kind === 'function') {
+    return (
+      <div className={`flex items-center gap-3 px-4 py-2.5 rounded-xl border border-emerald-500/35 bg-emerald-950/30 min-w-[13rem] ${mutedCls}`}>
+        <span className="text-emerald-400 text-base shrink-0" aria-hidden>⚙</span>
+        <div className="flex flex-col">
+          <span className="text-sm font-medium text-emerald-100">{node.label}</span>
+          <span className="text-[9px] uppercase tracking-widest text-emerald-400/50">Function</span>
+        </div>
+      </div>
+    );
+  }
+
+  if (node.kind === 'hitl_gate') {
+    return (
+      <div className={`flex items-center gap-3 px-5 py-2.5 rounded-2xl border-2 border-blue-400/40 bg-blue-950/30 min-w-[13rem] ${mutedCls}`}>
+        <span className="text-blue-400 text-base shrink-0" aria-hidden>⏸</span>
+        <div className="flex flex-col">
+          <span className="text-sm font-semibold text-blue-100">{node.label}</span>
+          <span className="text-[9px] uppercase tracking-widest text-blue-400/50">Human decision</span>
+        </div>
+      </div>
+    );
+  }
+
+  if (node.kind === 'watcher') {
+    return (
+      <div className={`flex items-center gap-3 px-4 py-2.5 rounded-xl border border-dashed border-orange-400/40 bg-orange-950/20 min-w-[13rem] ${mutedCls}`}>
+        <span className="text-orange-400 text-base shrink-0" aria-hidden>◎</span>
+        <div className="flex flex-col">
+          <span className="text-sm font-medium text-orange-100">{node.label}</span>
+          <span className="text-[9px] uppercase tracking-widest text-orange-400/50">Watcher</span>
+        </div>
+      </div>
+    );
+  }
+
+  if (node.kind === 'connector') {
+    return (
+      <div className={`flex items-center gap-3 px-4 py-2.5 rounded-xl border border-violet-500/35 bg-violet-950/30 min-w-[13rem] ${mutedCls}`}>
+        <span className="text-violet-400 text-base shrink-0" aria-hidden>⇄</span>
+        <div className="flex flex-col">
+          <span className="text-sm font-medium text-violet-100">{node.label}</span>
+          <span className="text-[9px] uppercase tracking-widest text-violet-400/50">Connector</span>
+        </div>
+      </div>
+    );
+  }
+
   if (node.kind === 'gate') {
     return (
-      <div className="inline-flex items-center gap-2 px-4 py-2 rounded-full border border-amber-400/40 bg-amber-400/10 text-amber-300 text-sm font-medium">
+      <div className={`inline-flex items-center gap-2 px-4 py-2 rounded-full border border-amber-400/40 bg-amber-950/20 text-amber-300 text-sm font-medium ${mutedCls}`}>
         <span aria-hidden>◆</span>
         {node.label}
       </div>
     );
   }
-  if (node.kind === 'terminal') {
-    return (
-      <div className="inline-flex items-center gap-2 px-4 py-2 rounded-lg border border-gray-600 bg-gray-700/40 text-gray-300 text-sm">
-        <span aria-hidden>■</span>
-        {node.label}
-      </div>
-    );
-  }
-  // agent
+
+  // terminal — always shown, never filtered
   return (
-    <div className="inline-flex flex-col px-4 py-2.5 rounded-lg border border-cyan-500/40 bg-cyan-500/10 text-cyan-200 min-w-[12rem]">
-      <span className="text-sm font-semibold">{node.label}</span>
-      {node.agentId && <span className="mt-0.5 text-[11px] text-cyan-400/70 font-mono">{node.agentId}</span>}
+    <div className="inline-flex items-center gap-2 px-4 py-2 rounded-lg border border-gray-600/60 bg-gray-800/40 text-gray-400 text-sm">
+      <span aria-hidden>■</span>
+      {node.label}
     </div>
   );
 }
+
+// ── Filter bar ────────────────────────────────────────────────────────────────
+
+/**
+ * Toggle bar above the diagram. Only renders controls for node types that actually appear in the
+ * current graph — no point showing a "Watchers" toggle on a workflow with no watchers.
+ */
+function DiagramFilterBar({
+  hiddenKinds,
+  presentKinds,
+  onToggle,
+  onShowAll,
+}: {
+  hiddenKinds: Set<FilterableKind>;
+  presentKinds: Set<string>;
+  onToggle: (kind: FilterableKind) => void;
+  onShowAll: () => void;
+}) {
+  const presentFilterable = FILTERABLE_KINDS.filter((k) => presentKinds.has(k));
+  if (presentFilterable.length < 2) return null;
+
+  return (
+    <div className="flex flex-wrap items-center gap-1.5 mb-5">
+      <span className="text-[10px] uppercase tracking-wider text-gray-500 mr-1 shrink-0">Show:</span>
+      {presentFilterable.map((kind) => {
+        const meta = FILTER_META[kind];
+        const isVisible = !hiddenKinds.has(kind);
+        return (
+          <button
+            key={kind}
+            onClick={() => onToggle(kind)}
+            title={meta.tagline}
+            className={[
+              'flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-medium border transition-all',
+              isVisible
+                ? meta.activeClass
+                : 'border-gray-700/60 text-gray-600 bg-transparent hover:border-gray-600 hover:text-gray-500',
+            ].join(' ')}
+          >
+            <span aria-hidden>{meta.icon}</span>
+            {meta.label}
+          </button>
+        );
+      })}
+      {hiddenKinds.size > 0 && (
+        <button
+          onClick={onShowAll}
+          className="px-2.5 py-1 rounded-full text-[11px] font-medium border border-gray-600 text-gray-300 hover:border-gray-400 hover:text-gray-200 transition-colors ml-1"
+        >
+          Show all
+        </button>
+      )}
+    </div>
+  );
+}
+
+// ── Vertical connector arrow ──────────────────────────────────────────────────
 
 /** A vertical connector arrow with an optional edge label. */
 function Connector({ label }: { label?: string }) {
@@ -90,8 +241,10 @@ function Connector({ label }: { label?: string }) {
 
 // ── Graph layout ──────────────────────────────────────────────────────────────
 
-/** Render a playbook's graph: the spine in order, then the post-validation branches side by side. */
+/** Render a playbook's graph with per-type filter controls. */
 function PlaybookGraph({ playbook }: { playbook: Playbook }) {
+  const [hiddenKinds, setHiddenKinds] = useState<Set<FilterableKind>>(new Set());
+
   const { nodes, edges } = playbook.graphSpec;
   const labelForEdge = (sourceId: string, targetId: string): string =>
     edges.find((edge) => edge.source === sourceId && edge.target === targetId)?.label ?? '';
@@ -99,8 +252,20 @@ function PlaybookGraph({ playbook }: { playbook: Playbook }) {
   const spine = nodes.filter((node) => node.lane === 'spine');
   const readyLane = nodes.filter((node) => node.lane === 'ready');
   const notReadyLane = nodes.filter((node) => node.lane === 'not_ready');
-  // The gate is the last spine node — the two branches fan out from it.
   const gate = [...spine].reverse().find((node) => node.kind === 'gate') ?? spine[spine.length - 1];
+
+  const presentKinds = new Set(nodes.map((n) => n.kind));
+
+  function toggleKind(kind: FilterableKind) {
+    setHiddenKinds((prev) => {
+      const next = new Set(prev);
+      if (next.has(kind)) next.delete(kind); else next.add(kind);
+      return next;
+    });
+  }
+
+  const isMuted = (node: PlaybookNode) =>
+    (FILTERABLE_KINDS as string[]).includes(node.kind) && hiddenKinds.has(node.kind as FilterableKind);
 
   function Lane({ title, laneNodes, accent }: { title: string; laneNodes: PlaybookNode[]; accent: string }) {
     if (laneNodes.length === 0) return null;
@@ -108,11 +273,10 @@ function PlaybookGraph({ playbook }: { playbook: Playbook }) {
       <div className="flex-1 min-w-[14rem]">
         <div className={`text-xs font-semibold uppercase tracking-wider mb-3 ${accent}`}>{title}</div>
         <div className="flex flex-col items-center">
-          {/* Labeled edge from the gate into the first node of this branch. */}
           {gate && <Connector label={labelForEdge(gate.nodeId, laneNodes[0].nodeId)} />}
           {laneNodes.map((node, index) => (
             <div key={node.nodeId} className="flex flex-col items-center">
-              <PlaybookNodeCard node={node} />
+              <PlaybookNodeCard node={node} muted={isMuted(node)} />
               {index < laneNodes.length - 1 && (
                 <Connector label={labelForEdge(node.nodeId, laneNodes[index + 1].nodeId)} />
               )}
@@ -124,26 +288,32 @@ function PlaybookGraph({ playbook }: { playbook: Playbook }) {
   }
 
   return (
-    <div className="flex flex-col items-center">
-      {/* Spine — intake → validation → gate, in order. */}
+    <div>
+      <DiagramFilterBar
+        hiddenKinds={hiddenKinds}
+        presentKinds={presentKinds}
+        onToggle={toggleKind}
+        onShowAll={() => setHiddenKinds(new Set())}
+      />
       <div className="flex flex-col items-center">
-        {spine.map((node, index) => (
-          <div key={node.nodeId} className="flex flex-col items-center">
-            <PlaybookNodeCard node={node} />
-            {index < spine.length - 1 && (
-              <Connector label={labelForEdge(node.nodeId, spine[index + 1].nodeId)} />
-            )}
-          </div>
-        ))}
-      </div>
-
-      {/* Branches — ready and not-ready fan out from the gate. */}
-      {(readyLane.length > 0 || notReadyLane.length > 0) && (
-        <div className="mt-2 w-full flex flex-col sm:flex-row gap-8 justify-center">
-          <Lane title={LANE_LABELS.ready} laneNodes={readyLane} accent="text-emerald-400" />
-          <Lane title={LANE_LABELS.not_ready} laneNodes={notReadyLane} accent="text-amber-400" />
+        <div className="flex flex-col items-center">
+          {spine.map((node, index) => (
+            <div key={node.nodeId} className="flex flex-col items-center">
+              <PlaybookNodeCard node={node} muted={isMuted(node)} />
+              {index < spine.length - 1 && (
+                <Connector label={labelForEdge(node.nodeId, spine[index + 1].nodeId)} />
+              )}
+            </div>
+          ))}
         </div>
-      )}
+
+        {(readyLane.length > 0 || notReadyLane.length > 0) && (
+          <div className="mt-2 w-full flex flex-col sm:flex-row gap-8 justify-center">
+            <Lane title={LANE_LABELS.ready} laneNodes={readyLane} accent="text-emerald-400" />
+            <Lane title={LANE_LABELS.not_ready} laneNodes={notReadyLane} accent="text-amber-400" />
+          </div>
+        )}
+      </div>
     </div>
   );
 }
@@ -167,7 +337,10 @@ export function PlaybookComposer({
   const [name, setName] = useState(initial?.name ?? '');
   const [trigger, setTrigger] = useState(initial?.trigger ?? '');
   const [description, setDescription] = useState(initial?.description ?? '');
-  const [steps, setSteps] = useState<string[]>(initial?.workerAgentIds ?? []);
+  const [steps, setSteps] = useState<WorkflowStepInput[]>(() => {
+    if (initial?.steps?.length) return initial.steps;
+    return (initial?.workerAgentIds ?? []).map((id) => ({ kind: 'agent' as const, label: '', agentId: id }));
+  });
   const [draft, setDraft] = useState<Playbook | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [isBusy, setIsBusy] = useState(false);
@@ -191,7 +364,16 @@ export function PlaybookComposer({
     if (typeof data.name === 'string') setName(data.name);
     if (typeof data.trigger === 'string') setTrigger(data.trigger);
     if (typeof data.description === 'string') setDescription(data.description);
-    if (Array.isArray(data.steps)) setSteps(data.steps.filter((step): step is string => typeof step === 'string'));
+    if (Array.isArray(data.steps)) {
+      const mapped: WorkflowStepInput[] = data.steps
+        .map((s: unknown): WorkflowStepInput | null => {
+          if (typeof s === 'string') return { kind: 'agent', label: '', agentId: s };
+          if (s && typeof s === 'object' && 'kind' in s) return s as WorkflowStepInput;
+          return null;
+        })
+        .filter((s): s is WorkflowStepInput => s !== null);
+      setSteps(mapped);
+    }
     // A fresh draft invalidates any previously generated preview below.
     setDraft(null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -199,7 +381,13 @@ export function PlaybookComposer({
 
   const inputClass =
     'w-full px-3 py-2 rounded-lg text-sm bg-gray-800 border border-gray-700 text-gray-100 focus:outline-none focus:ring-2 focus:ring-cyan-500';
-  const draftInput = (): PlaybookDraftInput => ({ name: name.trim(), trigger: trigger.trim(), description, workerAgentIds: steps });
+  const draftInput = (): PlaybookDraftInput => ({
+    name: name.trim(),
+    trigger: trigger.trim(),
+    description,
+    workerAgentIds: steps.filter((s) => s.kind === 'agent').map((s) => s.agentId!).filter(Boolean),
+    steps,
+  });
   const workerName = (agentId: string) => workers.find((w) => w.agentId === agentId)?.name ?? agentId;
 
   async function handlePreview() {
@@ -251,37 +439,92 @@ export function PlaybookComposer({
         <textarea className={inputClass} rows={2} value={description} onChange={(e) => changeSpec(() => setDescription(e.target.value))} />
       </label>
 
-      {/* Ordered worker steps */}
+      {/* Ordered workflow steps */}
       <div>
-        <span className="text-[11px] uppercase tracking-wider text-gray-500">Steps (worker agents, in order)</span>
+        <span className="text-[11px] uppercase tracking-wider text-gray-500">Steps (in order)</span>
         <div className="mt-1 space-y-1.5">
-          {steps.map((agentId, index) => (
-            <div key={`${agentId}-${index}`} className="flex items-center gap-2 text-sm">
-              <span className="text-gray-500 w-5">{index + 1}.</span>
-              <span className="flex-1 text-gray-200">{workerName(agentId)}</span>
+          {steps.map((step, index) => (
+            <div key={`${step.kind}-${step.agentId ?? ''}-${index}`} className="flex items-center gap-2 text-sm">
+              <span className="text-gray-500 w-5 shrink-0">{index + 1}.</span>
+              {step.kind === 'agent' ? (
+                <span className="flex-1 text-gray-200">{workerName(step.agentId ?? '')}</span>
+              ) : (
+                <input
+                  className="flex-1 bg-transparent border-b border-gray-700 text-gray-200 text-sm focus:outline-none focus:border-cyan-500 placeholder:text-gray-600"
+                  placeholder={
+                    step.kind === 'connector' ? 'e.g. Create Jira Defect…' :
+                    step.kind === 'function'  ? 'e.g. Run test suite…' :
+                    step.kind === 'watcher'   ? 'e.g. Await GitHub webhook…' :
+                    'e.g. Manager approval…'
+                  }
+                  value={step.label}
+                  onChange={(e) =>
+                    changeSpec(() => setSteps((prev) => prev.map((s, i) => i === index ? { ...s, label: e.target.value } : s)))
+                  }
+                />
+              )}
+              <span className={`text-[10px] uppercase tracking-wider px-1.5 py-0.5 rounded shrink-0 ${
+                step.kind === 'agent'     ? 'text-cyan-400/60 bg-cyan-400/10' :
+                step.kind === 'function'  ? 'text-emerald-400/60 bg-emerald-400/10' :
+                step.kind === 'connector' ? 'text-violet-400/60 bg-violet-400/10' :
+                step.kind === 'watcher'   ? 'text-orange-400/60 bg-orange-400/10' :
+                'text-blue-400/60 bg-blue-400/10'
+              }`}>
+                {step.kind === 'hitl_gate' ? 'HITL' : step.kind}
+              </span>
               <button
                 onClick={() => changeSpec(() => setSteps((prev) => prev.filter((_, i) => i !== index)))}
-                className="text-xs text-rose-300 hover:text-rose-200"
+                className="text-xs text-rose-300 hover:text-rose-200 shrink-0"
               >
                 remove
               </button>
             </div>
           ))}
-          {steps.length === 0 && <p className="text-xs text-gray-500">No steps yet — add a worker below.</p>}
+          {steps.length === 0 && <p className="text-xs text-gray-500">No steps yet — add one below.</p>}
         </div>
-        <select
-          className={`${inputClass} mt-2`}
-          value=""
-          onChange={(e) => {
-            const agentId = e.target.value;
-            if (agentId) changeSpec(() => setSteps((prev) => [...prev, agentId]));
-          }}
-        >
-          <option value="">+ Add a worker step…</option>
-          {workers.map((worker) => (
-            <option key={worker.agentId} value={worker.agentId}>{worker.name}</option>
-          ))}
-        </select>
+        <div className="flex flex-wrap gap-2 mt-2">
+          <select
+            className={`flex-1 min-w-[12rem] ${inputClass}`}
+            value=""
+            onChange={(e) => {
+              const agentId = e.target.value;
+              if (agentId) changeSpec(() => setSteps((prev) => [...prev, { kind: 'agent', label: '', agentId }]));
+            }}
+          >
+            <option value="">+ Add worker step…</option>
+            {workers.map((worker) => (
+              <option key={worker.agentId} value={worker.agentId}>{worker.name}</option>
+            ))}
+          </select>
+          <button
+            type="button"
+            onClick={() => changeSpec(() => setSteps((prev) => [...prev, { kind: 'function', label: '' }]))}
+            className="px-3 py-2 rounded-lg text-xs bg-emerald-500/10 border border-emerald-500/30 text-emerald-300 hover:bg-emerald-500/20 whitespace-nowrap"
+          >
+            + Function
+          </button>
+          <button
+            type="button"
+            onClick={() => changeSpec(() => setSteps((prev) => [...prev, { kind: 'connector', label: '' }]))}
+            className="px-3 py-2 rounded-lg text-xs bg-violet-500/10 border border-violet-500/30 text-violet-300 hover:bg-violet-500/20 whitespace-nowrap"
+          >
+            + Connector
+          </button>
+          <button
+            type="button"
+            onClick={() => changeSpec(() => setSteps((prev) => [...prev, { kind: 'hitl_gate', label: '' }]))}
+            className="px-3 py-2 rounded-lg text-xs bg-blue-500/10 border border-blue-500/30 text-blue-300 hover:bg-blue-500/20 whitespace-nowrap"
+          >
+            + HITL gate
+          </button>
+          <button
+            type="button"
+            onClick={() => changeSpec(() => setSteps((prev) => [...prev, { kind: 'watcher', label: '' }]))}
+            className="px-3 py-2 rounded-lg text-xs bg-orange-500/10 border border-orange-400/30 text-orange-300 hover:bg-orange-500/20 whitespace-nowrap"
+          >
+            + Watcher
+          </button>
+        </div>
       </div>
 
       {error && <div className="bg-rose-400/10 border border-rose-400/30 text-rose-400 px-3 py-2 rounded-lg text-sm">{error}</div>}

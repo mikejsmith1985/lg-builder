@@ -41,6 +41,10 @@ SUPPORTED_PLAYBOOK_SOURCES = frozenset({PLAYBOOK_SOURCE_BUILTIN, PLAYBOOK_SOURCE
 NODE_KIND_AGENT = "agent"
 NODE_KIND_GATE = "gate"
 NODE_KIND_TERMINAL = "terminal"
+NODE_KIND_CONNECTOR = "connector"   # external-system action step (Jira create, SNow writeback, etc.)
+NODE_KIND_HITL_GATE = "hitl_gate"  # human-in-the-loop pause that requires explicit approval
+NODE_KIND_FUNCTION = "function"    # deterministic step, no model reasoning (run tests, deploy, etc.)
+NODE_KIND_WATCHER = "watcher"      # passive external-event listener (webhook receiver, poller, etc.)
 
 # Lanes group nodes for layout: the fixed spine, then the two post-validation branches.
 LANE_SPINE = "spine"

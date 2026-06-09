@@ -1526,11 +1526,22 @@ class AgentTestResponse(BaseModel):
     reason: str | None = Field(None, description="Why the agent could not be run offline, when ran is False.")
 
 
+class WorkflowStepModel(BaseModel):
+    """One step in a workflow draft spec — agent, connector action, or HITL gate."""
+
+    kind: str = Field(..., description="Step type: agent | connector | hitl_gate")
+    label: str = Field(..., min_length=1, description="Display label shown in the diagram.")
+    agent_id: str | None = Field(None, description="For agent steps: the registered worker agent id.")
+
+
 class PlaybookDraftRequest(BaseModel):
     """Inbound spec to generate a playbook: pick registered worker agents, in order, plus metadata.
 
     This is the entire generation surface — no code, no free-form graph. The server validates the
     steps against the registry and assembles the graph deterministically.
+
+    When ``steps`` is non-empty it takes precedence over ``worker_agent_ids`` and enables connector
+    steps and HITL gates alongside agent steps.
     """
 
     name: str = Field(..., min_length=1, description="Display name for the playbook.")
@@ -1538,6 +1549,13 @@ class PlaybookDraftRequest(BaseModel):
     description: str = Field("", description="What the playbook does.")
     worker_agent_ids: list[str] = Field(
         default_factory=list, description="Ordered list of registered worker agent ids — the steps."
+    )
+    steps: list[WorkflowStepModel] = Field(
+        default_factory=list,
+        description=(
+            "Ordered mixed-kind steps (agent / connector / hitl_gate). When present, takes precedence "
+            "over worker_agent_ids and lets the diagram show connector steps and HITL gates."
+        ),
     )
 
 

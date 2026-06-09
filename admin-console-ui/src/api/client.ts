@@ -1636,12 +1636,20 @@ export async function testAgent(
 
 /** Maps a playbook draft spec to the API's snake_case request body. */
 function mapPlaybookDraftToApi(input: PlaybookDraftInput): Record<string, unknown> {
-  return {
+  const body: Record<string, unknown> = {
     name: input.name,
     trigger: input.trigger,
     description: input.description,
     worker_agent_ids: input.workerAgentIds,
   };
+  if (input.steps && input.steps.length > 0) {
+    body.steps = input.steps.map((s) => ({
+      kind: s.kind,
+      label: s.label,
+      ...(s.agentId ? { agent_id: s.agentId } : {}),
+    }));
+  }
+  return body;
 }
 
 /** Generates + validates a draft playbook from a spec WITHOUT saving it (the preview step). */

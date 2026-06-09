@@ -4061,10 +4061,28 @@ async def get_playbook(playbook_id: str, store: StoreDep) -> PlaybookResponse:
 
 
 def _draft_playbook_from_request(request: PlaybookDraftRequest, store: AdminConsoleStore) -> Any:
-    """Build a validated draft playbook from a spec, composing only from registered worker agents.
+    """Build a validated draft playbook from a spec.
+
+    When ``request.steps`` is provided, routes to ``build_workflow_from_steps`` which supports
+    mixed agent/connector/hitl_gate nodes. Falls back to ``build_linear_playbook`` (agent-only)
+    when only ``worker_agent_ids`` is supplied.
 
     Raises ValueError (surfaced as 422) when the spec references unknown or non-worker agents.
     """
+    if request.steps:
+        from playbook_builder import WorkflowStep, build_workflow_from_steps
+        from playbook_registry import LANE_SPINE
+        workflow_steps = [
+            WorkflowStep(kind=s.kind, label=s.label, agent_id=s.agent_id, lane=LANE_SPINE)
+            for s in request.steps
+        ]
+        return build_workflow_from_steps(
+            name=request.name,
+            trigger=request.trigger,
+            description=request.description,
+            steps=workflow_steps,
+            agents=store.list_agent_records(),
+        )
     return build_linear_playbook(
         name=request.name,
         trigger=request.trigger,

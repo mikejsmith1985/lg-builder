@@ -581,7 +581,7 @@ export interface PipelineWorkItem {
 export interface PlaybookNode {
   nodeId: string;
   label: string;
-  kind: 'agent' | 'gate' | 'terminal';
+  kind: 'agent' | 'gate' | 'terminal' | 'connector' | 'hitl_gate' | 'function' | 'watcher';
   lane: 'spine' | 'ready' | 'not_ready';
   agentId: string | null;
 }
@@ -659,12 +659,21 @@ export interface AgentTestResult {
   reason: string | null;
 }
 
-/** A spec to draft/create a playbook: ordered worker steps + metadata (the generation surface). */
+/** One step in a workflow draft spec — agent, connector, function, hitl gate, or watcher. */
+export interface WorkflowStepInput {
+  kind: 'agent' | 'connector' | 'hitl_gate' | 'function' | 'watcher';
+  label: string;
+  agentId?: string;
+}
+
+/** A spec to draft/create a playbook: ordered steps + metadata (the generation surface). */
 export interface PlaybookDraftInput {
   name: string;
   trigger: string;
   description: string;
   workerAgentIds: string[];
+  /** Mixed-kind steps (agent / connector / hitl_gate). Takes precedence over workerAgentIds when set. */
+  steps?: WorkflowStepInput[];
 }
 
 /** The outcome of one playbook step in a run trace. */
