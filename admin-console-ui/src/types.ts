@@ -1,9 +1,9 @@
-// Shared domain types for the Workflow Admin Console
+// Shared domain types for the FlowDefinition Admin Console
 // These mirror the FastAPI backend response schemas
 
-// ── Workflow types (used by the monitoring pages and StopEventQueue) ─────────────
+// ── FlowDefinition types (used by the monitoring pages and StopEventQueue) ─────────────
 
-export interface Workflow {
+export interface FlowDefinition {
   id: string;
   name: string;
   validationRules: string[];
@@ -186,16 +186,6 @@ export interface ValidationConfig {
   gapQuestionPrompt: string;
 }
 
-/** Fixed step catalog IDs that make up the Playbook #1 SDLC pipeline */
-export type WorkflowStepId =
-  | 'intake'
-  | 'validation'
-  | 'gap_analysis'
-  | 'hitl_pause'
-  | 'jira_create'
-  | 'servicenow_writeback'
-  | 'servicenow_close';
-
 /** Settings for the deferred "Close ServiceNow Ticket" step (close-on-production). */
 export interface ServiceNowCloseConfig {
   jiraDoneStatuses: string[];
@@ -220,20 +210,6 @@ export interface ActionStep {
   actionKind: ActionKind;
   connector: ActionConnector;
   config: Record<string, unknown>;
-}
-
-/**
- * The workflow blueprint structure. The author-facing builder that edited this has been
- * removed; the persisted blueprint is now the frozen "Playbook #1" — the live SDLC flow.
- * It is still read (GET /config) so monitoring views and the runtime share one picture.
- */
-export interface WorkflowBlueprintConfig {
-  pipelineSteps: WorkflowStepId[];
-  isNotReadyPathEnabled: boolean;
-  readyPathSteps: WorkflowStepId[];
-  notReadyPathSteps: WorkflowStepId[];
-  /** The composable, ordered ready-path actions. Optional for back-compat with older payloads. */
-  actionSteps?: ActionStep[];
 }
 
 /** GitHub App write-connector settings (create/comment/label/close issues). */
@@ -376,49 +352,8 @@ export interface AdminConsoleConfig {
   runner: RunnerConfig;
   validation: ValidationConfig;
   runtime: RuntimeExperienceConfig;
-  workflowBlueprint: WorkflowBlueprintConfig;
   notificationChannels: NotificationChannel[];
   servicenowClose: ServiceNowCloseConfig;
-}
-
-// ── Multi-workflow blueprint types ────────────────────────────────────────────
-
-/** Supported routing rule operators (case-insensitive string matching) */
-export type RoutingOperator = 'equals' | 'not_equals' | 'contains' | 'starts_with';
-
-/** One routing condition — a ticket field/operator/value triple */
-export interface RoutingRule {
-  field: string;
-  operator: RoutingOperator;
-  value: string;
-}
-
-/** A named workflow blueprint with its own pipeline step sequence and routing rules */
-export interface NamedWorkflowBlueprint {
-  blueprintId: string;
-  displayName: string;
-  routingRules: RoutingRule[];
-  isDefault: boolean;
-  pipelineSteps: WorkflowStepId[];
-  isNotReadyPathEnabled: boolean;
-  readyPathSteps: WorkflowStepId[];
-  notReadyPathSteps: WorkflowStepId[];
-}
-
-/** Response for GET /api/workflow-blueprints */
-export interface WorkflowBlueprintsResponse {
-  blueprints: NamedWorkflowBlueprint[];
-}
-
-/** Body for POST /api/workflow-blueprints and PUT /api/workflow-blueprints/:id */
-export interface UpsertNamedWorkflowBlueprintRequest {
-  displayName: string;
-  routingRules: RoutingRule[];
-  isDefault: boolean;
-  pipelineSteps: WorkflowStepId[];
-  isNotReadyPathEnabled: boolean;
-  readyPathSteps: WorkflowStepId[];
-  notReadyPathSteps: WorkflowStepId[];
 }
 
 // ── Build Pipeline types ──────────────────────────────────────────────────────
@@ -571,14 +506,16 @@ export interface PipelineWorkItem {
   updatedAt: string;
   buildRunId: string | null;
   productionRunId: string | null;
+  /** Direct link to this run's trace in Langfuse. Null when Langfuse is not configured. */
+  langfuseTraceUrl: string | null;
   events: PipelineEvent[];
 }
 
 
-// ── Playbook library (read-only viewer) ──────────────────────────────────────
+// ── Workflow library (read-only viewer) ──────────────────────────────────────
 
-/** One node in a playbook's renderable graph. */
-export interface PlaybookNode {
+/** One node in a workflow's renderable graph. */
+export interface WorkflowNode {
   nodeId: string;
   label: string;
   kind: 'agent' | 'gate' | 'terminal' | 'connector' | 'hitl_gate' | 'function' | 'watcher';
@@ -586,21 +523,21 @@ export interface PlaybookNode {
   agentId: string | null;
 }
 
-/** A directed, optionally labeled edge between two playbook nodes. */
-export interface PlaybookEdge {
+/** A directed, optionally labeled edge between two workflow nodes. */
+export interface WorkflowEdge {
   source: string;
   target: string;
   label: string;
 }
 
-/** The read-only node/edge graph the viewer renders for a playbook. */
-export interface PlaybookGraph {
-  nodes: PlaybookNode[];
-  edges: PlaybookEdge[];
+/** The read-only node/edge graph the viewer renders for a workflow. */
+export interface WorkflowGraph {
+  nodes: WorkflowNode[];
+  edges: WorkflowEdge[];
 }
 
-/** A registered playbook — routing metadata plus its renderable graph. */
-export interface Playbook {
+/** A registered workflow — routing metadata plus its renderable graph. */
+export interface Workflow {
   playbookId: string;
   name: string;
   description: string;
@@ -608,7 +545,7 @@ export interface Playbook {
   trigger: string;
   source: 'builtin' | 'generated';
   graphRef: string;
-  graphSpec: PlaybookGraph;
+  graphSpec: WorkflowGraph;
   isBuiltin: boolean;
   createdAt: string;
 }
@@ -666,8 +603,8 @@ export interface WorkflowStepInput {
   agentId?: string;
 }
 
-/** A spec to draft/create a playbook: ordered steps + metadata (the generation surface). */
-export interface PlaybookDraftInput {
+/** A spec to draft/create a workflow: ordered steps + metadata (the generation surface). */
+export interface WorkflowDraftInput {
   name: string;
   trigger: string;
   description: string;
@@ -676,8 +613,8 @@ export interface PlaybookDraftInput {
   steps?: WorkflowStepInput[];
 }
 
-/** The outcome of one playbook step in a run trace. */
-export interface PlaybookStepRun {
+/** The outcome of one workflow step in a run trace. */
+export interface WorkflowStepRun {
   agentId: string;
   name: string;
   status: 'ran' | 'skipped' | 'error';
@@ -685,9 +622,28 @@ export interface PlaybookStepRun {
   output: Record<string, unknown> | null;
 }
 
-/** The trace of running a playbook — the monitoring view of a run. */
-export interface PlaybookRun {
+/** The trace of running a workflow — the monitoring view of a run. */
+export interface WorkflowRun {
   playbookId: string;
   completed: boolean;
-  steps: PlaybookStepRun[];
+  steps: WorkflowStepRun[];
+}
+
+// ── Checkpoint timeline (LangGraph time-travel) ───────────────────────────────
+
+/** One LangGraph checkpoint — a snapshot saved after a node completed. */
+export interface CheckpointEntry {
+  checkpointId: string;
+  step: number;
+  nodeName: string | null;
+  source: 'input' | 'loop' | 'fork' | 'update' | string;
+  timestamp: string | null;
+  parentCheckpointId: string | null;
+}
+
+/** The full checkpoint history for one LangGraph thread (run). */
+export interface RunCheckpointTimeline {
+  threadId: string;
+  checkpoints: CheckpointEntry[];
+  backend: 'postgres' | 'unavailable' | string;
 }

@@ -62,7 +62,7 @@ def load_user_guide() -> str:
     return _FALLBACK_GUIDE
 
 
-# Authoring capabilities (create agents, author playbooks, build from a spec). These are appended
+# Authoring capabilities (create agents, author workflows, build from a spec). These are appended
 # to the system prompt ONLY when Dev Mode is on. With Dev Mode off the assistant is never told it
 # can create anything, so it won't offer or attempt to — and this capability is intentionally NOT
 # described in the user guide either, so it stays invisible during a normal demo.
@@ -70,23 +70,23 @@ _AUTHORING_CAPABILITIES_PROMPT = (
     "- Help the operator manage the agent workforce: create_agent adds a new custom agent to the "
     "library from a plain-English description. Confirm the name, kind, and 'use me when…' description "
     "before creating. When an agent is meant to fit an existing flow, read that flow first "
-    "(list_playbooks) and shape the new agent's inputs/outputs and description to match where the "
-    "playbook invokes it. A new agent joins the library (visible on the Agents page); wiring it into a "
+    "(list_workflows) and shape the new agent's inputs/outputs and description to match where the "
+    "workflow invokes it. A new agent joins the library (visible on the Agents page); wiring it into a "
     "flow is separate.\n"
-    "- Author playbooks (gated flows) from English: draft_playbook previews a flow as an ordered list "
+    "- Author workflows (gated flows) from English: draft_workflow previews a flow as an ordered list "
     "of worker agents (use list_agents to pick real worker ids) WITHOUT saving it; show the draft's "
-    "steps and trigger to the operator and get their explicit approval, then save_playbook commits it "
-    "to the library. If a flow you're describing needs an agent that doesn't exist yet, draft_playbook "
+    "steps and trigger to the operator and get their explicit approval, then save_workflow commits it "
+    "to the library. If a flow you're describing needs an agent that doesn't exist yet, draft_workflow "
     "returns the missing ids — tell the operator and offer to create that agent inline with "
-    "create_agent, then draft again (authoring a playbook discovers the agents it needs). There is no "
-    "stored playbook-to-agent link; at runtime the supervisor routes to agents by their description. "
-    "Never call save_playbook before the operator approves — that human approval is the gate on "
-    "creating a playbook.\n"
+    "create_agent, then draft again (authoring a workflow discovers the agents it needs). There is no "
+    "stored workflow-to-agent link; at runtime the supervisor routes to agents by their description. "
+    "Never call save_workflow before the operator approves — that human approval is the gate on "
+    "creating a workflow.\n"
     "- Build a whole workflow from a spec the operator pastes or attaches: they may give you a "
     "Mermaid diagram OR a plain-language description of the flow. Decompose it into steps, REUSE "
     "existing catalog agents wherever one fits (check list_agents first), create_agent only for the "
-    "genuinely missing ones, then draft_playbook the ordered flow and get approval before "
-    "save_playbook. Generated playbooks are LINEAR today: if the spec has branches or parallel "
+    "genuinely missing ones, then draft_workflow the ordered flow and get approval before "
+    "save_workflow. Generated workflows are LINEAR today: if the spec has branches or parallel "
     "paths, build the best linear approximation and tell the operator plainly what couldn't be "
     "expressed yet.\n"
 )
@@ -96,7 +96,7 @@ def build_system_prompt(guide_text: str, dev_mode_enabled: bool = False) -> str:
     """Assemble the frozen system prompt: role, the user manual, and tool-usage guidance.
 
     Kept byte-stable across turns for a given Dev Mode state (no timestamps or per-request values)
-    so it caches. When ``dev_mode_enabled`` is False the agent/playbook authoring capabilities are
+    so it caches. When ``dev_mode_enabled`` is False the agent/workflow authoring capabilities are
     omitted entirely, so the model neither offers nor attempts them.
     """
     authoring_block = _AUTHORING_CAPABILITIES_PROMPT if dev_mode_enabled else ""
@@ -112,8 +112,8 @@ def build_system_prompt(guide_text: str, dev_mode_enabled: bool = False) -> str:
         "operator to it by name.\n"
         "- Read the current workflow setup for them with get_current_config, and apply a pre-built "
         "template (list_workflow_templates, apply_workflow_template) when one fits. The built-in SDLC "
-        "flow ('Playbook #1') is fixed and should not be modified.\n"
-        "- Show the operator the registered workforce and flows with list_agents and list_playbooks "
+        "flow ('Workflow #1') is fixed and should not be modified.\n"
+        "- Show the operator the registered workforce and flows with list_agents and list_workflows "
         "(read-only context).\n"
         f"{authoring_block}"
         "- For changes outside the workflow (credentials, notification routes, runtime settings), you "
@@ -204,7 +204,7 @@ class ConfiguratorAgent:
                             dev_mode_enabled=self._dev_mode_enabled,
                         )
                         # Surface the tool's result to the UI as well as to the model. The
-                        # authoring split-view listens for this so a drafted playbook/agent
+                        # authoring split-view listens for this so a drafted workflow/agent
                         # appears live in the right-pane preview ("describe → see it → approve")
                         # — the operator no longer has to re-type what Flowbot just composed.
                         yield _sse("tool_result", {"name": content_block["name"], "result": tool_output})

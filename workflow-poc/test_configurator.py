@@ -222,18 +222,18 @@ def test_create_agent_tool_rejects_bad_kind():
     assert "Invalid kind" in result
 
 
-# ── Playbook-authoring tools (draft → approve → save) ──────────────────────────
+# ── Workflow-authoring tools (draft → approve → save) ──────────────────────────
 
 
 def test_draft_playbook_tool_previews_without_saving():
     """GIVEN worker steps WHEN drafting via the tool THEN steps are returned and nothing is saved."""
-    from configurator_tools import TOOL_DRAFT_PLAYBOOK
+    from configurator_tools import TOOL_DRAFT_WORKFLOW
 
     store = _temp_store()
-    before = len(store.list_playbooks())
+    before = len(store.list_workflows())
     result = json.loads(
         execute_configurator_tool(
-            TOOL_DRAFT_PLAYBOOK,
+            TOOL_DRAFT_WORKFLOW,
             {"name": "Triage", "trigger": "Run me for triage.", "worker_agent_ids": ["worker_intake", "worker_validator"]},
             store,
             dev_mode_enabled=True,
@@ -241,33 +241,33 @@ def test_draft_playbook_tool_previews_without_saving():
     )
     assert result["draft"] is True and result["saved"] is False
     assert result["steps"] == ["worker_intake", "worker_validator"]
-    assert len(store.list_playbooks()) == before  # HITL gate: draft does not persist
+    assert len(store.list_workflows()) == before  # HITL gate: draft does not persist
 
 
 def test_save_playbook_tool_persists_after_approval():
-    """GIVEN an approved spec WHEN saving via the tool THEN the playbook joins the library."""
-    from configurator_tools import TOOL_SAVE_PLAYBOOK
+    """GIVEN an approved spec WHEN saving via the tool THEN the workflow joins the library."""
+    from configurator_tools import TOOL_SAVE_WORKFLOW
 
     store = _temp_store()
     result = json.loads(
         execute_configurator_tool(
-            TOOL_SAVE_PLAYBOOK,
+            TOOL_SAVE_WORKFLOW,
             {"name": "Triage", "trigger": "Run me for triage.", "worker_agent_ids": ["worker_intake"]},
             store,
             dev_mode_enabled=True,
         )
     )
     assert result["saved"] is True
-    assert store.get_playbook(result["playbook_id"]) is not None
+    assert store.get_workflow(result["playbook_id"]) is not None
 
 
 def test_draft_playbook_tool_rejects_a_watcher_step():
     """GIVEN a watcher step WHEN drafting THEN a recoverable error message is returned."""
-    from configurator_tools import TOOL_DRAFT_PLAYBOOK
+    from configurator_tools import TOOL_DRAFT_WORKFLOW
 
     store = _temp_store()
     result = execute_configurator_tool(
-        TOOL_DRAFT_PLAYBOOK,
+        TOOL_DRAFT_WORKFLOW,
         {"name": "Bad", "trigger": "run", "worker_agent_ids": ["watcher_servicenow_poller"]},
         store,
         dev_mode_enabled=True,
@@ -279,28 +279,28 @@ def test_draft_playbook_tool_rejects_a_watcher_step():
 
 
 def test_list_playbooks_tool_returns_the_library_as_context():
-    """GIVEN a seeded store WHEN listing playbooks via the tool THEN Playbook #1 + its steps return."""
-    from configurator_tools import TOOL_LIST_PLAYBOOKS
+    """GIVEN a seeded store WHEN listing workflows via the tool THEN Workflow #1 + its steps return."""
+    from configurator_tools import TOOL_LIST_WORKFLOWS
 
     store = _temp_store()
-    result = json.loads(execute_configurator_tool(TOOL_LIST_PLAYBOOKS, {}, store))
+    result = json.loads(execute_configurator_tool(TOOL_LIST_WORKFLOWS, {}, store))
     by_id = {entry["playbook_id"]: entry for entry in result}
     assert "playbook_1_sdlc" in by_id
-    assert "worker_intake" in by_id["playbook_1_sdlc"]["steps"]  # Flowbot can see a playbook's agents
+    assert "worker_intake" in by_id["playbook_1_sdlc"]["steps"]  # Flowbot can see a workflow's agents
 
 
 def test_draft_playbook_gap_detection_surfaces_missing_agents():
     """GIVEN a step that references a non-existent agent THEN the gap is surfaced (not a flat reject).
 
-    This is the cross-reference: authoring a playbook discovers the agents it needs, so the assistant
+    This is the cross-reference: authoring a workflow discovers the agents it needs, so the assistant
     can offer to create them inline instead of just failing.
     """
-    from configurator_tools import TOOL_DRAFT_PLAYBOOK
+    from configurator_tools import TOOL_DRAFT_WORKFLOW
 
     store = _temp_store()
     result = json.loads(
         execute_configurator_tool(
-            TOOL_DRAFT_PLAYBOOK,
+            TOOL_DRAFT_WORKFLOW,
             {"name": "DoD flow", "trigger": "run me", "worker_agent_ids": ["worker_validator", "worker_dod_gate"]},
             store,
             dev_mode_enabled=True,
@@ -309,7 +309,7 @@ def test_draft_playbook_gap_detection_surfaces_missing_agents():
     assert result["draft"] is False
     assert result["missing_agents"] == ["worker_dod_gate"]
     # Nothing was saved.
-    assert all(p.playbook_id != "DoD flow" for p in store.list_playbooks())
+    assert all(p.playbook_id != "DoD flow" for p in store.list_workflows())
 
 
 # ── Dev Mode gating (authoring is hidden unless Dev Mode is on) ─────────────────
@@ -317,19 +317,19 @@ def test_draft_playbook_gap_detection_surfaces_missing_agents():
 
 def test_authoring_tools_withheld_from_model_when_dev_mode_off():
     """GIVEN Dev Mode off WHEN building the advertised tool list THEN the authoring tools are absent
-    (so the model never learns it can create agents/playbooks), and present when Dev Mode is on."""
+    (so the model never learns it can create agents/workflows), and present when Dev Mode is on."""
     from configurator_tools import (
         get_configurator_tools,
         TOOL_CREATE_AGENT,
-        TOOL_DRAFT_PLAYBOOK,
-        TOOL_SAVE_PLAYBOOK,
+        TOOL_DRAFT_WORKFLOW,
+        TOOL_SAVE_WORKFLOW,
         TOOL_LIST_AGENTS,
     )
 
     off_names = {tool["name"] for tool in get_configurator_tools(False)}
     on_names = {tool["name"] for tool in get_configurator_tools(True)}
 
-    for gated in (TOOL_CREATE_AGENT, TOOL_DRAFT_PLAYBOOK, TOOL_SAVE_PLAYBOOK):
+    for gated in (TOOL_CREATE_AGENT, TOOL_DRAFT_WORKFLOW, TOOL_SAVE_WORKFLOW):
         assert gated not in off_names
         assert gated in on_names
     # Read-only tools remain available regardless.
@@ -354,10 +354,10 @@ def test_execute_authoring_tool_refused_when_dev_mode_off():
 
 def test_system_prompt_omits_authoring_when_dev_mode_off():
     """GIVEN Dev Mode off WHEN building the prompt THEN the authoring guidance is absent so the model
-    won't offer to create agents/playbooks; present when on."""
+    won't offer to create agents/workflows; present when on."""
     off_prompt = build_system_prompt("GUIDE TEXT")  # default: off
     on_prompt = build_system_prompt("GUIDE TEXT", dev_mode_enabled=True)
     assert "create_agent" not in off_prompt
-    assert "draft_playbook" not in off_prompt
+    assert "draft_workflow" not in off_prompt
     assert "create_agent" in on_prompt
-    assert "draft_playbook" in on_prompt
+    assert "draft_workflow" in on_prompt

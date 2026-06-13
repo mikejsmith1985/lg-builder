@@ -1,8 +1,8 @@
-// Observability page — shows Langfuse connection status, HITL review metrics, and recent decision history
-import React, { useEffect, useState } from 'react';
+// Observability page — pipeline health, HITL metrics, and LangGraph checkpoint timeline
+import React, { useEffect, useState, useCallback } from 'react';
 import { Link } from 'react-router-dom';
-import { getLangfuseConfig, getStopEvents, getPipelineWorkItems } from '../api/client';
-import type { LangfuseConfig, PipelineWorkItem, StopEvent } from '../types';
+import { getLangfuseConfig, getStopEvents, getPipelineWorkItems, fetchRunCheckpoints } from '../api/client';
+import type { LangfuseConfig, PipelineWorkItem, StopEvent, RunCheckpointTimeline, CheckpointEntry } from '../types';
 
 // Pipeline statuses that count as "in flight" (work actively moving, not finished or errored).
 const PIPELINE_ACTIVE_STATUSES = ['intake', 'pending_hitl', 'building', 'deploying'];
@@ -159,6 +159,189 @@ function LangfuseStatusCard({ config, isLoading }: LangfuseStatusCardProps) {
   );
 }
 
+// ── Checkpoint Timeline sub-components ────────────────────────────────────
+
+const SOURCE_LABELS: Record<string, string> = {
+  input: 'Input',
+  loop: 'Node completed',
+  fork: 'Fork',
+  update: 'State update',
+};
+
+const SOURCE_COLOR: Record<string, string> = {
+  input: 'bg-indigo-400/10 text-indigo-400 border-indigo-400/30',
+  loop: 'bg-emerald-400/10 text-emerald-400 border-emerald-400/30',
+  fork: 'bg-amber-400/10 text-amber-400 border-amber-400/30',
+  update: 'bg-cyan-400/10 text-cyan-400 border-cyan-400/30',
+};
+
+function CheckpointRow({ entry, isLast }: { entry: CheckpointEntry; isLast: boolean }) {
+  const sourceLabel = SOURCE_LABELS[entry.source] ?? entry.source;
+  const sourceColor = SOURCE_COLOR[entry.source] ?? 'bg-gray-400/10 text-gray-400 border-gray-400/30';
+  const time = entry.timestamp ? new Date(entry.timestamp).toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', second: '2-digit' }) : null;
+
+  return (
+    <div className="flex gap-3">
+      <div className="flex flex-col items-center">
+        <div className="w-2.5 h-2.5 rounded-full bg-cyan-500 mt-1 shrink-0" />
+        {!isLast && <div className="w-px flex-1 bg-gray-200 dark:bg-gray-800 mt-1" />}
+      </div>
+      <div className="pb-4 min-w-0 flex-1">
+        <div className="flex items-center gap-2 flex-wrap">
+          <span className="text-xs font-mono text-gray-500 dark:text-gray-500 tabular-nums w-5 text-right shrink-0">
+            {entry.step}
+          </span>
+          <span className="text-sm font-medium text-gray-900 dark:text-gray-100 truncate">
+            {entry.nodeName ?? '—'}
+          </span>
+          <span className={`inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-medium border ${sourceColor}`}>
+            {sourceLabel}
+          </span>
+          {time && (
+            <span className="text-xs text-gray-400 tabular-nums ml-auto shrink-0">{time}</span>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+type PhaseKey = 'intake' | 'build' | 'production';
+
+interface CheckpointTimelineSectionProps {
+  pipelineItems: PipelineWorkItem[];
+}
+
+function CheckpointTimelineSection({ pipelineItems }: CheckpointTimelineSectionProps) {
+  const [selectedTicketId, setSelectedTicketId] = useState<string>('');
+  const [selectedPhase, setSelectedPhase] = useState<PhaseKey>('intake');
+  const [timeline, setTimeline] = useState<RunCheckpointTimeline | null>(null);
+  const [isLoadingTimeline, setIsLoadingTimeline] = useState(false);
+  const [timelineError, setTimelineError] = useState<string | null>(null);
+
+  const selectedItem = pipelineItems.find((i) => i.ticketId === selectedTicketId) ?? null;
+
+  const availablePhases: PhaseKey[] = selectedItem
+    ? (['intake', ...(selectedItem.buildRunId ? ['build' as PhaseKey] : []), ...(selectedItem.productionRunId ? ['production' as PhaseKey] : [])])
+    : [];
+
+  const threadIdForPhase = useCallback((item: PipelineWorkItem, phase: PhaseKey): string | null => {
+    if (phase === 'intake') return item.ticketId;
+    if (phase === 'build') return item.buildRunId;
+    if (phase === 'production') return item.productionRunId;
+    return null;
+  }, []);
+
+  useEffect(() => {
+    if (!selectedItem) return;
+    if (!availablePhases.includes(selectedPhase) && availablePhases.length > 0) {
+      setSelectedPhase(availablePhases[0]);
+    }
+  }, [selectedTicketId]);
+
+  useEffect(() => {
+    if (!selectedItem) { setTimeline(null); return; }
+    const threadId = threadIdForPhase(selectedItem, selectedPhase);
+    if (!threadId) { setTimeline(null); return; }
+
+    setIsLoadingTimeline(true);
+    setTimelineError(null);
+    fetchRunCheckpoints(threadId)
+      .then(setTimeline)
+      .catch((err) => setTimelineError(err instanceof Error ? err.message : 'Failed to load checkpoints'))
+      .finally(() => setIsLoadingTimeline(false));
+  }, [selectedTicketId, selectedPhase, selectedItem, threadIdForPhase]);
+
+  const PHASE_LABELS: Record<PhaseKey, string> = { intake: 'Intake', build: 'Build', production: 'Production' };
+
+  return (
+    <section>
+      <div className="flex items-center justify-between mb-3">
+        <h2 className="text-xs font-medium text-gray-400 uppercase tracking-wider">
+          Checkpoint Timeline
+        </h2>
+        {timeline?.backend === 'unavailable' && (
+          <span className="text-xs text-amber-400">Postgres checkpointer required</span>
+        )}
+      </div>
+
+      <div className="bg-white dark:bg-gray-900 rounded-xl border border-gray-200 dark:border-gray-800 p-5 shadow-lg shadow-black/20 space-y-4">
+        {/* Run + phase selectors */}
+        <div className="flex flex-wrap gap-3 items-end">
+          <div className="flex-1 min-w-[180px]">
+            <label className="block text-xs text-gray-400 mb-1">Run</label>
+            <select
+              value={selectedTicketId}
+              onChange={(e) => { setSelectedTicketId(e.target.value); }}
+              className="w-full text-sm bg-gray-50 dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-lg px-3 py-2 text-gray-900 dark:text-gray-100 focus:outline-none focus:ring-1 focus:ring-cyan-500"
+            >
+              <option value="">— Select a run —</option>
+              {pipelineItems.map((item) => (
+                <option key={item.ticketId} value={item.ticketId}>
+                  {item.ticketId} · {item.ticketTitle.slice(0, 50)}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          {availablePhases.length > 1 && (
+            <div>
+              <label className="block text-xs text-gray-400 mb-1">Phase</label>
+              <div className="flex gap-1">
+                {availablePhases.map((phase) => (
+                  <button
+                    key={phase}
+                    onClick={() => setSelectedPhase(phase)}
+                    className={[
+                      'px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors',
+                      selectedPhase === phase
+                        ? 'bg-cyan-500/10 text-cyan-400 border-cyan-500/30'
+                        : 'text-gray-500 border-gray-200 dark:border-gray-700 hover:bg-gray-100 dark:hover:bg-gray-800',
+                    ].join(' ')}
+                  >
+                    {PHASE_LABELS[phase]}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* Timeline body */}
+        {!selectedTicketId ? (
+          <p className="text-sm text-gray-400 py-4 text-center">
+            Select a run above to see its LangGraph checkpoint history.
+          </p>
+        ) : isLoadingTimeline ? (
+          <div className="py-6 text-center text-sm text-gray-400">Loading checkpoints…</div>
+        ) : timelineError ? (
+          <div className="text-sm text-rose-400 py-2">{timelineError}</div>
+        ) : !timeline || timeline.checkpoints.length === 0 ? (
+          <p className="text-sm text-gray-400 py-4 text-center">
+            {timeline?.backend === 'unavailable'
+              ? 'Checkpoint timeline requires the Postgres backend. Set LANGGRAPH_CHECKPOINTER_BACKEND=postgres.'
+              : 'No checkpoints found for this run.'}
+          </p>
+        ) : (
+          <div className="pt-1">
+            <p className="text-xs text-gray-500 mb-3">
+              {timeline.checkpoints.length} checkpoint{timeline.checkpoints.length !== 1 ? 's' : ''} ·{' '}
+              thread <span className="font-mono">{timeline.threadId}</span>
+            </p>
+            {timeline.checkpoints.map((entry, idx) => (
+              <CheckpointRow
+                key={entry.checkpointId || idx}
+                entry={entry}
+                isLast={idx === timeline.checkpoints.length - 1}
+              />
+            ))}
+          </div>
+        )}
+      </div>
+    </section>
+  );
+}
+
 // ── Main Page ─────────────────────────────────────────────────────────────
 
 export default function Observability() {
@@ -223,6 +406,8 @@ export default function Observability() {
       )}
 
       <LangfuseStatusCard config={langfuseConfig} isLoading={isLoading} />
+
+      <CheckpointTimelineSection pipelineItems={pipelineItems} />
 
       <section>
         <h2 className="text-xs font-medium text-gray-400 uppercase tracking-wider mb-3">

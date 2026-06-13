@@ -21,7 +21,7 @@ export interface ChatMessage {
 }
 
 /** Which authoring surface the split-view composer is bound to (null = not authoring). */
-export type AuthoringTarget = 'playbook' | 'agent';
+export type AuthoringTarget = 'workflow' | 'agent';
 
 /**
  * A live draft Flowbot produced via a tool, surfaced to the authoring split-view so the
@@ -206,8 +206,8 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
       return; // Non-JSON tool results (plain status strings) carry no draft.
     }
     let kind: AuthoringTarget | null = null;
-    if ((name === 'draft_playbook' || name === 'save_playbook') && (parsed.draft || parsed.saved)) {
-      kind = 'playbook';
+    if ((name === 'draft_workflow' || name === 'save_workflow') && (parsed.draft || parsed.saved)) {
+      kind = 'workflow';
     } else if (name === 'create_agent' && parsed.created_agent_id) {
       kind = 'agent';
     }

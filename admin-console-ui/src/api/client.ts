@@ -3,7 +3,7 @@
 // All config endpoints call the real API and surface errors rather than hiding them.
 import axios from 'axios';
 import type {
-  Workflow,
+  FlowDefinition,
   StopEvent,
   StopEventPayload,
   GapAnalysisResult,
@@ -18,7 +18,6 @@ import type {
   JiraFieldValueSource,
   RunnerConfig,
   ValidationConfig,
-  WorkflowBlueprintConfig,
   ActionStep,
   GitHubConfig,
   NotificationChannel,
@@ -44,23 +43,20 @@ import type {
   ServiceNowCloseConfig,
   PipelineWorkItem,
   PipelineEvent,
-  Playbook,
-  PlaybookNode,
-  PlaybookEdge,
-  PlaybookDraftInput,
-  PlaybookRun,
-  PlaybookStepRun,
+  Workflow,
+  WorkflowNode,
+  WorkflowEdge,
+  WorkflowDraftInput,
+  WorkflowRun,
+  WorkflowStepRun,
   AgentRecord,
   AgentRecordInput,
   AgentTestResult,
   CloseLoopLinkItem,
   CloseLoopLinksData,
   TriggerHeartbeatStatus,
-  NamedWorkflowBlueprint,
-  WorkflowBlueprintsResponse,
-  UpsertNamedWorkflowBlueprintRequest,
-  RoutingRule,
-  WorkflowStepId,
+  RunCheckpointTimeline,
+  CheckpointEntry,
 } from '../types';
 
 // ── Constants ──────────────────────────────────────────────────────────────
@@ -84,10 +80,10 @@ function extractApiDetailMessage(rawDetail: unknown): string | null {
 
 // ── Mock data (used only for pages that are not being rebuilt) ────────────
 
-const MOCK_WORKFLOWS: Workflow[] = [
+const MOCK_FLOW_DEFINITIONS: FlowDefinition[] = [
   {
     id: 'wf-001',
-    name: 'Incident Triage Workflow',
+    name: 'Incident Triage FlowDefinition',
     validationRules: ['priority must be set', 'assignee must be defined'],
     gapQuestions: ['What is the business impact?', 'Is this a recurring issue?'],
     createdAt: new Date(Date.now() - 86400000 * 3).toISOString(),
@@ -107,7 +103,7 @@ const MOCK_STOP_EVENTS: StopEvent[] = [
   {
     id: 'se-001',
     workflowId: 'wf-001',
-    workflowName: 'Incident Triage Workflow',
+    workflowName: 'Incident Triage FlowDefinition',
     reason: 'Missing required field: business impact assessment',
     summary: 'Questions were sent to Discord for the Product Owner to answer.',
     checkpointId: 'checkpoint-se-001',
@@ -164,7 +160,7 @@ const MOCK_STOP_EVENTS: StopEvent[] = [
   {
     id: 'se-003',
     workflowId: 'wf-001',
-    workflowName: 'Incident Triage Workflow',
+    workflowName: 'Incident Triage FlowDefinition',
     reason: 'SLA threshold exceeded without escalation',
     summary: 'The workflow paused for a Product Owner answer in Discord.',
     checkpointId: 'checkpoint-se-003',
@@ -243,28 +239,28 @@ async function callWithMockFallback<T>(
   }
 }
 
-// ── Workflow API ──────────────────────────────────────────────────────────
+// ── FlowDefinition API ──────────────────────────────────────────────────────────
 
 /** Retrieves all configured workflows from the backend */
-export async function getWorkflows(): Promise<Workflow[]> {
+export async function getFlowDefinitions(): Promise<FlowDefinition[]> {
   return callWithMockFallback(
     async () => {
-      const response = await httpClient.get<Workflow[]>('/workflows');
+      const response = await httpClient.get<FlowDefinition[]>('/flows');
       return response.data;
     },
-    MOCK_WORKFLOWS,
+    MOCK_FLOW_DEFINITIONS,
   );
 }
 
 /** Creates a new workflow with the provided configuration */
-export async function createWorkflow(payload: CreateWorkflowPayload): Promise<Workflow> {
-  const response = await httpClient.post<Workflow>('/workflows', payload);
+export async function createFlowDefinition(payload: CreateWorkflowPayload): Promise<FlowDefinition> {
+  const response = await httpClient.post<FlowDefinition>('/flows', payload);
   return response.data;
 }
 
-/** Permanently deletes a workflow by ID */
-export async function deleteWorkflow(workflowId: string): Promise<void> {
-  await httpClient.delete(`/workflows/${workflowId}`);
+/** Permanently deletes a flow definition by ID */
+export async function deleteFlowDefinition(workflowId: string): Promise<void> {
+  await httpClient.delete(`/flows/${workflowId}`);
 }
 
 // ── Stop Events API ───────────────────────────────────────────────────────
@@ -518,28 +514,6 @@ function mapActionStepFromApi(raw: Record<string, unknown>): ActionStep {
     actionKind: (raw['action_kind'] as ActionStep['actionKind']) ?? 'create',
     connector: (raw['connector'] as ActionStep['connector']) ?? 'jira',
     config: (raw['config'] as Record<string, unknown>) ?? {},
-  };
-}
-
-/** Maps workflow blueprint config from API snake_case shape to TypeScript interface.
- *  Read-only: GET /config still returns the (now-frozen) Playbook #1 blueprint so monitoring
- *  views and the runtime keep a consistent picture. The author-facing write path was removed
- *  when the workflow builder was stripped. */
-function mapWorkflowBlueprintFromApi(raw: Record<string, unknown>): WorkflowBlueprintConfig {
-  return {
-    pipelineSteps: Array.isArray(raw['pipeline_steps'])
-      ? (raw['pipeline_steps'] as WorkflowBlueprintConfig['pipelineSteps'])
-      : ['intake', 'validation', 'gap_analysis', 'hitl_pause', 'jira_create', 'servicenow_writeback'],
-    isNotReadyPathEnabled: Boolean(raw['is_not_ready_path_enabled'] ?? true),
-    readyPathSteps: Array.isArray(raw['ready_path_steps'])
-      ? (raw['ready_path_steps'] as WorkflowBlueprintConfig['readyPathSteps'])
-      : ['jira_create', 'servicenow_writeback'],
-    notReadyPathSteps: Array.isArray(raw['not_ready_path_steps'])
-      ? (raw['not_ready_path_steps'] as WorkflowBlueprintConfig['notReadyPathSteps'])
-      : ['gap_analysis', 'hitl_pause'],
-    actionSteps: Array.isArray(raw['action_steps'])
-      ? (raw['action_steps'] as Record<string, unknown>[]).map(mapActionStepFromApi)
-      : [],
   };
 }
 
@@ -809,9 +783,6 @@ function mapFullConfigFromApi(raw: Record<string, unknown>): AdminConsoleConfig 
       (raw['validation'] as Record<string, unknown>) ?? {}
     ),
     runtime: mapRuntimeFromApi((raw['runtime'] as Record<string, unknown>) ?? {}),
-    workflowBlueprint: mapWorkflowBlueprintFromApi(
-      (raw['workflow_blueprint'] as Record<string, unknown>) ?? {},
-    ),
     notificationChannels: Array.isArray(raw['notification_channels'])
       ? (raw['notification_channels'] as Record<string, unknown>[]).map(mapChannelFromApi)
       : [],
@@ -1246,6 +1217,7 @@ function mapPipelineWorkItemFromApi(raw: Record<string, unknown>): PipelineWorkI
     updatedAt: String(raw['updated_at'] ?? ''),
     buildRunId: raw['build_run_id'] ? String(raw['build_run_id']) : null,
     productionRunId: raw['production_run_id'] ? String(raw['production_run_id']) : null,
+    langfuseTraceUrl: raw['langfuse_trace_url'] ? String(raw['langfuse_trace_url']) : null,
     events,
   };
 }
@@ -1255,6 +1227,29 @@ export async function getPipelineWorkItems(statusFilter?: string): Promise<Pipel
   const params = statusFilter ? { status_filter: statusFilter } : undefined;
   const response = await httpClient.get<Record<string, unknown>[]>('/pipeline/work-items', { params });
   return response.data.map(mapPipelineWorkItemFromApi);
+}
+
+function mapCheckpointEntryFromApi(raw: Record<string, unknown>): CheckpointEntry {
+  return {
+    checkpointId: String(raw.checkpoint_id ?? ''),
+    step: typeof raw.step === 'number' ? raw.step : 0,
+    nodeName: typeof raw.node_name === 'string' ? raw.node_name : null,
+    source: typeof raw.source === 'string' ? raw.source : 'unknown',
+    timestamp: typeof raw.timestamp === 'string' ? raw.timestamp : null,
+    parentCheckpointId: typeof raw.parent_checkpoint_id === 'string' ? raw.parent_checkpoint_id : null,
+  };
+}
+
+export async function fetchRunCheckpoints(threadId: string): Promise<RunCheckpointTimeline> {
+  const response = await httpClient.get<Record<string, unknown>>(`/runs/${encodeURIComponent(threadId)}/checkpoints`);
+  const raw = response.data;
+  return {
+    threadId: String(raw.thread_id ?? threadId),
+    checkpoints: Array.isArray(raw.checkpoints)
+      ? (raw.checkpoints as Record<string, unknown>[]).map(mapCheckpointEntryFromApi)
+      : [],
+    backend: typeof raw.backend === 'string' ? raw.backend : 'unavailable',
+  };
 }
 
 export async function getBuildRuns(statusFilter?: string): Promise<BuildRun[]> {
@@ -1434,76 +1429,21 @@ export async function saveProductionWorkflowConfig(
   return mapProductionWorkflowConfigFromApi(response.data);
 }
 
-// ── Multi-workflow blueprints ─────────────────────────────────────────────────
+// ── Workflow library (read-only) ──────────────────────────────────────────────
 
-function mapRoutingRuleFromApi(raw: Record<string, unknown>): RoutingRule {
-  return {
-    field: String(raw['field'] ?? ''),
-    operator: (raw['operator'] as RoutingRule['operator']) ?? 'equals',
-    value: String(raw['value'] ?? ''),
-  };
-}
-
-function mapNamedBlueprintFromApi(raw: Record<string, unknown>): NamedWorkflowBlueprint {
-  const rules = Array.isArray(raw['routing_rules']) ? raw['routing_rules'] as Record<string, unknown>[] : [];
-  return {
-    blueprintId: String(raw['blueprint_id'] ?? ''),
-    displayName: String(raw['display_name'] ?? ''),
-    routingRules: rules.map(mapRoutingRuleFromApi),
-    isDefault: Boolean(raw['is_default']),
-    pipelineSteps: ((raw['pipeline_steps'] as string[] | undefined) ?? []) as WorkflowStepId[],
-    isNotReadyPathEnabled: raw['is_not_ready_path_enabled'] !== false,
-    readyPathSteps: ((raw['ready_path_steps'] as string[] | undefined) ?? []) as WorkflowStepId[],
-    notReadyPathSteps: ((raw['not_ready_path_steps'] as string[] | undefined) ?? []) as WorkflowStepId[],
-  };
-}
-
-function mapNamedBlueprintToApi(req: UpsertNamedWorkflowBlueprintRequest): Record<string, unknown> {
-  return {
-    display_name: req.displayName,
-    routing_rules: req.routingRules.map((r) => ({ field: r.field, operator: r.operator, value: r.value })),
-    is_default: req.isDefault,
-    pipeline_steps: req.pipelineSteps,
-    is_not_ready_path_enabled: req.isNotReadyPathEnabled,
-    ready_path_steps: req.readyPathSteps,
-    not_ready_path_steps: req.notReadyPathSteps,
-  };
-}
-
-export async function listWorkflowBlueprints(): Promise<NamedWorkflowBlueprint[]> {
-  const response = await httpClient.get<{ blueprints: Record<string, unknown>[] }>('/workflow-blueprints');
-  return (response.data.blueprints ?? []).map(mapNamedBlueprintFromApi);
-}
-
-export async function createWorkflowBlueprint(req: UpsertNamedWorkflowBlueprintRequest): Promise<NamedWorkflowBlueprint> {
-  const response = await httpClient.post<Record<string, unknown>>('/workflow-blueprints', mapNamedBlueprintToApi(req));
-  return mapNamedBlueprintFromApi(response.data);
-}
-
-export async function updateWorkflowBlueprint(blueprintId: string, req: UpsertNamedWorkflowBlueprintRequest): Promise<NamedWorkflowBlueprint> {
-  const response = await httpClient.put<Record<string, unknown>>(`/workflow-blueprints/${blueprintId}`, mapNamedBlueprintToApi(req));
-  return mapNamedBlueprintFromApi(response.data);
-}
-
-export async function deleteWorkflowBlueprint(blueprintId: string): Promise<void> {
-  await httpClient.delete(`/workflow-blueprints/${blueprintId}`);
-}
-
-// ── Playbook library (read-only) ──────────────────────────────────────────────
-
-/** Maps one playbook graph node from the API's snake_case shape to our camelCase interface. */
-function mapPlaybookNodeFromApi(raw: Record<string, unknown>): PlaybookNode {
+/** Maps one workflow graph node from the API's snake_case shape to our camelCase interface. */
+function mapWorkflowNodeFromApi(raw: Record<string, unknown>): WorkflowNode {
   return {
     nodeId: String(raw['node_id'] ?? ''),
     label: String(raw['label'] ?? ''),
-    kind: (raw['kind'] as PlaybookNode['kind']) ?? 'agent',
-    lane: (raw['lane'] as PlaybookNode['lane']) ?? 'spine',
+    kind: (raw['kind'] as WorkflowNode['kind']) ?? 'agent',
+    lane: (raw['lane'] as WorkflowNode['lane']) ?? 'spine',
     agentId: raw['agent_id'] != null ? String(raw['agent_id']) : null,
   };
 }
 
-/** Maps one playbook graph edge from the API's snake_case shape to our camelCase interface. */
-function mapPlaybookEdgeFromApi(raw: Record<string, unknown>): PlaybookEdge {
+/** Maps one workflow graph edge from the API's snake_case shape to our camelCase interface. */
+function mapWorkflowEdgeFromApi(raw: Record<string, unknown>): WorkflowEdge {
   return {
     source: String(raw['source'] ?? ''),
     target: String(raw['target'] ?? ''),
@@ -1511,22 +1451,22 @@ function mapPlaybookEdgeFromApi(raw: Record<string, unknown>): PlaybookEdge {
   };
 }
 
-/** Maps a playbook (with its nested graph) from the API's snake_case shape to our interface. */
-function mapPlaybookFromApi(raw: Record<string, unknown>): Playbook {
+/** Maps a workflow (with its nested graph) from the API's snake_case shape to our interface. */
+function mapWorkflowFromApi(raw: Record<string, unknown>): Workflow {
   const graph = (raw['graph_spec'] as Record<string, unknown>) ?? {};
   return {
     playbookId: String(raw['playbook_id'] ?? ''),
     name: String(raw['name'] ?? ''),
     description: String(raw['description'] ?? ''),
     trigger: String(raw['trigger'] ?? ''),
-    source: (raw['source'] as Playbook['source']) ?? 'builtin',
+    source: (raw['source'] as Workflow['source']) ?? 'builtin',
     graphRef: String(raw['graph_ref'] ?? ''),
     graphSpec: {
       nodes: Array.isArray(graph['nodes'])
-        ? (graph['nodes'] as Record<string, unknown>[]).map(mapPlaybookNodeFromApi)
+        ? (graph['nodes'] as Record<string, unknown>[]).map(mapWorkflowNodeFromApi)
         : [],
       edges: Array.isArray(graph['edges'])
-        ? (graph['edges'] as Record<string, unknown>[]).map(mapPlaybookEdgeFromApi)
+        ? (graph['edges'] as Record<string, unknown>[]).map(mapWorkflowEdgeFromApi)
         : [],
     },
     isBuiltin: Boolean(raw['is_builtin'] ?? true),
@@ -1534,10 +1474,10 @@ function mapPlaybookFromApi(raw: Record<string, unknown>): Playbook {
   };
 }
 
-/** Lists the registered playbooks (built-in first) for the read-only Playbook viewer. */
-export async function getPlaybooks(): Promise<Playbook[]> {
-  const response = await httpClient.get<Record<string, unknown>[]>('/playbooks');
-  return response.data.map(mapPlaybookFromApi);
+/** Lists the registered workflows (built-in first) for the read-only Workflow viewer. */
+export async function getWorkflows(): Promise<Workflow[]> {
+  const response = await httpClient.get<Record<string, unknown>[]>('/workflows');
+  return response.data.map(mapWorkflowFromApi);
 }
 
 // ── Agent registry (Agent Builder) ────────────────────────────────────────────
@@ -1634,8 +1574,8 @@ export async function testAgent(
   };
 }
 
-/** Maps a playbook draft spec to the API's snake_case request body. */
-function mapPlaybookDraftToApi(input: PlaybookDraftInput): Record<string, unknown> {
+/** Maps a workflow draft spec to the API's snake_case request body. */
+function mapWorkflowDraftToApi(input: WorkflowDraftInput): Record<string, unknown> {
   const body: Record<string, unknown> = {
     name: input.name,
     trigger: input.trigger,
@@ -1652,42 +1592,42 @@ function mapPlaybookDraftToApi(input: PlaybookDraftInput): Record<string, unknow
   return body;
 }
 
-/** Generates + validates a draft playbook from a spec WITHOUT saving it (the preview step). */
-export async function draftPlaybook(input: PlaybookDraftInput): Promise<Playbook> {
+/** Generates + validates a draft workflow from a spec WITHOUT saving it (the preview step). */
+export async function draftWorkflow(input: WorkflowDraftInput): Promise<Workflow> {
   try {
-    const response = await httpClient.post<Record<string, unknown>>('/playbooks/draft', mapPlaybookDraftToApi(input));
-    return mapPlaybookFromApi(response.data);
+    const response = await httpClient.post<Record<string, unknown>>('/workflows/draft', mapWorkflowDraftToApi(input));
+    return mapWorkflowFromApi(response.data);
   } catch (error) {
     throw new Error(buildUserFriendlyErrorMessage(error));
   }
 }
 
 /** Approves a draft and saves it to the library (the HITL commit step). */
-export async function createPlaybook(input: PlaybookDraftInput): Promise<Playbook> {
+export async function createWorkflow(input: WorkflowDraftInput): Promise<Workflow> {
   try {
-    const response = await httpClient.post<Record<string, unknown>>('/playbooks', mapPlaybookDraftToApi(input));
-    return mapPlaybookFromApi(response.data);
+    const response = await httpClient.post<Record<string, unknown>>('/workflows', mapWorkflowDraftToApi(input));
+    return mapWorkflowFromApi(response.data);
   } catch (error) {
     throw new Error(buildUserFriendlyErrorMessage(error));
   }
 }
 
-/** Deletes a generated playbook (built-in playbooks are protected by the backend). */
-export async function deletePlaybook(playbookId: string): Promise<void> {
+/** Deletes a generated workflow (built-in workflows are protected by the backend). */
+export async function deleteWorkflow(playbookId: string): Promise<void> {
   try {
-    await httpClient.delete(`/playbooks/${encodeURIComponent(playbookId)}`);
+    await httpClient.delete(`/workflows/${encodeURIComponent(playbookId)}`);
   } catch (error) {
     throw new Error(buildUserFriendlyErrorMessage(error));
   }
 }
 
-/** Runs a playbook over the registry against a sample input and returns the run trace. */
-export async function runPlaybook(
+/** Runs a workflow over the registry against a sample input and returns the run trace. */
+export async function runWorkflow(
   playbookId: string,
   sampleInput: Record<string, unknown>,
-): Promise<PlaybookRun> {
+): Promise<WorkflowRun> {
   const response = await httpClient.post<Record<string, unknown>>(
-    `/playbooks/${encodeURIComponent(playbookId)}/run`,
+    `/workflows/${encodeURIComponent(playbookId)}/run`,
     { sample_input: sampleInput },
   );
   const data = response.data;
@@ -1698,7 +1638,7 @@ export async function runPlaybook(
       ? (data['steps'] as Record<string, unknown>[]).map((raw) => ({
           agentId: String(raw['agent_id'] ?? ''),
           name: String(raw['name'] ?? ''),
-          status: (raw['status'] as PlaybookStepRun['status']) ?? 'skipped',
+          status: (raw['status'] as WorkflowStepRun['status']) ?? 'skipped',
           summary: String(raw['summary'] ?? ''),
           output: (raw['output'] as Record<string, unknown> | null) ?? null,
         }))
@@ -1706,14 +1646,14 @@ export async function runPlaybook(
   };
 }
 
-/** Runs a playbook against the REAL connectors (side-effecting) and returns the run trace. */
-export async function runPlaybookLive(
+/** Runs a workflow against the REAL connectors (side-effecting) and returns the run trace. */
+export async function runWorkflowLive(
   playbookId: string,
   sampleInput: Record<string, unknown>,
-): Promise<PlaybookRun> {
+): Promise<WorkflowRun> {
   try {
     const response = await httpClient.post<Record<string, unknown>>(
-      `/playbooks/${encodeURIComponent(playbookId)}/run-live`,
+      `/workflows/${encodeURIComponent(playbookId)}/run-live`,
       { sample_input: sampleInput },
     );
     const data = response.data;
@@ -1724,7 +1664,7 @@ export async function runPlaybookLive(
         ? (data['steps'] as Record<string, unknown>[]).map((raw) => ({
             agentId: String(raw['agent_id'] ?? ''),
             name: String(raw['name'] ?? ''),
-            status: (raw['status'] as PlaybookStepRun['status']) ?? 'skipped',
+            status: (raw['status'] as WorkflowStepRun['status']) ?? 'skipped',
             summary: String(raw['summary'] ?? ''),
             output: (raw['output'] as Record<string, unknown> | null) ?? null,
           }))

@@ -1,6 +1,6 @@
 """
-Live executors for the playbook runner — wires the real agent services into the runner's
-dependency-injection seam so a playbook runs against ServiceNow / Jira / the LLM, not just offline.
+Live executors for the workflow runner — wires the real agent services into the runner's
+dependency-injection seam so a workflow runs against ServiceNow / Jira / the LLM, not just offline.
 
 `playbook_runner.run_playbook` accepts an ``executors`` map (agent id -> callable). Offline, the
 analytical workers run via their rule-based path; here we build executors backed by the **real**
@@ -21,7 +21,7 @@ import os
 from typing import Any
 
 from agent_registry import AGENT_ID_GAP, AGENT_ID_INTAKE, AGENT_ID_JIRA, AGENT_ID_VALIDATOR
-from playbook_runner import StepExecutor
+from workflow_runner import StepExecutor
 
 
 def _run_async(coro: Any) -> Any:
@@ -32,7 +32,7 @@ def _run_async(coro: Any) -> Any:
 def build_live_executors(
     *, intake_service: Any, validator_service: Any, gap_service: Any, jira_service: Any
 ) -> dict[str, StepExecutor]:
-    """Wrap real agent services as playbook step executors, threading state through the run context.
+    """Wrap real agent services as workflow step executors, threading state through the run context.
 
     Each executor builds the same request the orchestrator builds for that service and maps the
     response back into the run context (so a later step — e.g. Jira — sees an earlier step's output).

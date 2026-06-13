@@ -579,6 +579,10 @@ class LangfuseConfig:
     public_key: str = ""
     secret_key: str = ""
     host: str = "https://cloud.langfuse.com"
+    # Populated automatically when the operator clicks "Test Connection" — the
+    # Langfuse /api/public/projects response contains the project UUID needed to
+    # build per-trace deep-links on the Pipeline page.
+    project_id: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -590,6 +594,7 @@ class LangfuseConfig:
             public_key=str(payload.get("public_key", "")),
             secret_key=str(payload.get("secret_key", "")),
             host=str(payload.get("host", "https://cloud.langfuse.com")),
+            project_id=str(payload.get("project_id", "")),
         )
 
 
@@ -982,7 +987,7 @@ class RuntimeExperienceConfig:
     conversation_policy: ConversationPolicyConfig = field(default_factory=ConversationPolicyConfig)
     ai_runtime: AIRuntimeConfig = field(default_factory=AIRuntimeConfig)
     # Master feature flag for in-app "Dev Mode". OFF by default (demo-safe): when off, gated
-    # features (SimHITL controls, the Test tab, and manual/assistant agent+playbook creation) are
+    # features (SimHITL controls, the Test tab, and manual/assistant agent+workflow creation) are
     # hidden/declined. Deliberately a single boolean so one switch reveals everything for builders.
     dev_mode_enabled: bool = False
 
@@ -1078,13 +1083,13 @@ def _action_steps_from_ready_path(ready_path_steps: list[str]) -> list[ActionSte
 
 @dataclass(frozen=True)
 class WorkflowBlueprintConfig:
-    """The SDLC workflow structure — now frozen as "Playbook #1": the fixed spine plus an ordered
+    """The SDLC workflow structure — now frozen as "Workflow #1": the fixed spine plus an ordered
     list of composable action steps.
 
     The author-facing builder that edited this has been removed; the persisted blueprint is read at
     runtime to construct the live SDLC graph and is no longer mutated through the console. The richer,
-    first-class Playbook model (a registered LangGraph subgraph with its own trigger/metadata) arrives
-    in a later phase; until then this default IS Playbook #1.
+    first-class Workflow model (a registered LangGraph subgraph with its own trigger/metadata) arrives
+    in a later phase; until then this default IS Workflow #1.
 
     The spine (pipeline_steps / not_ready_path_steps) stays as fixed single-instance step IDs. The
     ready path is expressed as ``action_steps`` — generic, repeatable, reorderable actions bound to
@@ -1107,7 +1112,7 @@ class WorkflowBlueprintConfig:
 
     @classmethod
     def default(cls) -> WorkflowBlueprintConfig:
-        """Return Playbook #1 — the default SDLC blueprint (intake → validation → gap → HITL → Jira → ServiceNow)."""
+        """Return Workflow #1 — the default SDLC blueprint (intake → validation → gap → HITL → Jira → ServiceNow)."""
         default_ready_path_steps = [WORKFLOW_STEP_JIRA_CREATE, WORKFLOW_STEP_SERVICENOW_WRITEBACK]
         return cls(
             pipeline_steps=[

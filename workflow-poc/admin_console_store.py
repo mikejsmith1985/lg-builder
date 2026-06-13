@@ -46,7 +46,7 @@ from admin_console_models import (
 from schemas import BuildState, ProductionState
 from workflow_template_catalog import build_builtin_templates
 from agent_registry import AgentRecord, build_builtin_agents
-from playbook_registry import Playbook, build_builtin_playbooks
+from workflow_registry import Workflow, build_builtin_workflows
 
 
 DEFAULT_ADMIN_CONSOLE_STORAGE_DIRECTORY = ".workflow_admin"
@@ -84,9 +84,9 @@ class AdminConsoleStore:
         # Likewise seed the built-in agent registry (the existing code agents as records) so the
         # supervisor always has the current workforce to route over. Idempotent across restarts.
         self.seed_builtin_agents()
-        # Seed the built-in playbook library (Playbook #1 = the live SDLC flow) so the viewer and the
+        # Seed the built-in workflow library (Workflow #1 = the live SDLC flow) so the viewer and the
         # supervisor share one registered catalog of flows. Idempotent across restarts.
-        self.seed_builtin_playbooks()
+        self.seed_builtin_workflows()
 
     def _initialize_database(self) -> None:
         with closing(sqlite3.connect(self.database_path)) as database_connection:
@@ -279,13 +279,13 @@ class AdminConsoleStore:
                 )
                 """
             )
-            # The playbook library — one row per playbook. The full record (trigger, description,
+            # The workflow library — one row per workflow. The full record (trigger, description,
             # graph_ref, and the renderable graph_spec) lives in record_json; the promoted name/
             # source/is_builtin columns exist only for ordering and filtering. Same single-JSON-blob
-            # approach as agent_records, so new playbook fields never need an ALTER TABLE.
+            # approach as agent_records, so new workflow fields never need an ALTER TABLE.
             database_connection.execute(
                 """
-                CREATE TABLE IF NOT EXISTS playbooks (
+                CREATE TABLE IF NOT EXISTS workflows (
                     playbook_id TEXT PRIMARY KEY,
                     name TEXT NOT NULL,
                     source TEXT NOT NULL,
@@ -1608,19 +1608,19 @@ class AdminConsoleStore:
         for builtin_agent in build_builtin_agents():
             self.upsert_agent_record(builtin_agent)
 
-    # ── Playbook library ─────────────────────────────────────────────────────────
+    # ── Workflow library ─────────────────────────────────────────────────────────
 
-    def upsert_playbook(self, playbook: Playbook) -> None:
-        """Store or replace a playbook, keyed by playbook_id.
+    def upsert_workflow(self, workflow: Workflow) -> None:
+        """Store or replace a workflow, keyed by playbook_id.
 
-        Built-in playbooks are re-seeded on every cold start, so an upsert keeps Playbook #1 in
+        Built-in workflows are re-seeded on every cold start, so an upsert keeps Workflow #1 in
         sync with the latest derived graph.
         """
-        record_json = json.dumps(playbook.to_dict(), sort_keys=True)
+        record_json = json.dumps(workflow.to_dict(), sort_keys=True)
         with closing(sqlite3.connect(self.database_path)) as database_connection:
             database_connection.execute(
                 """
-                INSERT INTO playbooks (playbook_id, name, source, record_json, is_builtin, created_at)
+                INSERT INTO workflows (playbook_id, name, source, record_json, is_builtin, created_at)
                 VALUES (?, ?, ?, ?, ?, ?)
                 ON CONFLICT(playbook_id) DO UPDATE SET
                     name = excluded.name,
@@ -1629,54 +1629,54 @@ class AdminConsoleStore:
                     is_builtin = excluded.is_builtin
                 """,
                 (
-                    playbook.playbook_id,
-                    playbook.name,
-                    playbook.source,
+                    workflow.playbook_id,
+                    workflow.name,
+                    workflow.source,
                     record_json,
-                    int(playbook.is_builtin),
-                    playbook.created_at,
+                    int(workflow.is_builtin),
+                    workflow.created_at,
                 ),
             )
             database_connection.commit()
 
-    def list_playbooks(self) -> list[Playbook]:
-        """Return all playbooks, built-in playbooks first, then alphabetical by name."""
+    def list_workflows(self) -> list[Workflow]:
+        """Return all workflows, built-in workflows first, then alphabetical by name."""
         with closing(sqlite3.connect(self.database_path)) as database_connection:
             selected_rows = database_connection.execute(
-                "SELECT record_json FROM playbooks ORDER BY is_builtin DESC, name ASC"
+                "SELECT record_json FROM workflows ORDER BY is_builtin DESC, name ASC"
             ).fetchall()
-        return [self._deserialize_playbook_row(row) for row in selected_rows]
+        return [self._deserialize_workflow_row(row) for row in selected_rows]
 
-    def get_playbook(self, playbook_id: str) -> Playbook | None:
-        """Return a single playbook by id, or None when no such playbook exists."""
+    def get_workflow(self, playbook_id: str) -> Workflow | None:
+        """Return a single workflow by id, or None when no such workflow exists."""
         with closing(sqlite3.connect(self.database_path)) as database_connection:
             selected_row = database_connection.execute(
-                "SELECT record_json FROM playbooks WHERE playbook_id = ?",
+                "SELECT record_json FROM workflows WHERE playbook_id = ?",
                 (playbook_id,),
             ).fetchone()
         if selected_row is None:
             return None
-        return self._deserialize_playbook_row(selected_row)
+        return self._deserialize_workflow_row(selected_row)
 
-    def delete_playbook(self, playbook_id: str) -> bool:
-        """Remove a playbook by id. Returns True when a row was actually deleted."""
+    def delete_workflow(self, playbook_id: str) -> bool:
+        """Remove a workflow by id. Returns True when a row was actually deleted."""
         with closing(sqlite3.connect(self.database_path)) as database_connection:
             deletion_cursor = database_connection.execute(
-                "DELETE FROM playbooks WHERE playbook_id = ?",
+                "DELETE FROM workflows WHERE playbook_id = ?",
                 (playbook_id,),
             )
             database_connection.commit()
         return deletion_cursor.rowcount > 0
 
-    def _deserialize_playbook_row(self, row: tuple) -> Playbook:
-        """Rehydrate a Playbook from its stored record_json blob (the source of truth)."""
+    def _deserialize_workflow_row(self, row: tuple) -> Workflow:
+        """Rehydrate a Workflow from its stored record_json blob (the source of truth)."""
         (record_json,) = row
-        return Playbook.from_dict(json.loads(record_json))
+        return Workflow.from_dict(json.loads(record_json))
 
-    def seed_builtin_playbooks(self) -> None:
-        """Seed (and refresh) the built-in playbook library. Idempotent across restarts."""
-        for builtin_playbook in build_builtin_playbooks():
-            self.upsert_playbook(builtin_playbook)
+    def seed_builtin_workflows(self) -> None:
+        """Seed (and refresh) the built-in workflow library. Idempotent across restarts."""
+        for builtin_playbook in build_builtin_workflows():
+            self.upsert_workflow(builtin_playbook)
 
     def apply_workflow_template(self, template_id: str) -> AdminConsoleConfig:
         """Apply a template to the active configuration and return the merged result.

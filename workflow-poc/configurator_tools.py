@@ -20,7 +20,7 @@ from typing import Any
 from admin_console_models import AdminConsoleConfig
 from admin_console_store import AdminConsoleStore
 from agent_registry import SUPPORTED_AGENT_KINDS, AgentIoContract, AgentRecord
-from playbook_builder import build_linear_playbook
+from workflow_builder import build_linear_workflow
 
 # ── Tool names ────────────────────────────────────────────────────────────────
 TOOL_GET_CURRENT_CONFIG = "get_current_config"
@@ -28,9 +28,9 @@ TOOL_LIST_WORKFLOW_TEMPLATES = "list_workflow_templates"
 TOOL_APPLY_WORKFLOW_TEMPLATE = "apply_workflow_template"
 TOOL_LIST_AGENTS = "list_agents"
 TOOL_CREATE_AGENT = "create_agent"
-TOOL_LIST_PLAYBOOKS = "list_playbooks"
-TOOL_DRAFT_PLAYBOOK = "draft_playbook"
-TOOL_SAVE_PLAYBOOK = "save_playbook"
+TOOL_LIST_WORKFLOWS = "list_workflows"
+TOOL_DRAFT_WORKFLOW = "draft_workflow"
+TOOL_SAVE_WORKFLOW = "save_workflow"
 
 # The full tool list advertised to the model. Order is stable so the cached prompt prefix
 # (tools + system) stays byte-identical across turns.
@@ -80,19 +80,19 @@ CONFIGURATOR_TOOLS: list[dict[str, Any]] = [
         },
     },
     {
-        "name": TOOL_LIST_PLAYBOOKS,
-        "description": "List the registered playbooks (id, name, kind/source, trigger, and their worker steps). Read these as context: when building an agent, shape it to fit a playbook's expectations; when drafting a playbook, see what already exists.",
+        "name": TOOL_LIST_WORKFLOWS,
+        "description": "List the registered workflows (id, name, kind/source, trigger, and their worker steps). Read these as context: when building an agent, shape it to fit a workflow's expectations; when drafting a workflow, see what already exists.",
         "input_schema": {"type": "object", "properties": {}},
     },
     {
-        "name": TOOL_DRAFT_PLAYBOOK,
-        "description": "Draft (preview) a new playbook from an ordered list of worker agents, WITHOUT saving it. Use list_agents first to pick real worker ids. If a step references an agent that doesn't exist yet, this returns the missing ids so you can offer to create them (create_agent) and re-draft — authoring a playbook discovers the agents it needs. Always draft and get the operator's approval before saving.",
+        "name": TOOL_DRAFT_WORKFLOW,
+        "description": "Draft (preview) a new workflow from an ordered list of worker agents, WITHOUT saving it. Use list_agents first to pick real worker ids. If a step references an agent that doesn't exist yet, this returns the missing ids so you can offer to create them (create_agent) and re-draft — authoring a workflow discovers the agents it needs. Always draft and get the operator's approval before saving.",
         "input_schema": {
             "type": "object",
             "properties": {
-                "name": {"type": "string", "description": "Display name for the playbook."},
+                "name": {"type": "string", "description": "Display name for the workflow."},
                 "trigger": {"type": "string", "description": "The 'run me when…' text the supervisor routes on."},
-                "description": {"type": "string", "description": "What the playbook does (optional)."},
+                "description": {"type": "string", "description": "What the workflow does (optional)."},
                 "worker_agent_ids": {"type": "array", "items": {"type": "string"},
                                       "description": "Ordered worker agent ids — the steps, in run order."},
             },
@@ -100,14 +100,14 @@ CONFIGURATOR_TOOLS: list[dict[str, Any]] = [
         },
     },
     {
-        "name": TOOL_SAVE_PLAYBOOK,
-        "description": "Save an approved playbook to the library. ONLY call this after the operator has reviewed the draft and explicitly approved it (this is the human approval gate). Same arguments as draft_playbook.",
+        "name": TOOL_SAVE_WORKFLOW,
+        "description": "Save an approved workflow to the library. ONLY call this after the operator has reviewed the draft and explicitly approved it (this is the human approval gate). Same arguments as draft_playbook.",
         "input_schema": {
             "type": "object",
             "properties": {
-                "name": {"type": "string", "description": "Display name for the playbook."},
+                "name": {"type": "string", "description": "Display name for the workflow."},
                 "trigger": {"type": "string", "description": "The 'run me when…' text the supervisor routes on."},
-                "description": {"type": "string", "description": "What the playbook does (optional)."},
+                "description": {"type": "string", "description": "What the workflow does (optional)."},
                 "worker_agent_ids": {"type": "array", "items": {"type": "string"},
                                       "description": "Ordered worker agent ids — the steps, in run order."},
             },
@@ -117,17 +117,17 @@ CONFIGURATOR_TOOLS: list[dict[str, Any]] = [
 ]
 
 
-# Tools that author new artifacts (agents/playbooks) — gated behind Dev Mode. When Dev Mode is
+# Tools that author new artifacts (agents/workflows) — gated behind Dev Mode. When Dev Mode is
 # off these are NOT advertised to the model AND are refused by the executor, so the assistant
 # behaves as if the capability doesn't exist (and it's never named in the user guide).
-_DEV_MODE_GATED_TOOLS = frozenset({TOOL_CREATE_AGENT, TOOL_DRAFT_PLAYBOOK, TOOL_SAVE_PLAYBOOK})
+_DEV_MODE_GATED_TOOLS = frozenset({TOOL_CREATE_AGENT, TOOL_DRAFT_WORKFLOW, TOOL_SAVE_WORKFLOW})
 _DEV_MODE_GATED_RESULT = "That action isn't available in this environment."
 
 
 def get_configurator_tools(dev_mode_enabled: bool) -> list[dict[str, Any]]:
     """Return the tool list advertised to the model, filtered by Dev Mode.
 
-    With Dev Mode off the agent/playbook authoring tools are withheld entirely, so the model never
+    With Dev Mode off the agent/workflow authoring tools are withheld entirely, so the model never
     learns it can create them — the cleanest gate (nothing to refuse because nothing is offered).
     """
     if dev_mode_enabled:
@@ -135,9 +135,9 @@ def get_configurator_tools(dev_mode_enabled: bool) -> list[dict[str, Any]]:
     return [tool for tool in CONFIGURATOR_TOOLS if tool["name"] not in _DEV_MODE_GATED_TOOLS]
 
 
-def _build_playbook_from_tool_input(tool_input: dict[str, Any], store: AdminConsoleStore):
-    """Shared draft assembly for the draft/save playbook tools — validates against the registry."""
-    return build_linear_playbook(
+def _build_workflow_from_tool_input(tool_input: dict[str, Any], store: AdminConsoleStore):
+    """Shared draft assembly for the draft/save workflow tools — validates against the registry."""
+    return build_linear_workflow(
         name=str(tool_input.get("name", "")).strip(),
         trigger=str(tool_input.get("trigger", "")).strip(),
         description=str(tool_input.get("description", "")),
@@ -246,23 +246,23 @@ def execute_configurator_tool(
                 {"created_agent_id": new_agent.agent_id, "name": new_agent.name, "kind": new_agent.kind}
             )
 
-        if tool_name == TOOL_LIST_PLAYBOOKS:
+        if tool_name == TOOL_LIST_WORKFLOWS:
             return json.dumps(
                 [
                     {
-                        "playbook_id": playbook.playbook_id,
-                        "name": playbook.name,
-                        "source": playbook.source,
-                        "trigger": playbook.trigger,
-                        "steps": [node.agent_id for node in playbook.graph_spec.nodes if node.agent_id],
+                        "playbook_id": workflow.playbook_id,
+                        "name": workflow.name,
+                        "source": workflow.source,
+                        "trigger": workflow.trigger,
+                        "steps": [node.agent_id for node in workflow.graph_spec.nodes if node.agent_id],
                     }
-                    for playbook in store.list_playbooks()
+                    for workflow in store.list_workflows()
                 ]
             )
 
-        if tool_name == TOOL_DRAFT_PLAYBOOK:
+        if tool_name == TOOL_DRAFT_WORKFLOW:
             # Gap detection: if a step names an agent that doesn't exist yet, surface it so the
-            # assistant can offer to create it inline rather than just failing. Authoring a playbook
+            # assistant can offer to create it inline rather than just failing. Authoring a workflow
             # discovers the agents it needs — the cross-reference lives here, not in a stored link.
             requested_steps = [str(step) for step in (tool_input.get("worker_agent_ids") or [])]
             known_agent_ids = {record.agent_id for record in store.list_agent_records()}
@@ -277,9 +277,9 @@ def execute_configurator_tool(
                     }
                 )
             try:
-                draft = _build_playbook_from_tool_input(tool_input, store)
+                draft = _build_workflow_from_tool_input(tool_input, store)
             except ValueError as build_error:
-                return f"Could not draft the playbook: {build_error}"
+                return f"Could not draft the workflow: {build_error}"
             steps = [n.agent_id for n in draft.graph_spec.nodes if n.agent_id]
             return json.dumps(
                 {
@@ -293,14 +293,14 @@ def execute_configurator_tool(
                 }
             )
 
-        if tool_name == TOOL_SAVE_PLAYBOOK:
+        if tool_name == TOOL_SAVE_WORKFLOW:
             try:
-                playbook = _build_playbook_from_tool_input(tool_input, store)
+                workflow = _build_workflow_from_tool_input(tool_input, store)
             except ValueError as build_error:
-                return f"Could not save the playbook, nothing was written: {build_error}"
-            store.upsert_playbook(playbook)
+                return f"Could not save the workflow, nothing was written: {build_error}"
+            store.upsert_workflow(workflow)
             return json.dumps(
-                {"saved": True, "playbook_id": playbook.playbook_id, "name": playbook.name}
+                {"saved": True, "playbook_id": workflow.playbook_id, "name": workflow.name}
             )
 
         return f"Unknown tool '{tool_name}'."

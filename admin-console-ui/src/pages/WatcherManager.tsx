@@ -292,11 +292,11 @@ function ServiceNowTab({ initialConfig, isSaving, onSave }: ServiceNowTabProps) 
 
       <SectionCard
         title="Issue Types"
-        tip="Per-issue-type settings (table, poll filter, field selection, writeback) are part of the active Playbook #1 configuration."
+        tip="Per-issue-type settings (table, poll filter, field selection, writeback) are part of the active Workflow #1 configuration."
       >
         <div className="rounded-lg bg-gray-700/40 border border-gray-600 px-4 py-3 text-sm text-gray-400">
           Issue type configuration (Incident, Problem, Change Request, etc.) is carried by the active{' '}
-          <span className="text-cyan-400">Playbook #1</span> intake settings — each issue type has its own table name, poll filter, field selection, and writeback. A dedicated editor returns with the agent &amp; playbook builders.
+          <span className="text-cyan-400">Workflow #1</span> intake settings — each issue type has its own table name, poll filter, field selection, and writeback. A dedicated editor returns with the agent &amp; workflow builders.
           {(formValues.issueTypes ?? []).length > 0 && (
             <div className="mt-2 text-xs">
               Currently configured: {(formValues.issueTypes ?? []).map(it => it.issueTypeName).join(', ')}

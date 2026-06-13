@@ -45,7 +45,7 @@ describe('ArchitectureInfo', () => {
     expect(resolveArchitectureForPath('/')?.key).toBe('dashboard');
     expect(resolveArchitectureForPath('/approvals')?.key).toBe('reviewQueue');
     expect(resolveArchitectureForPath('/watchers')?.key).toBe('config');
-    expect(resolveArchitectureForPath('/playbooks')?.key).toBe('playbooks');
+    expect(resolveArchitectureForPath('/workflows')?.key).toBe('workflows');
     expect(resolveArchitectureForPath('/unknown-route')).toBeNull();
   });
 

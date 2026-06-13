@@ -1,5 +1,5 @@
 """
-Tests for the agent registry (Phase 2 of the agents -> supervisor -> playbooks direction).
+Tests for the agent registry (Phase 2 of the agents -> supervisor -> workflows direction).
 
 The registry is the catalog of single-purpose agents the Supervisor will route between. These
 tests pin the AgentRecord model (round-trip + validation), the built-in catalog that seeds the

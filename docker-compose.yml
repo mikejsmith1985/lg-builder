@@ -1,4 +1,23 @@
 services:
+  # PostgreSQL — durable LangGraph checkpoint store (workflow state, time-travel replay).
+  # All three runners and the admin-api connect here; SQLite is kept only for the admin DB.
+  postgres:
+    image: postgres:16-alpine
+    container_name: postgres
+    environment:
+      POSTGRES_USER: langgraph
+      POSTGRES_PASSWORD: langgraph
+      POSTGRES_DB: langgraph
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U langgraph"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+
   # One-shot volume initializer — guarantees the shared SQLite volume is owned by uid 1001,
   # the non-root "appuser" that both admin-api and workflow-runner run as. A named volume
   # first created by a root process is root-owned, which makes the database read-only for the
@@ -23,10 +42,15 @@ services:
     depends_on:
       db-init:
         condition: service_completed_successfully
+      postgres:
+        condition: service_healthy
     environment:
       CORS_ALLOWED_ORIGINS: http://localhost:3000,http://admin-ui:3000
       # Store SQLite in /data so it doesn't overlap with the /app code directory
       ADMIN_CONSOLE_DB_PATH: /data/admin.sqlite3
+      # Checkpoint backend — shared with all runners so the admin-api can read timeline data
+      LANGGRAPH_CHECKPOINTER_BACKEND: postgres
+      LANGGRAPH_CHECKPOINT_POSTGRES_URL: postgresql://langgraph:langgraph@postgres:5432/langgraph
     volumes:
       # Persist SQLite database between restarts — mount only the data directory,
       # not /app, so image upgrades to Python files take effect without a volume wipe
@@ -82,14 +106,17 @@ services:
       DISCORD_TEST_ALLOW_BOT_REPLIES: ${DISCORD_TEST_ALLOW_BOT_REPLIES:-false}
       # Force Python to flush stdout immediately so docker logs shows print() output in real time.
       PYTHONUNBUFFERED: "1"
+      LANGGRAPH_CHECKPOINTER_BACKEND: postgres
+      LANGGRAPH_CHECKPOINT_POSTGRES_URL: postgresql://langgraph:langgraph@postgres:5432/langgraph
     volumes:
       - admin_db:/data
-      - workflow_checkpoints:/app/.hitl_checkpoints
     depends_on:
       admin-api:
         condition: service_healthy
       db-init:
         condition: service_completed_successfully
+      postgres:
+        condition: service_healthy
     restart: unless-stopped
 
   # Build workflow runner — drives build runs from ASSIGNED through PR detection,
@@ -107,15 +134,18 @@ services:
       ADMIN_CONSOLE_DB_PATH: /data/admin.sqlite3
       DISCORD_TEST_ALLOW_BOT_REPLIES: ${DISCORD_TEST_ALLOW_BOT_REPLIES:-false}
       PYTHONUNBUFFERED: "1"
+      LANGGRAPH_CHECKPOINTER_BACKEND: postgres
+      LANGGRAPH_CHECKPOINT_POSTGRES_URL: postgresql://langgraph:langgraph@postgres:5432/langgraph
     volumes:
       - admin_db:/data
-      - workflow_checkpoints:/app/.hitl_checkpoints
       - build_workflow_state:/app/.build_workflow_state
     depends_on:
       admin-api:
         condition: service_healthy
       db-init:
         condition: service_completed_successfully
+      postgres:
+        condition: service_healthy
     restart: unless-stopped
 
   # Invoice processor — the SBRO-28 deliverable. Runs on port 8001.
@@ -154,22 +184,25 @@ services:
     environment:
       ADMIN_CONSOLE_DB_PATH: /data/admin.sqlite3
       PYTHONUNBUFFERED: "1"
+      LANGGRAPH_CHECKPOINTER_BACKEND: postgres
+      LANGGRAPH_CHECKPOINT_POSTGRES_URL: postgresql://langgraph:langgraph@postgres:5432/langgraph
     volumes:
       - admin_db:/data
-      - workflow_checkpoints:/app/.hitl_checkpoints
       - production_workflow_state:/app/.production_workflow_state
     depends_on:
       admin-api:
         condition: service_healthy
       db-init:
         condition: service_completed_successfully
+      postgres:
+        condition: service_healthy
     restart: unless-stopped
 
 # Named volumes for persistent data
 volumes:
   admin_db:
     driver: local
-  workflow_checkpoints:
+  postgres_data:
     driver: local
   build_workflow_state:
     driver: local

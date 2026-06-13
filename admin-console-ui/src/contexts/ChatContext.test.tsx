@@ -1,5 +1,5 @@
 // Tests for ChatContext — focused on the authoring split-view plumbing: a streamed
-// tool_result for a drafted playbook must surface as a draftSignal the composer can apply.
+// tool_result for a drafted workflow must surface as a draftSignal the composer can apply.
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, fireEvent, waitFor, act } from '@testing-library/react';
 import { ChatProvider, useChat } from './ChatContext';
@@ -9,7 +9,7 @@ function Harness() {
   const { sendMessage, draftSignal } = useChat();
   return (
     <div>
-      <button onClick={() => void sendMessage('build me a triage playbook')}>send</button>
+      <button onClick={() => void sendMessage('build me a triage workflow')}>send</button>
       <div data-testid="signal">
         {draftSignal ? `${draftSignal.kind}:${String(draftSignal.data.name)}` : 'none'}
       </div>
@@ -37,11 +37,11 @@ describe('ChatContext draft signal', () => {
     vi.restoreAllMocks();
   });
 
-  it('turns a streamed draft_playbook tool_result into a playbook draftSignal', async () => {
+  it('turns a streamed draft_playbook tool_result into a workflow draftSignal', async () => {
     const frames = [
       'data: {"type":"token","text":"Here is a triage flow."}\n\n',
-      'data: {"type":"tool","name":"draft_playbook"}\n\n',
-      'data: {"type":"tool_result","name":"draft_playbook","result":"{\\"draft\\":true,\\"name\\":\\"Quick Triage\\",\\"trigger\\":\\"run on triage\\",\\"description\\":\\"\\",\\"steps\\":[\\"worker_intake\\"]}"}\n\n',
+      'data: {"type":"tool","name":"draft_workflow"}\n\n',
+      'data: {"type":"tool_result","name":"draft_workflow","result":"{\\"draft\\":true,\\"name\\":\\"Quick Triage\\",\\"trigger\\":\\"run on triage\\",\\"description\\":\\"\\",\\"steps\\":[\\"worker_intake\\"]}"}\n\n',
       'data: {"type":"done"}\n\n',
     ];
     vi.spyOn(globalThis, 'fetch').mockResolvedValue(sseResponse(frames));
@@ -57,7 +57,7 @@ describe('ChatContext draft signal', () => {
       fireEvent.click(screen.getByText('send'));
     });
 
-    await waitFor(() => expect(screen.getByTestId('signal').textContent).toBe('playbook:Quick Triage'));
+    await waitFor(() => expect(screen.getByTestId('signal').textContent).toBe('workflow:Quick Triage'));
   });
 
   it('ignores tool_results that carry no draft (plain status strings)', async () => {

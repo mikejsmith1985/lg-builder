@@ -1,16 +1,16 @@
-// Tests for the PlaybookViewer page — the Playbook library, graph, and compose→approve flow.
+// Tests for the WorkflowViewer page — the Workflow library, graph, and compose→approve flow.
 import { describe, it, expect, vi } from 'vitest';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
-import PlaybookViewer, { PlaybookComposer } from './PlaybookViewer';
+import WorkflowViewer, { WorkflowComposer } from './WorkflowViewer';
 
-const PLAYBOOK_NAME = 'Playbook #1 — SDLC Intake to Delivery';
+const PLAYBOOK_NAME = 'Workflow #1 — SDLC Intake to Delivery';
 const PLAYBOOK_TRIGGER = 'Run me when a new ServiceNow ticket needs the standard intake-to-delivery flow.';
 
 // The mock factory is hoisted, so the fixture must be built inside it (no outer references).
 vi.mock('../api/client', () => {
-  const playbook = {
+  const workflow = {
     playbookId: 'playbook_1_sdlc',
-    name: 'Playbook #1 — SDLC Intake to Delivery',
+    name: 'Workflow #1 — SDLC Intake to Delivery',
     description: 'The standard software-delivery flow.',
     trigger: 'Run me when a new ServiceNow ticket needs the standard intake-to-delivery flow.',
     source: 'builtin',
@@ -74,13 +74,13 @@ vi.mock('../api/client', () => {
     ],
   };
   return {
-    getPlaybooks: vi.fn().mockResolvedValue([playbook]),
+    getWorkflows: vi.fn().mockResolvedValue([workflow]),
     getAgents: vi.fn().mockResolvedValue([worker]),
-    draftPlaybook: vi.fn().mockResolvedValue(draft),
-    createPlaybook: vi.fn().mockResolvedValue({ ...draft, playbookId: 'playbook_saved' }),
-    deletePlaybook: vi.fn().mockResolvedValue(undefined),
-    runPlaybook: vi.fn().mockResolvedValue(runTrace),
-    runPlaybookLive: vi.fn().mockResolvedValue({
+    draftWorkflow: vi.fn().mockResolvedValue(draft),
+    createWorkflow: vi.fn().mockResolvedValue({ ...draft, playbookId: 'playbook_saved' }),
+    deleteWorkflow: vi.fn().mockResolvedValue(undefined),
+    runWorkflow: vi.fn().mockResolvedValue(runTrace),
+    runWorkflowLive: vi.fn().mockResolvedValue({
       playbookId: 'playbook_1_sdlc',
       completed: true,
       steps: [
@@ -91,9 +91,9 @@ vi.mock('../api/client', () => {
   };
 });
 
-describe('PlaybookViewer', () => {
-  it('renders the selected playbook trigger and graph nodes after loading', async () => {
-    render(<PlaybookViewer />);
+describe('WorkflowViewer', () => {
+  it('renders the selected workflow trigger and graph nodes after loading', async () => {
+    render(<WorkflowViewer />);
 
     // The trigger ("run me when…") is surfaced.
     await screen.findByText(PLAYBOOK_TRIGGER);
@@ -110,19 +110,19 @@ describe('PlaybookViewer', () => {
     expect(screen.getByText('Not ready')).toBeInTheDocument();
   });
 
-  it('lists the playbook in the library with its built-in badge', async () => {
-    render(<PlaybookViewer />);
+  it('lists the workflow in the library with its built-in badge', async () => {
+    render(<WorkflowViewer />);
     await screen.findByText(PLAYBOOK_TRIGGER);
     expect(screen.getAllByText(PLAYBOOK_NAME).length).toBeGreaterThan(0);
     expect(screen.getByText('Built-in')).toBeInTheDocument();
   });
 
-  // The composer is now opened by the assistant's draft (not a manual "+ New playbook" button), so
+  // The composer is now opened by the assistant's draft (not a manual "+ New workflow" button), so
   // we exercise its generate → preview → approve gate directly via the exported component.
   it('composer: add step → preview the generated draft → approve & save', async () => {
     const client = await import('../api/client');
-    render(<PlaybookComposer onCancel={() => {}} onSaved={() => {}} />);
-    await screen.findByText('New playbook');
+    render(<WorkflowComposer onCancel={() => {}} onSaved={() => {}} />);
+    await screen.findByText('New workflow');
 
     // Fill the spec and add a worker step.
     fireEvent.change(screen.getByRole('combobox'), { target: { value: 'worker_intake' } });
@@ -133,16 +133,16 @@ describe('PlaybookViewer', () => {
     // Preview generates the draft (no save yet — the HITL gate).
     fireEvent.click(screen.getByRole('button', { name: 'Preview' }));
     await screen.findByText('Generated draft — review before saving');
-    expect(client.draftPlaybook).toHaveBeenCalled();
-    expect(client.createPlaybook).not.toHaveBeenCalled();
+    expect(client.draftWorkflow).toHaveBeenCalled();
+    expect(client.createWorkflow).not.toHaveBeenCalled();
 
     // Approve → save to library.
     fireEvent.click(screen.getByRole('button', { name: 'Approve & save to library' }));
-    await waitFor(() => expect(client.createPlaybook).toHaveBeenCalled());
+    await waitFor(() => expect(client.createWorkflow).toHaveBeenCalled());
   });
 
-  it('runs a playbook and renders the per-step trace (monitoring view)', async () => {
-    render(<PlaybookViewer />);
+  it('runs a workflow and renders the per-step trace (monitoring view)', async () => {
+    render(<WorkflowViewer />);
     await screen.findByText(PLAYBOOK_TRIGGER);
 
     fireEvent.click(screen.getByRole('button', { name: 'Run (offline)' }));
@@ -160,12 +160,12 @@ describe('PlaybookViewer', () => {
     vi.spyOn(window, 'prompt').mockReturnValue('INC0010088');
     vi.spyOn(window, 'confirm').mockReturnValue(true);
 
-    render(<PlaybookViewer />);
+    render(<WorkflowViewer />);
     await screen.findByText(PLAYBOOK_TRIGGER);
 
     fireEvent.click(screen.getByRole('button', { name: 'Run live ⚡' }));
 
-    await waitFor(() => expect(client.runPlaybookLive).toHaveBeenCalledWith('playbook_1_sdlc', { ticket_id: 'INC0010088' }));
+    await waitFor(() => expect(client.runWorkflowLive).toHaveBeenCalledWith('playbook_1_sdlc', { ticket_id: 'INC0010088' }));
     await screen.findByText(/Run trace/);
     expect(screen.getByText('2. Jira Story Author')).toBeInTheDocument();
     expect(screen.getByText('Created Jira issue SBRO-99.')).toBeInTheDocument();

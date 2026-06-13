@@ -151,7 +151,7 @@ describe('Assistant chat', () => {
     await waitFor(() => {
       const composer = screen.getByLabelText(/message the assistant/i) as HTMLTextAreaElement;
       expect(composer.value).toContain('graph TD; A-->B');
-      expect(composer.value).toMatch(/build the agents and playbook/i);
+      expect(composer.value).toMatch(/build the agents and workflow/i);
     });
   });
 });

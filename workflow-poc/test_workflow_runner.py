@@ -1,18 +1,18 @@
 """
-Tests for the playbook runner (Phase 7: wire).
+Tests for the workflow runner (Phase 7: wire).
 
-These prove a registered playbook actually *runs* over the registry: a generated flow of the two
+These prove a registered workflow actually *runs* over the registry: a generated flow of the two
 offline analytical workers runs end to end (with state threading validator -> gap), the built-in
-Playbook #1 runs its analytical steps offline while honestly skipping the connector steps, and an
+Workflow #1 runs its analytical steps offline while honestly skipping the connector steps, and an
 injected live executor takes over a connector step.
 """
 
 from __future__ import annotations
 
 from agent_registry import AGENT_ID_GAP, AGENT_ID_INTAKE, AGENT_ID_VALIDATOR, build_builtin_agents
-from playbook_builder import build_linear_playbook
-from playbook_registry import build_builtin_playbooks
-from playbook_runner import STEP_STATUS_RAN, STEP_STATUS_SKIPPED, run_playbook
+from workflow_builder import build_linear_workflow
+from workflow_registry import build_builtin_workflows
+from workflow_runner import STEP_STATUS_RAN, STEP_STATUS_SKIPPED, run_workflow
 
 _SAMPLE = {
     "title": "Add CSV export to the reports page",
@@ -21,9 +21,9 @@ _SAMPLE = {
 
 
 def test_generated_validator_then_gap_playbook_runs_end_to_end():
-    """GIVEN a generated [validator, gap] playbook THEN both steps run offline and it completes."""
+    """GIVEN a generated [validator, gap] workflow THEN both steps run offline and it completes."""
     agents = build_builtin_agents()
-    playbook = build_linear_playbook(
+    workflow = build_linear_workflow(
         name="DoR check + clarify",
         trigger="Run me to check readiness and ask questions.",
         description="",
@@ -31,7 +31,7 @@ def test_generated_validator_then_gap_playbook_runs_end_to_end():
         agents=agents,
     )
 
-    run = run_playbook(playbook, _SAMPLE, agents)
+    run = run_workflow(workflow, _SAMPLE, agents)
 
     assert run.completed is True
     statuses = [(s.agent_id, s.status) for s in run.steps]
@@ -44,11 +44,11 @@ def test_generated_validator_then_gap_playbook_runs_end_to_end():
 
 
 def test_builtin_playbook_one_runs_analytical_steps_and_skips_connectors_offline():
-    """GIVEN Playbook #1 run offline THEN validator/gap run and intake/jira are honestly skipped."""
+    """GIVEN Workflow #1 run offline THEN validator/gap run and intake/jira are honestly skipped."""
     agents = build_builtin_agents()
-    playbook = build_builtin_playbooks()[0]
+    workflow = build_builtin_workflows()[0]
 
-    run = run_playbook(playbook, _SAMPLE, agents)
+    run = run_workflow(workflow, _SAMPLE, agents)
 
     by_agent = {s.agent_id: s.status for s in run.steps}
     assert by_agent[AGENT_ID_VALIDATOR] == STEP_STATUS_RAN
@@ -61,7 +61,7 @@ def test_builtin_playbook_one_runs_analytical_steps_and_skips_connectors_offline
 def test_injected_executor_runs_a_connector_step_live():
     """GIVEN a live executor for intake THEN that step runs via the executor, not skipped."""
     agents = build_builtin_agents()
-    playbook = build_linear_playbook(
+    workflow = build_linear_workflow(
         name="Intake only",
         trigger="Run me to normalize a ticket.",
         description="",
@@ -72,7 +72,7 @@ def test_injected_executor_runs_a_connector_step_live():
     def fake_intake(context):
         return {"summary": "Normalized.", "output": {"normalized_title": context.get("title", "")}}
 
-    run = run_playbook(playbook, _SAMPLE, agents, executors={AGENT_ID_INTAKE: fake_intake})
+    run = run_workflow(workflow, _SAMPLE, agents, executors={AGENT_ID_INTAKE: fake_intake})
 
     assert run.completed is True
     assert run.steps[0].status == STEP_STATUS_RAN

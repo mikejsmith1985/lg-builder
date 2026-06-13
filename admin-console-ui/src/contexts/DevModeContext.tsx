@@ -1,7 +1,7 @@
 // Dev Mode feature-flag context.
 //
 // Dev Mode is the single master switch that reveals builder/demo-only features (SimHITL controls,
-// the Config "Test" tab, and manual + assistant agent/playbook creation). The ENABLED state is the
+// the Config "Test" tab, and manual + assistant agent/workflow creation). The ENABLED state is the
 // server's source of truth (RuntimeExperienceConfig.dev_mode_enabled) so the backend assistant
 // gates on the same value; the REVEALED state (is the toggle even visible?) is client-only and
 // flipped by a hidden keyboard shortcut, so the switch stays out of sight during a normal demo.

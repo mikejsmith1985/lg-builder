@@ -17,7 +17,7 @@ import re
 import urllib.error
 import urllib.parse
 import urllib.request
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, AsyncExitStack
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Annotated
@@ -81,18 +81,18 @@ from admin_console_api_models import (
     WorkflowBlueprintConfigResponse,
     PipelineEventResponse,
     PipelineWorkItemResponse,
-    PlaybookResponse,
-    PlaybookDraftRequest,
-    PlaybookRunRequest,
-    PlaybookRunResponse,
+    WorkflowResponse,
+    WorkflowDraftRequest,
+    WorkflowRunRequest,
+    WorkflowRunResponse,
     AgentRecordRequest,
     AgentRecordResponse,
     AgentTestRequest,
     AgentTestResponse,
     WatcherRequest,
     WatcherResponse,
-    WorkflowRequest,
-    WorkflowResponse,
+    FlowRequest,
+    FlowResponse,
     CloseLoopLinkItem,
     CloseLoopLinksResponse,
     TriggerHeartbeatItem,
@@ -107,9 +107,9 @@ import uuid
 
 from agent_registry import AgentIoContract, AgentRecord
 from agent_test_runner import run_agent_offline
-from playbook_builder import build_linear_playbook
-from playbook_runner import run_playbook
-from live_playbook_executors import build_live_executors_from_environment, ensure_connector_env_from_store
+from workflow_builder import build_linear_workflow
+from workflow_runner import run_workflow
+from live_workflow_executors import build_live_executors_from_environment, ensure_connector_env_from_store
 from admin_console_models import (
     ActionStep,
     AdminConsoleConfig,
@@ -142,6 +142,12 @@ from connector_action_adapters import (
 )
 from github_write_client import GitHubWriteClient, GitHubInstallationTokenProvider
 from admin_console_store import AdminConsoleStore, resolve_default_database_path
+from checkpointer_factory import (
+    build_checkpointer,
+    ENV_CHECKPOINTER_BACKEND,
+    CHECKPOINTER_BACKEND_POSTGRES,
+)
+from langgraph.checkpoint.base import BaseCheckpointSaver
 from sim_hitl_e2e import SIM_HITL_E2E_CORRELATION_ID
 
 # ── Constants ──────────────────────────────────────────────────────────────────
@@ -210,6 +216,11 @@ _console_store: AdminConsoleStore | None = None
 _jira_snow_link_registry: "SQLiteJiraSnowLinkRegistry | None" = None
 _trigger_heartbeat_store: "TriggerHeartbeatStore | None" = None
 
+# Optional LangGraph checkpoint reader — connected when LANGGRAPH_CHECKPOINTER_BACKEND=postgres.
+# Enables the checkpoint-timeline and replay endpoints without requiring SQLite file access.
+_checkpoint_reader: "BaseCheckpointSaver | None" = None
+_checkpoint_resource_stack: AsyncExitStack | None = None
+
 
 @asynccontextmanager
 async def _application_lifespan(fastapi_app: FastAPI):
@@ -220,6 +231,7 @@ async def _application_lifespan(fastapi_app: FastAPI):
     pattern since version 0.93 for managing startup side-effects.
     """
     global _console_store, _jira_snow_link_registry, _trigger_heartbeat_store
+    global _checkpoint_reader, _checkpoint_resource_stack
     database_path = resolve_default_database_path()
     _console_store = AdminConsoleStore(database_path=database_path)
     logger.info("Admin console store initialized at %s", database_path)
@@ -255,7 +267,20 @@ async def _application_lifespan(fastapi_app: FastAPI):
         _seed_ops_notification_route_from_environment(_console_store)
     except Exception as seed_error:
         logger.warning("Could not seed ops notification route from environment: %s", seed_error)
+    # Optional: connect to Postgres checkpoint store so the timeline endpoints can read
+    # LangGraph run history without touching the SQLite files owned by the runners.
+    _checkpoint_resource_stack = AsyncExitStack()
+    if os.getenv(ENV_CHECKPOINTER_BACKEND) == CHECKPOINTER_BACKEND_POSTGRES:
+        try:
+            _checkpoint_reader = await _checkpoint_resource_stack.enter_async_context(
+                build_checkpointer()
+            )
+            logger.info("Checkpoint reader connected (Postgres backend)")
+        except Exception as cp_err:
+            logger.warning("Checkpoint reader not available: %s", cp_err)
     yield
+    _checkpoint_reader = None
+    await _checkpoint_resource_stack.aclose()
     logger.info("Admin console API shutting down")
 
 
@@ -297,10 +322,10 @@ app.add_middleware(
 # ── Domain → response conversion helpers ──────────────────────────────────────
 
 
-def _workflow_to_response(workflow_definition: WorkflowDefinition) -> WorkflowResponse:
+def _workflow_to_response(workflow_definition: WorkflowDefinition) -> FlowResponse:
     """Convert a domain WorkflowDefinition to its API response shape."""
     serialized = workflow_definition.to_dict()
-    return WorkflowResponse(
+    return FlowResponse(
         workflow_name=serialized["workflow_name"],
         description=serialized["description"],
         is_active=serialized["is_active"],
@@ -364,12 +389,12 @@ def _stop_event_to_response(stop_event: WorkflowStopEvent) -> StopEventResponse:
 
 
 def _workflow_request_to_definition(
-    workflow_request: WorkflowRequest,
+    workflow_request: FlowRequest,
     version: int = 1,
     created_at: str | None = None,
 ) -> WorkflowDefinition:
     """
-    Convert a WorkflowRequest Pydantic model to the domain WorkflowDefinition dataclass.
+    Convert a FlowRequest Pydantic model to the domain WorkflowDefinition dataclass.
 
     Delegates to WorkflowDefinition.from_dict so that nested deserialization and
     default-value logic stays in the domain models layer, not scattered across the API.
@@ -532,7 +557,7 @@ def _runtime_to_response(config: RuntimeExperienceConfig) -> RuntimeExperienceRe
 def _is_dev_mode_enabled(store: "AdminConsoleStore") -> bool:
     """Return the active Dev Mode flag (server-config source of truth), defaulting to OFF.
 
-    Gated/builder features (agent + playbook creation) read this so they stay hidden/declined in a
+    Gated/builder features (agent + workflow creation) read this so they stay hidden/declined in a
     normal demo. Deliberately fail-safe: any error or missing config means Dev Mode is OFF.
     """
     try:
@@ -1600,15 +1625,15 @@ def _create_servicenow_incident_record(
 # ── Workflow endpoints ─────────────────────────────────────────────────────────
 
 
-@app.get("/api/workflows", response_model=list[WorkflowResponse])
-async def list_workflows(store: StoreDep) -> list[WorkflowResponse]:
+@app.get("/api/flows", response_model=list[FlowResponse])
+async def list_flows(store: StoreDep) -> list[FlowResponse]:
     """List all configured workflow definitions."""
     logger.info("GET /api/workflows")
     return [_workflow_to_response(workflow_def) for workflow_def in store.list_workflow_definitions()]
 
 
-@app.post("/api/workflows", response_model=WorkflowResponse, status_code=201)
-async def create_workflow(workflow_request: WorkflowRequest, store: StoreDep) -> WorkflowResponse:
+@app.post("/api/flows", response_model=FlowResponse, status_code=201)
+async def create_flow(workflow_request: FlowRequest, store: StoreDep) -> FlowResponse:
     """
     Create a new workflow definition.
 
@@ -1629,10 +1654,10 @@ async def create_workflow(workflow_request: WorkflowRequest, store: StoreDep) ->
     return _workflow_to_response(workflow_definition)
 
 
-@app.put("/api/workflows/{workflow_id}", response_model=WorkflowResponse)
+@app.put("/api/flows/{workflow_id}", response_model=FlowResponse)
 async def update_workflow(
-    workflow_id: str, workflow_request: WorkflowRequest, store: StoreDep
-) -> WorkflowResponse:
+    workflow_id: str, workflow_request: FlowRequest, store: StoreDep
+) -> FlowResponse:
     """
     Replace an existing workflow definition.
 
@@ -1657,7 +1682,7 @@ async def update_workflow(
     return _workflow_to_response(updated_definition)
 
 
-@app.delete("/api/workflows/{workflow_id}", status_code=204)
+@app.delete("/api/flows/{workflow_id}", status_code=204)
 async def delete_workflow(workflow_id: str, store: StoreDep) -> None:
     """Delete a workflow definition by name. Returns 404 if it does not exist."""
     logger.info("DELETE /api/workflows/%s", workflow_id)
@@ -2079,7 +2104,7 @@ async def chat_message(request: ChatMessageRequest, store: StoreDep) -> Streamin
     logger.info("POST /api/chat/message — session=%s", request.session_id or "new")
     session_id = request.session_id or f"chat_{uuid4().hex[:12]}"
     user_message = request.message
-    # Read Dev Mode from the active config so the assistant only exposes agent/playbook authoring
+    # Read Dev Mode from the active config so the assistant only exposes agent/workflow authoring
     # when it's on. When off the authoring tools are withheld AND the system prompt omits them, so
     # the model behaves as if the capability doesn't exist (it's never named in the guide either).
     dev_mode_enabled = _is_dev_mode_enabled(store)
@@ -2364,11 +2389,15 @@ async def update_langfuse_config(
         if requested_secret in ("", _STORED_KEY_SENTINEL)
         else requested_secret
     )
+    # Preserve the project_id that was fetched when the operator last clicked
+    # "Test Connection" — saving credentials should not erase it.
+    existing_project_id = active_config.langfuse.project_id if active_config.langfuse else ""
     new_langfuse = LangfuseConfig(
         is_enabled=langfuse_request.is_enabled,
         public_key=langfuse_request.public_key,
         secret_key=resolved_secret,
         host=langfuse_request.host or "https://cloud.langfuse.com",
+        project_id=existing_project_id,
     )
     updated_config = dataclasses.replace(active_config, langfuse=new_langfuse)
     store.upsert_full_config(updated_config)
@@ -2382,7 +2411,15 @@ def _langfuse_to_response(cfg: LangfuseConfig) -> LangfuseConfigResponse:
     # avoids the masked-secret round-trip that previously corrupted the stored key.
     secret = _STORED_KEY_SENTINEL if cfg.secret_key else ""
     host = cfg.host or "https://cloud.langfuse.com"
-    dashboard_url = host.rstrip("/") + "/project" if cfg.public_key else host
+    # Use the stored project_id to build a project-scoped URL when available;
+    # fall back to the bare /project path so the button still works before the
+    # operator has clicked "Test Connection".
+    if cfg.project_id:
+        dashboard_url = f"{host.rstrip('/')}/project/{cfg.project_id}"
+    elif cfg.public_key:
+        dashboard_url = host.rstrip("/") + "/project"
+    else:
+        dashboard_url = host
     return LangfuseConfigResponse(
         is_enabled=cfg.is_enabled,
         public_key=cfg.public_key,
@@ -2390,6 +2427,39 @@ def _langfuse_to_response(cfg: LangfuseConfig) -> LangfuseConfigResponse:
         host=host,
         dashboard_url=dashboard_url,
     )
+
+
+def _extract_langfuse_project_id(response_body: str) -> str:
+    """Parse the project ID from the Langfuse /api/public/projects response.
+
+    The response shape is { "data": [{ "id": "<uuid>", "name": "..." }, ...] }.
+    Typical Langfuse setups have one project per key pair, so we take the first.
+    Returns an empty string when the body cannot be parsed or contains no projects.
+    """
+    try:
+        parsed = json.loads(response_body)
+        projects = parsed.get("data", [])
+        return str(projects[0].get("id", "")) if projects else ""
+    except Exception:
+        return ""
+
+
+def _build_langfuse_trace_url(langfuse_config: LangfuseConfig | None, trace_id: str | None) -> str | None:
+    """Construct a Langfuse deep-link to a specific trace.
+
+    Returns None when Langfuse is disabled, not yet configured, the project_id
+    is not stored (operator has not clicked "Test Connection"), or trace_id is absent.
+    URL format: {host}/project/{projectId}/traces/{traceId}
+    """
+    if (
+        langfuse_config is None
+        or not langfuse_config.is_enabled
+        or not langfuse_config.project_id
+        or not trace_id
+    ):
+        return None
+    host = (langfuse_config.host or "https://cloud.langfuse.com").rstrip("/")
+    return f"{host}/project/{langfuse_config.project_id}/traces/{trace_id}"
 
 
 @app.post("/api/config/test-langfuse", response_model=ConnectionTestResponse)
@@ -2416,6 +2486,17 @@ async def test_langfuse_connection(store: StoreDep) -> ConnectionTestResponse:
     try:
         with urllib.request.urlopen(http_request, timeout=10) as resp:
             http_status = resp.status
+            response_body = resp.read().decode("utf-8")
+
+        # Persist the project_id so Pipeline can generate per-trace deep-links
+        # without an additional API call on every page load.
+        project_id = _extract_langfuse_project_id(response_body)
+        if project_id and project_id != lf.project_id:
+            updated_langfuse = dataclasses.replace(lf, project_id=project_id)
+            updated_config = dataclasses.replace(active_config, langfuse=updated_langfuse)
+            store.upsert_full_config(updated_config)
+            logger.info("Stored Langfuse project_id=%s", project_id)
+
         return ConnectionTestResponse(is_reachable=True, status_message="Connected — Langfuse keys are valid.", http_status_code=http_status)
     except urllib.error.HTTPError as http_err:
         if http_err.code == 401:
@@ -3635,6 +3716,12 @@ def _aggregate_pipeline_work_items(store: "AdminConsoleStore") -> list[PipelineW
     all_production_runs = store.list_production_runs()
     pending_stop_events = store.list_pending_stop_events()
 
+    # Fetch Langfuse config once; used to generate per-trace deep-links.
+    # project_id is populated when the operator clicks "Test Connection" on the
+    # Observability config page — trace links are omitted until then.
+    active_config = store.get_active_config()
+    langfuse_cfg = active_config.langfuse if active_config else None
+
     # Primary key: intake_ticket_id (SNow INC number).
     # Fallback key: jira_issue_id — covers work items whose execution log
     # entries were written under the Jira ID before the intake_ticket_id fix.
@@ -3710,6 +3797,12 @@ def _aggregate_pipeline_work_items(store: "AdminConsoleStore") -> list[PipelineW
         overall_status = _derive_overall_status(sorted_entries, build, prod, has_pending_hitl, is_escalated)
         has_defect = bool(prod and prod.defects_detected)
 
+        # Prefer the production run_id for the trace link (most recent activity);
+        # fall back to the build run_id when no production run exists yet.
+        primary_trace_id = (
+            (prod.production_run_id if prod else None)
+            or (build.build_run_id if build else None)
+        )
         work_items.append(PipelineWorkItemResponse(
             ticket_id=ticket_id,
             ticket_title=ticket_title,
@@ -3723,6 +3816,7 @@ def _aggregate_pipeline_work_items(store: "AdminConsoleStore") -> list[PipelineW
             updated_at=sorted_entries[-1].created_at if sorted_entries else "",
             build_run_id=build.build_run_id if build else None,
             production_run_id=prod.production_run_id if prod else None,
+            langfuse_trace_url=_build_langfuse_trace_url(langfuse_cfg, primary_trace_id),
             events=events,
         ))
 
@@ -3747,6 +3841,51 @@ async def get_pipeline_work_items(
     if status_filter:
         items = [item for item in items if item.overall_status == status_filter]
     return items
+
+
+@app.get("/api/runs/{thread_id}/checkpoints")
+async def get_run_checkpoints(thread_id: str) -> dict:
+    """Return the LangGraph checkpoint timeline for a given run (thread_id).
+
+    Each entry in the timeline corresponds to one saved checkpoint — typically one
+    per node that completed in the graph.  Requires LANGGRAPH_CHECKPOINTER_BACKEND=postgres;
+    returns an empty list with backend='unavailable' when SQLite or unconfigured.
+    """
+    logger.info("GET /api/runs/%s/checkpoints", thread_id)
+    if _checkpoint_reader is None:
+        return {"thread_id": thread_id, "checkpoints": [], "backend": "unavailable"}
+
+    config: dict = {"configurable": {"thread_id": thread_id}}
+    checkpoints = []
+    try:
+        async for cp_tuple in _checkpoint_reader.alist(config, limit=200):
+            cp_id = (cp_tuple.config.get("configurable") or {}).get("checkpoint_id")
+            parent_cp_id = None
+            if cp_tuple.parent_config:
+                parent_cp_id = (cp_tuple.parent_config.get("configurable") or {}).get("checkpoint_id")
+
+            meta = cp_tuple.metadata or {}
+            cp_data = cp_tuple.checkpoint or {}
+
+            # The writes dict is keyed by node name — the first key is the node that completed.
+            writes = meta.get("writes") or {}
+            node_name: str | None = next(iter(writes.keys()), None) if isinstance(writes, dict) else None
+
+            checkpoints.append({
+                "checkpoint_id": cp_id,
+                "step": meta.get("step", 0),
+                "node_name": node_name,
+                "source": meta.get("source", "unknown"),
+                "timestamp": cp_data.get("ts"),
+                "parent_checkpoint_id": parent_cp_id,
+            })
+    except Exception as query_err:
+        logger.warning("Could not list checkpoints for thread %s: %s", thread_id, query_err)
+        return {"thread_id": thread_id, "checkpoints": [], "error": str(query_err)}
+
+    # alist() returns newest-first; reverse so the timeline displays oldest-first.
+    checkpoints.reverse()
+    return {"thread_id": thread_id, "checkpoints": checkpoints, "backend": "postgres"}
 
 
 @app.get("/api/pipeline/close-loop-links", response_model=CloseLoopLinksResponse)
@@ -4038,40 +4177,40 @@ async def update_production_workflow_config(
     return _production_workflow_config_to_response(new_config)
 
 
-# ── Playbook library (read-only) ──────────────────────────────────────────────
+# ── Workflow library (read-only) ──────────────────────────────────────────────
 
 
-@app.get("/api/playbooks", response_model=list[PlaybookResponse])
-async def list_playbooks(store: StoreDep) -> list[PlaybookResponse]:
-    """List the registered playbooks (built-in first). Read-only — the viewer renders these."""
-    logger.info("GET /api/playbooks")
-    # PlaybookResponse mirrors Playbook.to_dict() field-for-field (including the nested graph spec),
+@app.get("/api/workflows", response_model=list[WorkflowResponse])
+async def list_workflows(store: StoreDep) -> list[WorkflowResponse]:
+    """List the registered workflows (built-in first). Read-only — the viewer renders these."""
+    logger.info("GET /api/workflows")
+    # WorkflowResponse mirrors Workflow.to_dict() field-for-field (including the nested graph spec),
     # so Pydantic validates the dict straight into the typed response.
-    return [PlaybookResponse(**playbook.to_dict()) for playbook in store.list_playbooks()]
+    return [WorkflowResponse(**workflow.to_dict()) for workflow in store.list_workflows()]
 
 
-@app.get("/api/playbooks/{playbook_id}", response_model=PlaybookResponse)
-async def get_playbook(playbook_id: str, store: StoreDep) -> PlaybookResponse:
-    """Return a single playbook (metadata + renderable graph). 404 if it does not exist."""
-    logger.info("GET /api/playbooks/%s", playbook_id)
-    playbook = store.get_playbook(playbook_id)
-    if playbook is None:
-        raise HTTPException(status_code=404, detail=f"Playbook '{playbook_id}' not found.")
-    return PlaybookResponse(**playbook.to_dict())
+@app.get("/api/workflows/{playbook_id}", response_model=WorkflowResponse)
+async def get_workflow(playbook_id: str, store: StoreDep) -> WorkflowResponse:
+    """Return a single workflow (metadata + renderable graph). 404 if it does not exist."""
+    logger.info("GET /api/workflows/%s", playbook_id)
+    workflow = store.get_workflow(playbook_id)
+    if workflow is None:
+        raise HTTPException(status_code=404, detail=f"Workflow '{playbook_id}' not found.")
+    return WorkflowResponse(**workflow.to_dict())
 
 
-def _draft_playbook_from_request(request: PlaybookDraftRequest, store: AdminConsoleStore) -> Any:
-    """Build a validated draft playbook from a spec.
+def _draft_workflow_from_request(request: WorkflowDraftRequest, store: AdminConsoleStore) -> Any:
+    """Build a validated draft workflow from a spec.
 
     When ``request.steps`` is provided, routes to ``build_workflow_from_steps`` which supports
-    mixed agent/connector/hitl_gate nodes. Falls back to ``build_linear_playbook`` (agent-only)
+    mixed agent/connector/hitl_gate nodes. Falls back to ``build_linear_workflow`` (agent-only)
     when only ``worker_agent_ids`` is supplied.
 
     Raises ValueError (surfaced as 422) when the spec references unknown or non-worker agents.
     """
     if request.steps:
-        from playbook_builder import WorkflowStep, build_workflow_from_steps
-        from playbook_registry import LANE_SPINE
+        from workflow_builder import WorkflowStep, build_workflow_from_steps
+        from workflow_registry import LANE_SPINE
         workflow_steps = [
             WorkflowStep(kind=s.kind, label=s.label, agent_id=s.agent_id, lane=LANE_SPINE)
             for s in request.steps
@@ -4083,7 +4222,7 @@ def _draft_playbook_from_request(request: PlaybookDraftRequest, store: AdminCons
             steps=workflow_steps,
             agents=store.list_agent_records(),
         )
-    return build_linear_playbook(
+    return build_linear_workflow(
         name=request.name,
         trigger=request.trigger,
         description=request.description,
@@ -4092,76 +4231,76 @@ def _draft_playbook_from_request(request: PlaybookDraftRequest, store: AdminCons
     )
 
 
-@app.post("/api/playbooks/draft", response_model=PlaybookResponse)
-async def draft_playbook(request: PlaybookDraftRequest, store: StoreDep) -> PlaybookResponse:
-    """Generate + validate a draft playbook from a spec, WITHOUT saving it.
+@app.post("/api/workflows/draft", response_model=WorkflowResponse)
+async def draft_playbook(request: WorkflowDraftRequest, store: StoreDep) -> WorkflowResponse:
+    """Generate + validate a draft workflow from a spec, WITHOUT saving it.
 
     This is the 'generate' step: the draft is returned for the viewer to render and the operator to
-    review. Nothing is written to the library until POST /api/playbooks (the approval).
+    review. Nothing is written to the library until POST /api/workflows (the approval).
     """
-    logger.info("POST /api/playbooks/draft — name=%s steps=%s", request.name, request.worker_agent_ids)
+    logger.info("POST /api/workflows/draft — name=%s steps=%s", request.name, request.worker_agent_ids)
     if not _is_dev_mode_enabled(store):
         raise HTTPException(status_code=403, detail=_DEV_MODE_GATED_DETAIL)
     try:
-        draft = _draft_playbook_from_request(request, store)
+        draft = _draft_workflow_from_request(request, store)
     except ValueError as validation_error:
         raise HTTPException(status_code=422, detail=str(validation_error))
-    return PlaybookResponse(**draft.to_dict())
+    return WorkflowResponse(**draft.to_dict())
 
 
-@app.post("/api/playbooks", response_model=PlaybookResponse, status_code=201)
-async def create_playbook(request: PlaybookDraftRequest, store: StoreDep) -> PlaybookResponse:
+@app.post("/api/workflows", response_model=WorkflowResponse, status_code=201)
+async def create_playbook(request: WorkflowDraftRequest, store: StoreDep) -> WorkflowResponse:
     """Approve a draft and add it to the library (the HITL gate's commit step).
 
     The graph is re-built server-side from the validated spec — the client never supplies the graph,
-    so an approved playbook is always well-formed and composed only from registered worker agents.
+    so an approved workflow is always well-formed and composed only from registered worker agents.
     """
-    logger.info("POST /api/playbooks — name=%s", request.name)
+    logger.info("POST /api/workflows — name=%s", request.name)
     if not _is_dev_mode_enabled(store):
         raise HTTPException(status_code=403, detail=_DEV_MODE_GATED_DETAIL)
     try:
-        playbook = _draft_playbook_from_request(request, store)
+        workflow = _draft_workflow_from_request(request, store)
     except ValueError as validation_error:
         raise HTTPException(status_code=422, detail=str(validation_error))
-    store.upsert_playbook(playbook)
-    return PlaybookResponse(**playbook.to_dict())
+    store.upsert_workflow(workflow)
+    return WorkflowResponse(**workflow.to_dict())
 
 
-@app.delete("/api/playbooks/{playbook_id}", status_code=204)
-async def delete_playbook(playbook_id: str, store: StoreDep) -> None:
-    """Delete a generated playbook. Built-in playbooks (e.g. Playbook #1) are protected."""
-    logger.info("DELETE /api/playbooks/%s", playbook_id)
-    existing = store.get_playbook(playbook_id)
+@app.delete("/api/workflows/{playbook_id}", status_code=204)
+async def delete_workflow(playbook_id: str, store: StoreDep) -> None:
+    """Delete a generated workflow. Built-in workflows (e.g. Workflow #1) are protected."""
+    logger.info("DELETE /api/workflows/%s", playbook_id)
+    existing = store.get_workflow(playbook_id)
     if existing is None:
-        raise HTTPException(status_code=404, detail=f"Playbook '{playbook_id}' not found.")
+        raise HTTPException(status_code=404, detail=f"Workflow '{playbook_id}' not found.")
     if existing.is_builtin:
-        raise HTTPException(status_code=400, detail="Built-in playbooks cannot be deleted.")
-    store.delete_playbook(playbook_id)
+        raise HTTPException(status_code=400, detail="Built-in workflows cannot be deleted.")
+    store.delete_workflow(playbook_id)
 
 
-@app.post("/api/playbooks/{playbook_id}/run", response_model=PlaybookRunResponse)
+@app.post("/api/workflows/{playbook_id}/run", response_model=WorkflowRunResponse)
 async def run_playbook_endpoint(
-    playbook_id: str, request: PlaybookRunRequest, store: StoreDep
-) -> PlaybookRunResponse:
-    """Run a playbook over the registry against a sample input and return the run trace.
+    playbook_id: str, request: WorkflowRunRequest, store: StoreDep
+) -> WorkflowRunResponse:
+    """Run a workflow over the registry against a sample input and return the run trace.
 
     This wires the supervisor's workforce together: each agent step is executed in order. The
     analytical workers run offline (no credentials); connector-backed steps are honestly reported as
     skipped here and run live when a credentialed session injects their executors. 404 if absent.
     """
-    logger.info("POST /api/playbooks/%s/run", playbook_id)
-    playbook = store.get_playbook(playbook_id)
-    if playbook is None:
-        raise HTTPException(status_code=404, detail=f"Playbook '{playbook_id}' not found.")
-    run = run_playbook(playbook, request.sample_input, store.list_agent_records())
-    return PlaybookRunResponse(**run.to_dict())
+    logger.info("POST /api/workflows/%s/run", playbook_id)
+    workflow = store.get_workflow(playbook_id)
+    if workflow is None:
+        raise HTTPException(status_code=404, detail=f"Workflow '{playbook_id}' not found.")
+    run = run_workflow(workflow, request.sample_input, store.list_agent_records())
+    return WorkflowRunResponse(**run.to_dict())
 
 
-@app.post("/api/playbooks/{playbook_id}/run-live", response_model=PlaybookRunResponse)
+@app.post("/api/workflows/{playbook_id}/run-live", response_model=WorkflowRunResponse)
 async def run_playbook_live(
-    playbook_id: str, request: PlaybookRunRequest, store: StoreDep
-) -> PlaybookRunResponse:
-    """Run a playbook against the REAL connectors (ServiceNow / Jira / the LLM) and return the trace.
+    playbook_id: str, request: WorkflowRunRequest, store: StoreDep
+) -> WorkflowRunResponse:
+    """Run a workflow against the REAL connectors (ServiceNow / Jira / the LLM) and return the trace.
 
     This is the live, side-effecting counterpart to /run: connector steps actually execute (intake
     reads a real ticket; a Jira step creates a real issue), so the sample_input should carry the real
@@ -4170,10 +4309,10 @@ async def run_playbook_live(
     whose live executors bridge the async services with asyncio.run — is dispatched to a worker thread
     so it never collides with the API's event loop.
     """
-    logger.info("POST /api/playbooks/%s/run-live", playbook_id)
-    playbook = store.get_playbook(playbook_id)
-    if playbook is None:
-        raise HTTPException(status_code=404, detail=f"Playbook '{playbook_id}' not found.")
+    logger.info("POST /api/workflows/%s/run-live", playbook_id)
+    workflow = store.get_workflow(playbook_id)
+    if workflow is None:
+        raise HTTPException(status_code=404, detail=f"Workflow '{playbook_id}' not found.")
     # Fall back to the saved console config for any connector env the container doesn't already set.
     ensure_connector_env_from_store(store)
     try:
@@ -4184,8 +4323,8 @@ async def run_playbook_live(
             detail=f"Live connectors are not configured: {configuration_error}",
         )
     agents = store.list_agent_records()
-    run = await asyncio.to_thread(run_playbook, playbook, request.sample_input, agents, executors=executors)
-    return PlaybookRunResponse(**run.to_dict())
+    run = await asyncio.to_thread(run_workflow, workflow, request.sample_input, agents, executors=executors)
+    return WorkflowRunResponse(**run.to_dict())
 
 
 # ── Agent registry (Agent Builder) ────────────────────────────────────────────
@@ -4414,7 +4553,7 @@ async def list_workflow_blueprints() -> WorkflowBlueprintsResponse:
     routing_rules (field / operator / value triples), is_default flag, and the
     pipeline_steps sequence the runner executes for matched tickets.  Returns an
     empty list when no blueprints are configured — every ticket then takes the
-    built-in Playbook #1 pipeline.
+    built-in Workflow #1 pipeline.
     """
     config = _console_store.get_active_config() if _console_store else None
     if config is None:
@@ -4533,7 +4672,7 @@ async def delete_workflow_blueprint(blueprint_id: str) -> None:
     """Remove a named workflow blueprint by ID.
 
     Deleting the default blueprint means subsequent unmatched tickets fall back
-    to the built-in Playbook #1 pipeline.  The runner's orchestrator cache is
+    to the built-in Workflow #1 pipeline.  The runner's orchestrator cache is
     not invalidated immediately — any in-flight tickets already routed to this
     blueprint will continue until their current run completes.
 

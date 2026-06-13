@@ -230,6 +230,27 @@ function WorkItemCard({ item }: WorkItemCardProps) {
                   </a>
                 </span>
               )}
+              {item.langfuseTraceUrl && (
+                <span>
+                  <a
+                    href={item.langfuseTraceUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    onClick={(e) => e.stopPropagation()}
+                    className={[
+                      'underline',
+                      // Make the trace link more prominent on error runs so it's the
+                      // first thing the operator reaches for when debugging a failure.
+                      item.overallStatus === 'error'
+                        ? 'text-rose-400 hover:text-rose-300'
+                        : 'text-violet-400 hover:text-violet-300',
+                    ].join(' ')}
+                    title="Open this run's trace in Langfuse"
+                  >
+                    {item.overallStatus === 'error' ? '⚡ trace' : 'trace'}
+                  </a>
+                </span>
+              )}
               <span title={formatDate(item.updatedAt)}>Updated: {formatStaleDuration(item.updatedAt)}</span>
             </div>
           </div>

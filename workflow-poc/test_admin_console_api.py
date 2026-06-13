@@ -106,7 +106,7 @@ def _seed_pending_stop_event(store: AdminConsoleStore, workflow_name: str = "def
 def test_list_workflows_returns_empty_list_initially(test_client_and_store):
     """GIVEN an empty store WHEN listing workflows THEN an empty array is returned."""
     api_client, _ = test_client_and_store
-    response = api_client.get("/api/workflows")
+    response = api_client.get("/api/flows")
     assert response.status_code == 200
     assert response.json() == []
 
@@ -114,7 +114,7 @@ def test_list_workflows_returns_empty_list_initially(test_client_and_store):
 def test_create_workflow_returns_201_and_stores_workflow(test_client_and_store):
     """GIVEN a valid payload WHEN creating a workflow THEN it is persisted and returned."""
     api_client, _ = test_client_and_store
-    response = api_client.post("/api/workflows", json=_build_workflow_payload())
+    response = api_client.post("/api/flows", json=_build_workflow_payload())
     assert response.status_code == 201
     created_workflow = response.json()
     assert created_workflow["workflow_name"] == "test-workflow"
@@ -125,8 +125,8 @@ def test_create_workflow_returns_201_and_stores_workflow(test_client_and_store):
 def test_create_workflow_is_visible_in_subsequent_list_call(test_client_and_store):
     """GIVEN a created workflow WHEN listing workflows THEN the new workflow appears."""
     api_client, _ = test_client_and_store
-    api_client.post("/api/workflows", json=_build_workflow_payload("listed-workflow"))
-    list_response = api_client.get("/api/workflows")
+    api_client.post("/api/flows", json=_build_workflow_payload("listed-workflow"))
+    list_response = api_client.get("/api/flows")
     workflow_names = [workflow["workflow_name"] for workflow in list_response.json()]
     assert "listed-workflow" in workflow_names
 
@@ -134,8 +134,8 @@ def test_create_workflow_is_visible_in_subsequent_list_call(test_client_and_stor
 def test_create_workflow_with_duplicate_name_returns_400(test_client_and_store):
     """GIVEN an existing workflow WHEN creating another with the same name THEN 400 is returned."""
     api_client, _ = test_client_and_store
-    api_client.post("/api/workflows", json=_build_workflow_payload())
-    duplicate_response = api_client.post("/api/workflows", json=_build_workflow_payload())
+    api_client.post("/api/flows", json=_build_workflow_payload())
+    duplicate_response = api_client.post("/api/flows", json=_build_workflow_payload())
     assert duplicate_response.status_code == 400
     assert "already exists" in duplicate_response.json()["detail"]
 
@@ -144,7 +144,7 @@ def test_create_workflow_with_missing_workflow_name_returns_422(test_client_and_
     """GIVEN a payload missing workflow_name WHEN creating a workflow THEN 422 is returned."""
     api_client, _ = test_client_and_store
     invalid_payload = {key: value for key, value in _build_workflow_payload().items() if key != "workflow_name"}
-    response = api_client.post("/api/workflows", json=invalid_payload)
+    response = api_client.post("/api/flows", json=invalid_payload)
     assert response.status_code == 422
 
 
@@ -152,17 +152,17 @@ def test_create_workflow_with_missing_rule_set_returns_422(test_client_and_store
     """GIVEN a payload missing rule_set WHEN creating a workflow THEN 422 is returned."""
     api_client, _ = test_client_and_store
     invalid_payload = {key: value for key, value in _build_workflow_payload().items() if key != "rule_set"}
-    response = api_client.post("/api/workflows", json=invalid_payload)
+    response = api_client.post("/api/flows", json=invalid_payload)
     assert response.status_code == 422
 
 
 def test_update_workflow_returns_updated_description(test_client_and_store):
     """GIVEN an existing workflow WHEN updating it THEN the new description is returned."""
     api_client, _ = test_client_and_store
-    api_client.post("/api/workflows", json=_build_workflow_payload())
+    api_client.post("/api/flows", json=_build_workflow_payload())
     updated_payload = _build_workflow_payload()
     updated_payload["description"] = "Updated description for testing."
-    response = api_client.put("/api/workflows/test-workflow", json=updated_payload)
+    response = api_client.put("/api/flows/test-workflow", json=updated_payload)
     assert response.status_code == 200
     assert response.json()["description"] == "Updated description for testing."
 
@@ -170,8 +170,8 @@ def test_update_workflow_returns_updated_description(test_client_and_store):
 def test_update_workflow_increments_version_number(test_client_and_store):
     """GIVEN an existing workflow WHEN updating it THEN the version number is incremented."""
     api_client, _ = test_client_and_store
-    api_client.post("/api/workflows", json=_build_workflow_payload())
-    update_response = api_client.put("/api/workflows/test-workflow", json=_build_workflow_payload())
+    api_client.post("/api/flows", json=_build_workflow_payload())
+    update_response = api_client.put("/api/flows/test-workflow", json=_build_workflow_payload())
     assert update_response.status_code == 200
     assert update_response.json()["version"] == 2
 
@@ -179,24 +179,24 @@ def test_update_workflow_increments_version_number(test_client_and_store):
 def test_update_nonexistent_workflow_returns_404(test_client_and_store):
     """GIVEN no matching workflow WHEN updating THEN 404 is returned."""
     api_client, _ = test_client_and_store
-    response = api_client.put("/api/workflows/does-not-exist", json=_build_workflow_payload())
+    response = api_client.put("/api/flows/does-not-exist", json=_build_workflow_payload())
     assert response.status_code == 404
 
 
 def test_delete_workflow_returns_204_on_success(test_client_and_store):
     """GIVEN an existing workflow WHEN deleting it THEN 204 is returned."""
     api_client, _ = test_client_and_store
-    api_client.post("/api/workflows", json=_build_workflow_payload())
-    response = api_client.delete("/api/workflows/test-workflow")
+    api_client.post("/api/flows", json=_build_workflow_payload())
+    response = api_client.delete("/api/flows/test-workflow")
     assert response.status_code == 204
 
 
 def test_delete_workflow_removes_it_from_listing(test_client_and_store):
     """GIVEN a deleted workflow WHEN listing workflows THEN it no longer appears."""
     api_client, _ = test_client_and_store
-    api_client.post("/api/workflows", json=_build_workflow_payload())
-    api_client.delete("/api/workflows/test-workflow")
-    list_response = api_client.get("/api/workflows")
+    api_client.post("/api/flows", json=_build_workflow_payload())
+    api_client.delete("/api/flows/test-workflow")
+    list_response = api_client.get("/api/flows")
     workflow_names = [workflow["workflow_name"] for workflow in list_response.json()]
     assert "test-workflow" not in workflow_names
 
@@ -204,7 +204,7 @@ def test_delete_workflow_removes_it_from_listing(test_client_and_store):
 def test_delete_nonexistent_workflow_returns_404(test_client_and_store):
     """GIVEN no matching workflow WHEN deleting THEN 404 is returned."""
     api_client, _ = test_client_and_store
-    response = api_client.delete("/api/workflows/does-not-exist")
+    response = api_client.delete("/api/flows/does-not-exist")
     assert response.status_code == 404
 
 
@@ -476,8 +476,8 @@ def test_reopen_pending_stop_event_returns_400(test_client_and_store):
 def test_status_endpoint_returns_correct_counts(test_client_and_store):
     """GIVEN mixed data in the store WHEN fetching status THEN counts reflect reality."""
     api_client, store = test_client_and_store
-    api_client.post("/api/workflows", json=_build_workflow_payload("wf-1"))
-    api_client.post("/api/workflows", json=_build_workflow_payload("wf-2"))
+    api_client.post("/api/flows", json=_build_workflow_payload("wf-1"))
+    api_client.post("/api/flows", json=_build_workflow_payload("wf-2"))
     api_client.post("/api/watchers", json=_build_watcher_payload("watcher-1"))
     api_client.post("/api/routes", json=_build_route_payload("route-1"))
     _seed_pending_stop_event(store)
@@ -2113,19 +2113,19 @@ def test_chat_message_streams_tokens_runs_tool_and_persists(test_client_and_stor
     assert [message["role"] for message in persisted] == ["user", "assistant", "user", "assistant"]
 
 
-# ── Playbook library (read-only) endpoints ────────────────────────────────────
+# ── Workflow library (read-only) endpoints ────────────────────────────────────
 
 
 def test_list_playbooks_returns_playbook_one_with_graph(test_client_and_store):
-    """GIVEN a seeded store WHEN listing playbooks THEN Playbook #1 is returned with its graph."""
+    """GIVEN a seeded store WHEN listing workflows THEN Workflow #1 is returned with its graph."""
     api_client, _store = test_client_and_store
 
-    response = api_client.get("/api/playbooks")
+    response = api_client.get("/api/workflows")
 
     assert response.status_code == 200
-    playbooks = response.json()
-    assert len(playbooks) == 1
-    sdlc = playbooks[0]
+    workflows = response.json()
+    assert len(workflows) == 1
+    sdlc = workflows[0]
     assert sdlc["playbook_id"] == "playbook_1_sdlc"
     assert sdlc["is_builtin"] is True
     assert sdlc["trigger"].strip()
@@ -2136,14 +2136,14 @@ def test_list_playbooks_returns_playbook_one_with_graph(test_client_and_store):
 
 
 def test_get_playbook_by_id_and_404(test_client_and_store):
-    """GIVEN a seeded store WHEN getting a playbook by id THEN it returns, and 404 for unknown ids."""
+    """GIVEN a seeded store WHEN getting a workflow by id THEN it returns, and 404 for unknown ids."""
     api_client, _store = test_client_and_store
 
-    found = api_client.get("/api/playbooks/playbook_1_sdlc")
+    found = api_client.get("/api/workflows/playbook_1_sdlc")
     assert found.status_code == 200
     assert found.json()["playbook_id"] == "playbook_1_sdlc"
 
-    missing = api_client.get("/api/playbooks/does_not_exist")
+    missing = api_client.get("/api/workflows/does_not_exist")
     assert missing.status_code == 404
 
 
@@ -2234,17 +2234,17 @@ def test_test_connector_agent_reports_not_offline_testable(test_client_and_store
     assert body["ran"] is False and body["reason"]
 
 
-# ── Playbook Builder (draft → approve → library) endpoints ────────────────────
+# ── Workflow Builder (draft → approve → library) endpoints ────────────────────
 
 
 def test_draft_playbook_validates_without_saving(test_client_and_store):
     """GIVEN a valid spec WHEN drafting THEN a graph is returned but the library is unchanged."""
     api_client, store = test_client_and_store
-    _enable_dev_mode(api_client)  # playbook authoring is Dev-Mode-gated
-    before = len(store.list_playbooks())
+    _enable_dev_mode(api_client)  # workflow authoring is Dev-Mode-gated
+    before = len(store.list_workflows())
 
     response = api_client.post(
-        "/api/playbooks/draft",
+        "/api/workflows/draft",
         json={
             "name": "Quick Triage",
             "trigger": "Run me when a low-priority request arrives.",
@@ -2257,15 +2257,15 @@ def test_draft_playbook_validates_without_saving(test_client_and_store):
     assert body["source"] == "generated"
     assert len(body["graph_spec"]["nodes"]) >= 3  # two steps + a terminal
     # Draft is NOT persisted.
-    assert len(store.list_playbooks()) == before
+    assert len(store.list_workflows()) == before
 
 
 def test_draft_playbook_rejects_a_watcher_step(test_client_and_store):
     """GIVEN a watcher in the steps WHEN drafting THEN the API rejects it (422)."""
     api_client, _store = test_client_and_store
-    _enable_dev_mode(api_client)  # playbook authoring is Dev-Mode-gated
+    _enable_dev_mode(api_client)  # workflow authoring is Dev-Mode-gated
     response = api_client.post(
-        "/api/playbooks/draft",
+        "/api/workflows/draft",
         json={"name": "Bad", "trigger": "run me when", "worker_agent_ids": ["watcher_servicenow_poller"]},
     )
     assert response.status_code == 422
@@ -2274,10 +2274,10 @@ def test_draft_playbook_rejects_a_watcher_step(test_client_and_store):
 def test_create_then_delete_generated_playbook(test_client_and_store):
     """GIVEN an approved spec WHEN created THEN it joins the library and can be deleted."""
     api_client, store = test_client_and_store
-    _enable_dev_mode(api_client)  # playbook authoring is Dev-Mode-gated
+    _enable_dev_mode(api_client)  # workflow authoring is Dev-Mode-gated
 
     created = api_client.post(
-        "/api/playbooks",
+        "/api/workflows",
         json={
             "name": "Quick Triage",
             "trigger": "Run me when a low-priority request arrives.",
@@ -2286,27 +2286,27 @@ def test_create_then_delete_generated_playbook(test_client_and_store):
     )
     assert created.status_code == 201
     playbook_id = created.json()["playbook_id"]
-    assert store.get_playbook(playbook_id) is not None  # persisted (the approval)
+    assert store.get_workflow(playbook_id) is not None  # persisted (the approval)
 
-    assert api_client.delete(f"/api/playbooks/{playbook_id}").status_code == 204
-    assert store.get_playbook(playbook_id) is None
+    assert api_client.delete(f"/api/workflows/{playbook_id}").status_code == 204
+    assert store.get_workflow(playbook_id) is None
 
 
 def test_builtin_playbook_cannot_be_deleted(test_client_and_store):
-    """GIVEN Playbook #1 WHEN deleting it THEN the API protects it (400)."""
+    """GIVEN Workflow #1 WHEN deleting it THEN the API protects it (400)."""
     api_client, _store = test_client_and_store
-    assert api_client.delete("/api/playbooks/playbook_1_sdlc").status_code == 400
+    assert api_client.delete("/api/workflows/playbook_1_sdlc").status_code == 400
 
 
-# ── Playbook run (Phase 7: wire + monitor) ─────────────────────────────────────
+# ── Workflow run (Phase 7: wire + monitor) ─────────────────────────────────────
 
 _RUN_SAMPLE = {"title": "Add CSV export", "description": "As an analyst I want CSV export."}
 
 
 def test_end_to_end_draft_approve_run(test_client_and_store):
-    """The whole chain: draft a playbook of offline workers, approve it, then run it over the registry."""
+    """The whole chain: draft a workflow of offline workers, approve it, then run it over the registry."""
     api_client, _store = test_client_and_store
-    _enable_dev_mode(api_client)  # playbook authoring is Dev-Mode-gated
+    _enable_dev_mode(api_client)  # workflow authoring is Dev-Mode-gated
     spec = {
         "name": "Readiness + clarify",
         "trigger": "Run me to check readiness and ask questions.",
@@ -2314,14 +2314,14 @@ def test_end_to_end_draft_approve_run(test_client_and_store):
     }
 
     # Draft (preview) — not saved.
-    assert api_client.post("/api/playbooks/draft", json=spec).status_code == 200
+    assert api_client.post("/api/workflows/draft", json=spec).status_code == 200
     # Approve (save).
-    created = api_client.post("/api/playbooks", json=spec)
+    created = api_client.post("/api/workflows", json=spec)
     assert created.status_code == 201
     playbook_id = created.json()["playbook_id"]
 
     # Run it over the registry.
-    run = api_client.post(f"/api/playbooks/{playbook_id}/run", json={"sample_input": _RUN_SAMPLE})
+    run = api_client.post(f"/api/workflows/{playbook_id}/run", json={"sample_input": _RUN_SAMPLE})
     assert run.status_code == 200
     body = run.json()
     assert body["completed"] is True
@@ -2330,9 +2330,9 @@ def test_end_to_end_draft_approve_run(test_client_and_store):
 
 
 def test_run_builtin_playbook_one_skips_connectors_offline(test_client_and_store):
-    """Running Playbook #1 offline runs the analytical steps and honestly skips the connector steps."""
+    """Running Workflow #1 offline runs the analytical steps and honestly skips the connector steps."""
     api_client, _store = test_client_and_store
-    run = api_client.post("/api/playbooks/playbook_1_sdlc/run", json={"sample_input": _RUN_SAMPLE})
+    run = api_client.post("/api/workflows/playbook_1_sdlc/run", json={"sample_input": _RUN_SAMPLE})
     assert run.status_code == 200
     by_agent = {s["agent_id"]: s["status"] for s in run.json()["steps"]}
     assert by_agent["worker_validator"] == "ran"
@@ -2342,7 +2342,7 @@ def test_run_builtin_playbook_one_skips_connectors_offline(test_client_and_store
 
 def test_run_unknown_playbook_returns_404(test_client_and_store):
     api_client, _store = test_client_and_store
-    assert api_client.post("/api/playbooks/nope/run", json={"sample_input": {}}).status_code == 404
+    assert api_client.post("/api/workflows/nope/run", json={"sample_input": {}}).status_code == 404
 
 
 def test_test_gap_agent_runs_offline(test_client_and_store):
@@ -2359,11 +2359,11 @@ def test_test_gap_agent_runs_offline(test_client_and_store):
 
 
 def test_run_live_playbook_uses_live_executors(test_client_and_store, monkeypatch):
-    """GIVEN live executors WHEN running a playbook live THEN the connector steps run via them."""
+    """GIVEN live executors WHEN running a workflow live THEN the connector steps run via them."""
     api_client, _store = test_client_and_store
-    _enable_dev_mode(api_client)  # playbook authoring is Dev-Mode-gated
+    _enable_dev_mode(api_client)  # workflow authoring is Dev-Mode-gated
     created = api_client.post(
-        "/api/playbooks",
+        "/api/workflows",
         json={"name": "Live", "trigger": "run me live", "worker_agent_ids": ["worker_validator"]},
     )
     playbook_id = created.json()["playbook_id"]
@@ -2376,7 +2376,7 @@ def test_run_live_playbook_uses_live_executors(test_client_and_store, monkeypatc
     monkeypatch.setattr("admin_console_api.build_live_executors_from_environment", fake_live_executors)
 
     response = api_client.post(
-        f"/api/playbooks/{playbook_id}/run-live", json={"sample_input": {"ticket_id": "INC1"}}
+        f"/api/workflows/{playbook_id}/run-live", json={"sample_input": {"ticket_id": "INC1"}}
     )
     assert response.status_code == 200
     body = response.json()
@@ -2386,15 +2386,15 @@ def test_run_live_playbook_uses_live_executors(test_client_and_store, monkeypatc
 
 def test_run_live_unknown_playbook_returns_404(test_client_and_store):
     api_client, _store = test_client_and_store
-    assert api_client.post("/api/playbooks/nope/run-live", json={"sample_input": {}}).status_code == 404
+    assert api_client.post("/api/workflows/nope/run-live", json={"sample_input": {}}).status_code == 404
 
 
 def test_run_live_returns_503_when_connectors_unconfigured(test_client_and_store, monkeypatch):
     """GIVEN no connector credentials WHEN running live THEN a clear 503 is returned (not a 500)."""
     api_client, _store = test_client_and_store
-    _enable_dev_mode(api_client)  # playbook authoring is Dev-Mode-gated
+    _enable_dev_mode(api_client)  # workflow authoring is Dev-Mode-gated
     created = api_client.post(
-        "/api/playbooks",
+        "/api/workflows",
         json={"name": "Live", "trigger": "run me live", "worker_agent_ids": ["worker_validator"]},
     )
     playbook_id = created.json()["playbook_id"]
@@ -2404,7 +2404,7 @@ def test_run_live_returns_503_when_connectors_unconfigured(test_client_and_store
 
     monkeypatch.setattr("admin_console_api.build_live_executors_from_environment", unconfigured)
 
-    response = api_client.post(f"/api/playbooks/{playbook_id}/run-live", json={"sample_input": {}})
+    response = api_client.post(f"/api/workflows/{playbook_id}/run-live", json={"sample_input": {}})
     assert response.status_code == 503
     assert "not configured" in response.json()["detail"]
 
@@ -2516,11 +2516,11 @@ def test_create_agent_succeeds_when_dev_mode_on(test_client_and_store):
 
 
 def test_playbook_draft_and_save_forbidden_when_dev_mode_off(test_client_and_store):
-    """GIVEN Dev Mode off WHEN drafting or saving a playbook THEN both endpoints refuse with 403."""
+    """GIVEN Dev Mode off WHEN drafting or saving a workflow THEN both endpoints refuse with 403."""
     api_client, _store = test_client_and_store
     payload = {"name": "P", "trigger": "run me", "worker_agent_ids": ["worker_intake"]}
-    assert api_client.post("/api/playbooks/draft", json=payload).status_code == 403
-    assert api_client.post("/api/playbooks", json=payload).status_code == 403
+    assert api_client.post("/api/workflows/draft", json=payload).status_code == 403
+    assert api_client.post("/api/workflows", json=payload).status_code == 403
 
 
 def test_runtime_config_round_trips_dev_mode_flag(test_client_and_store):

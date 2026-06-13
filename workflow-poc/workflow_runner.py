@@ -1,7 +1,7 @@
 """
-The playbook runner — executes a registered playbook over the agent registry (Phase 7: wire).
+The workflow runner — executes a registered workflow over the agent registry (Phase 7: wire).
 
-This is the wire that brings the pieces together: a playbook (built-in or generated) is run by
+This is the wire that brings the pieces together: a workflow (built-in or generated) is run by
 walking its graph's agent steps in order and dispatching each one to its implementation. Two paths:
 
 - **Offline** (no credentials): the analytical workers with a deterministic rule-based path (the
@@ -23,7 +23,7 @@ from typing import Any, Callable, Sequence
 
 from agent_registry import AgentRecord
 from agent_test_runner import run_agent_offline
-from playbook_registry import NODE_KIND_AGENT, Playbook
+from workflow_registry import NODE_KIND_AGENT, Workflow
 
 # A live executor runs one connector-backed step: it receives the accumulated run context and returns
 # a ``{"summary": str, "output": dict}`` result. Injected by a credentialed caller; absent in CI.
@@ -36,7 +36,7 @@ STEP_STATUS_ERROR = "error"
 
 @dataclass(frozen=True)
 class PlaybookStepRun:
-    """The outcome of running one playbook step."""
+    """The outcome of running one workflow step."""
 
     agent_id: str
     name: str
@@ -47,7 +47,7 @@ class PlaybookStepRun:
 
 @dataclass(frozen=True)
 class PlaybookRun:
-    """The trace of running a whole playbook: its ordered steps plus whether every step ran."""
+    """The trace of running a whole workflow: its ordered steps plus whether every step ran."""
 
     playbook_id: str
     completed: bool
@@ -61,20 +61,20 @@ def _thread_output_into_context(context: dict[str, Any], output: dict[str, Any])
     """Carry useful outputs forward so a later step sees an earlier one's result.
 
     Kept intentionally narrow: the validator's missing criteria become the gap step's
-    ``missing_criteria`` so the two analytical workers chain just like they do in Playbook #1.
+    ``missing_criteria`` so the two analytical workers chain just like they do in Workflow #1.
     """
     if "missing_criteria" in output:
         context["missing_criteria"] = list(output["missing_criteria"])
 
 
-def run_playbook(
-    playbook: Playbook,
+def run_workflow(
+    workflow: Workflow,
     sample_input: dict[str, Any],
     agents: Sequence[AgentRecord],
     *,
     executors: dict[str, StepExecutor] | None = None,
 ) -> PlaybookRun:
-    """Run a playbook's agent steps in order and return the trace.
+    """Run a workflow's agent steps in order and return the trace.
 
     ``executors`` maps an agent id to a live implementation (for connector-backed steps). Steps with
     no executor fall back to the offline runner; if that has no path for the agent, the step is
@@ -86,7 +86,7 @@ def run_playbook(
     step_runs: list[PlaybookStepRun] = []
     completed = True
 
-    for node in playbook.graph_spec.nodes:
+    for node in workflow.graph_spec.nodes:
         if node.kind != NODE_KIND_AGENT or not node.agent_id:
             continue
         agent_id = node.agent_id
@@ -113,4 +113,4 @@ def run_playbook(
             step_runs.append(PlaybookStepRun(agent_id, name, STEP_STATUS_SKIPPED, offline_result["reason"] or "", None))
             completed = False
 
-    return PlaybookRun(playbook_id=playbook.playbook_id, completed=completed, steps=step_runs)
+    return PlaybookRun(playbook_id=workflow.playbook_id, completed=completed, steps=step_runs)

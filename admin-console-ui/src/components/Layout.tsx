@@ -21,8 +21,7 @@ const NAV_LINKS = [
   { to: '/runtime', label: 'Runtime', icon: '◎' },
   { to: '/observability', label: 'Observability', icon: '⬟' },
   { to: '/agents', label: 'Agents', icon: '◇' },
-  { to: '/playbooks', label: 'Playbooks', icon: '◆' },
-  { to: '/workflow-routes', label: 'Workflows', icon: '⬠' },
+  { to: '/workflows', label: 'Workflows', icon: '◆' },
   { to: '/guide', label: 'User Guide', icon: 'ⓘ' },
 ] as const;
 

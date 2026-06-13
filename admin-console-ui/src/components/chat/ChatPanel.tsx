@@ -12,9 +12,9 @@ import { useDevModeEnabled } from '../../contexts/DevModeContext';
 import FlowbotSetup from './FlowbotSetup';
 import UserSelector from './UserSelector';
 
-// Quick-action chips. The agent/playbook authoring prompts are Dev-Mode-only so they don't
+// Quick-action chips. The agent/workflow authoring prompts are Dev-Mode-only so they don't
 // advertise the hidden builder capability during a normal demo.
-const DEV_MODE_QUICK_ACTIONS = ['Create an agent', 'Build a playbook'];
+const DEV_MODE_QUICK_ACTIONS = ['Create an agent', 'Build a workflow'];
 const BASE_QUICK_ACTIONS = [
   'Show me the workflow templates',
   'How does the review queue work?',
@@ -78,7 +78,7 @@ export default function ChatPanel() {
 
   // Read an attached workflow spec file (Mermaid or markdown/plain text) into the composer as a
   // build request. Read client-side — no upload endpoint. The operator reviews the message and
-  // sends it like any other; the assistant decomposes it into agents + a playbook.
+  // sends it like any other; the assistant decomposes it into agents + a workflow.
   const handleAttachSpec = (event: React.ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
     event.target.value = ''; // reset so the same file can be re-selected
@@ -87,7 +87,7 @@ export default function ChatPanel() {
     reader.onload = () => {
       const contents = typeof reader.result === 'string' ? reader.result : '';
       setDraft(
-        'Build the agents and playbook for this workflow spec — reuse existing agents where one ' +
+        'Build the agents and workflow for this workflow spec — reuse existing agents where one ' +
           'fits, and if it has branches build the best linear approximation and tell me what could ' +
           'not be expressed yet:\n\n```\n' +
           contents +
@@ -149,7 +149,7 @@ export default function ChatPanel() {
         {!isSelectingUser && !isOnboarding && messages.length === 0 && (
           <div className="text-sm text-gray-400">
             <p className="mb-3">
-              Describe what you want to build — an agent or a playbook — or ask how anything in the
+              Describe what you want to build — an agent or a workflow — or ask how anything in the
               console works.
             </p>
             <div className="flex flex-wrap gap-2">

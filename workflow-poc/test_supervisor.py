@@ -1,5 +1,5 @@
 """
-Tests for the Supervisor (Phase 3 of the agents -> supervisor -> playbooks direction).
+Tests for the Supervisor (Phase 3 of the agents -> supervisor -> workflows direction).
 
 The headline guarantee is **zero behavior change**: the Supervisor's branch decision is pinned, in
 ``test_supervisor_branch_matches_orchestrator_router``, against the *real*

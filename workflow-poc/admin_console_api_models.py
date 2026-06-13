@@ -15,7 +15,7 @@ from pydantic import BaseModel, ConfigDict, Field
 # ── Request models ─────────────────────────────────────────────────────────────
 
 
-class WorkflowRequest(BaseModel):
+class FlowRequest(BaseModel):
     """Inbound payload for creating or replacing a named workflow definition."""
 
     model_config = ConfigDict(str_strip_whitespace=True)
@@ -88,7 +88,7 @@ class ChatMessageRequest(BaseModel):
 # ── Response models ────────────────────────────────────────────────────────────
 
 
-class WorkflowResponse(BaseModel):
+class FlowResponse(BaseModel):
     """Outbound representation of a persisted workflow definition."""
 
     workflow_name: str
@@ -1233,6 +1233,8 @@ class PipelineWorkItemResponse(BaseModel):
 
     The ticket_id (SNow INC number) is the primary identifier that ties together
     the intake execution log, the build run, and the production run.
+    langfuse_trace_url is set when Langfuse is configured and a run ID exists —
+    it links directly to that run's trace in the Langfuse dashboard.
     """
 
     ticket_id: str
@@ -1247,6 +1249,7 @@ class PipelineWorkItemResponse(BaseModel):
     updated_at: str
     build_run_id: str | None = None
     production_run_id: str | None = None
+    langfuse_trace_url: str | None = None
     events: list[PipelineEventResponse]
 
 
@@ -1419,11 +1422,11 @@ class SetupConfigureLLMRequest(BaseModel):
     )
 
 
-# ── Playbook library response models ──────────────────────────────────────────
+# ── Workflow library response models ──────────────────────────────────────────
 
 
-class PlaybookNodeResponse(BaseModel):
-    """One node in a playbook's renderable graph, returned to the read-only viewer."""
+class WorkflowNodeResponse(BaseModel):
+    """One node in a workflow's renderable graph, returned to the read-only viewer."""
 
     node_id: str
     label: str
@@ -1432,23 +1435,23 @@ class PlaybookNodeResponse(BaseModel):
     agent_id: str | None = Field(None, description="The registry agent this node runs, when kind is agent.")
 
 
-class PlaybookEdgeResponse(BaseModel):
-    """A directed, optionally labeled edge between two playbook nodes."""
+class WorkflowEdgeResponse(BaseModel):
+    """A directed, optionally labeled edge between two workflow nodes."""
 
     source: str
     target: str
     label: str = ""
 
 
-class PlaybookGraphResponse(BaseModel):
-    """The read-only node/edge graph the viewer renders for a playbook."""
+class WorkflowGraphResponse(BaseModel):
+    """The read-only node/edge graph the viewer renders for a workflow."""
 
-    nodes: list[PlaybookNodeResponse] = Field(default_factory=list)
-    edges: list[PlaybookEdgeResponse] = Field(default_factory=list)
+    nodes: list[WorkflowNodeResponse] = Field(default_factory=list)
+    edges: list[WorkflowEdgeResponse] = Field(default_factory=list)
 
 
-class PlaybookResponse(BaseModel):
-    """A registered playbook — routing metadata plus its renderable graph (read-only this phase)."""
+class WorkflowResponse(BaseModel):
+    """A registered workflow — routing metadata plus its renderable graph (read-only this phase)."""
 
     playbook_id: str
     name: str
@@ -1456,7 +1459,7 @@ class PlaybookResponse(BaseModel):
     trigger: str = Field(..., description="The plain-English 'run me when…' the supervisor routes on.")
     source: str = Field(..., description="builtin | generated")
     graph_ref: str = Field("", description="Reference to the executable form (rails id or generated file).")
-    graph_spec: PlaybookGraphResponse = Field(default_factory=PlaybookGraphResponse)
+    graph_spec: WorkflowGraphResponse = Field(default_factory=WorkflowGraphResponse)
     is_builtin: bool = True
     created_at: str
 
@@ -1534,8 +1537,8 @@ class WorkflowStepModel(BaseModel):
     agent_id: str | None = Field(None, description="For agent steps: the registered worker agent id.")
 
 
-class PlaybookDraftRequest(BaseModel):
-    """Inbound spec to generate a playbook: pick registered worker agents, in order, plus metadata.
+class WorkflowDraftRequest(BaseModel):
+    """Inbound spec to generate a workflow: pick registered worker agents, in order, plus metadata.
 
     This is the entire generation surface — no code, no free-form graph. The server validates the
     steps against the registry and assembles the graph deterministically.
@@ -1544,9 +1547,9 @@ class PlaybookDraftRequest(BaseModel):
     steps and HITL gates alongside agent steps.
     """
 
-    name: str = Field(..., min_length=1, description="Display name for the playbook.")
+    name: str = Field(..., min_length=1, description="Display name for the workflow.")
     trigger: str = Field(..., min_length=1, description="The 'run me when…' the supervisor routes on.")
-    description: str = Field("", description="What the playbook does.")
+    description: str = Field("", description="What the workflow does.")
     worker_agent_ids: list[str] = Field(
         default_factory=list, description="Ordered list of registered worker agent ids — the steps."
     )
@@ -1559,17 +1562,17 @@ class PlaybookDraftRequest(BaseModel):
     )
 
 
-# ── Playbook run (Phase 7: wire + monitor) ─────────────────────────────────────
+# ── Workflow run (Phase 7: wire + monitor) ─────────────────────────────────────
 
 
-class PlaybookRunRequest(BaseModel):
-    """A sample input to run a playbook against (offline where possible)."""
+class WorkflowRunRequest(BaseModel):
+    """A sample input to run a workflow against (offline where possible)."""
 
     sample_input: dict[str, Any] = Field(default_factory=dict)
 
 
-class PlaybookStepRunResponse(BaseModel):
-    """The outcome of one playbook step in a run trace."""
+class WorkflowStepRunResponse(BaseModel):
+    """The outcome of one workflow step in a run trace."""
 
     agent_id: str
     name: str
@@ -1578,9 +1581,9 @@ class PlaybookStepRunResponse(BaseModel):
     output: dict[str, Any] | None = None
 
 
-class PlaybookRunResponse(BaseModel):
-    """The trace of running a playbook — the console's monitoring view of a run."""
+class WorkflowRunResponse(BaseModel):
+    """The trace of running a workflow — the console's monitoring view of a run."""
 
     playbook_id: str
     completed: bool = Field(..., description="True when every step ran (no step skipped or errored).")
-    steps: list[PlaybookStepRunResponse] = Field(default_factory=list)
+    steps: list[WorkflowStepRunResponse] = Field(default_factory=list)

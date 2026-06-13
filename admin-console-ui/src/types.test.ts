@@ -2,7 +2,7 @@
 // These act as compile-time documentation and catch interface regressions.
 import { describe, it, expect } from 'vitest';
 import type {
-  Workflow,
+  FlowDefinition,
   ServiceNowConfig,
   StopEvent,
   NotificationChannel,
@@ -10,11 +10,11 @@ import type {
   LifecycleTimelineEntry,
 } from './types';
 
-describe('Workflow type', () => {
+describe('FlowDefinition type', () => {
   it('accepts a fully-populated workflow object', () => {
-    const workflowRecord: Workflow = {
+    const workflowRecord: FlowDefinition = {
       id: 'wf-1',
-      name: 'Test Workflow',
+      name: 'Test FlowDefinition',
       validationRules: ['rule one'],
       gapQuestions: ['question one'],
       createdAt: new Date().toISOString(),
@@ -64,7 +64,7 @@ describe('StopEvent type', () => {
     const eventRecord: StopEvent = {
       id: 'se-1',
       workflowId: 'wf-1',
-      workflowName: 'Workflow',
+      workflowName: 'FlowDefinition',
       reason: 'Gap analysis',
       summary: 'Waiting for Product Owner',
       checkpointId: 'checkpoint-1',

@@ -1,9 +1,9 @@
 """
 The Supervisor — the agent we build and control that routes work between the registry's agents.
 
-Phase 3 of the agents -> supervisor -> playbooks direction. LangGraph gives us the primitives
+Phase 3 of the agents -> supervisor -> workflows direction. LangGraph gives us the primitives
 (a state graph, routing, persistence); the routing *policy* is ours. For the gated SDLC flow
-("Playbook #1") the rails are deterministic structure, not an LLM prompt the model might ignore:
+("Workflow #1") the rails are deterministic structure, not an LLM prompt the model might ignore:
 the Supervisor reads the workflow state and follows the declared order, and it cannot skip the
 Definition-of-Ready gate before Jira or the gap/HITL gate on the not-ready path.
 
@@ -64,7 +64,7 @@ class SupervisorRails:
 
     These are *rails*, not suggestions: the order (intake -> validation -> branch) and the gate
     (validation must pass before Jira) are encoded here as structure, not left to model judgement.
-    The richer first-class Playbook model arrives in a later phase; for now this is Playbook #1.
+    The richer first-class Workflow model arrives in a later phase; for now this is Workflow #1.
     """
 
     intake_agent_id: str = AGENT_ID_INTAKE

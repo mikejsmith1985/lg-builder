@@ -1,5 +1,5 @@
 """
-Tests for the live playbook executors (the wire from the runner to the real services).
+Tests for the live workflow executors (the wire from the runner to the real services).
 
 Uses fake async services so the executor wiring — request building, response mapping, and state
 threading between steps — is proven without any credentials. A credentialed session swaps in the
@@ -9,9 +9,9 @@ real services via build_live_executors_from_environment().
 from __future__ import annotations
 
 from agent_registry import AGENT_ID_INTAKE, AGENT_ID_JIRA, build_builtin_agents
-from live_playbook_executors import build_live_executors
-from playbook_builder import build_linear_playbook
-from playbook_runner import STEP_STATUS_RAN, run_playbook
+from live_workflow_executors import build_live_executors
+from workflow_builder import build_linear_workflow
+from workflow_runner import STEP_STATUS_RAN, run_workflow
 
 
 class _FakeIntakeService:
@@ -41,11 +41,11 @@ def test_live_executors_run_intake_then_jira_with_state_threading():
     jira = _FakeJiraService()
     executors = build_live_executors(
         intake_service=_FakeIntakeService(),
-        validator_service=_FailingService(),  # unused in this playbook
+        validator_service=_FailingService(),  # unused in this workflow
         gap_service=_FailingService(),
         jira_service=jira,
     )
-    playbook = build_linear_playbook(
+    workflow = build_linear_workflow(
         name="Intake -> Jira",
         trigger="Run me to intake then create Jira.",
         description="",
@@ -53,7 +53,7 @@ def test_live_executors_run_intake_then_jira_with_state_threading():
         agents=agents,
     )
 
-    run = run_playbook(playbook, {"ticket_id": "INC123"}, agents, executors=executors)
+    run = run_workflow(workflow, {"ticket_id": "INC123"}, agents, executors=executors)
 
     assert run.completed is True
     assert [s.status for s in run.steps] == [STEP_STATUS_RAN, STEP_STATUS_RAN]
@@ -71,12 +71,12 @@ def test_live_executor_records_a_service_failure_as_an_error_step():
         gap_service=_FailingService(),
         jira_service=_FailingService(),
     )
-    playbook = build_linear_playbook(
+    workflow = build_linear_workflow(
         name="Intake only", trigger="run me", description="",
         worker_agent_ids=[AGENT_ID_INTAKE], agents=agents,
     )
 
-    run = run_playbook(playbook, {"ticket_id": "INC1"}, agents, executors=executors)
+    run = run_workflow(workflow, {"ticket_id": "INC1"}, agents, executors=executors)
 
     assert run.completed is False
     assert run.steps[0].status == "error"
@@ -86,7 +86,7 @@ def test_live_executor_records_a_service_failure_as_an_error_step():
 def test_ensure_connector_env_from_store_fills_missing_without_overriding():
     """GIVEN a saved config WHEN bridging to env THEN missing connector vars are filled (setdefault)."""
     import os
-    from live_playbook_executors import ensure_connector_env_from_store
+    from live_workflow_executors import ensure_connector_env_from_store
 
     class _SN:
         instance_url = "https://demo.service-now.com"

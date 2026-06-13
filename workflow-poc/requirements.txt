@@ -20,6 +20,7 @@ pydantic>=2.0.0
 # the one compatible with langgraph 1.x (2.x pins langgraph-checkpoint<3 and conflicts).
 langgraph>=1.0,<2.0
 langgraph-checkpoint-sqlite>=3.0,<4.0
+langgraph-checkpoint-postgres>=2.0,<3.0
 # LangChain provider integrations — the unified chat_model_factory builds a BaseChatModel per
 # selected provider, so every LLM feature (validation/text/planning/streaming/tools) goes through
 # the framework (.invoke/.astream/.with_structured_output/.bind_tools) instead of hand-rolled HTTP.
