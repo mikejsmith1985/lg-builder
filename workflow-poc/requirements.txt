@@ -20,7 +20,11 @@ pydantic>=2.0.0
 # Tighten all three floors so pip cannot land on a mismatched combination.
 langgraph>=1.2,<2.0
 langgraph-checkpoint-sqlite>=3.1,<4.0
-langgraph-checkpoint-postgres>=2.0,<3.0
+# Postgres async driver for the built-in langgraph.checkpoint.postgres checkpointer.
+# langgraph-checkpoint-postgres (2.x PyPI package) is for old langgraph 0.2.x and conflicts
+# with checkpoint 4.x — do NOT add it. In langgraph 1.2+, postgres support is in the main
+# langgraph package; psycopg is the only additional dependency required.
+psycopg[binary,pool]>=3.1,<4.0
 # LangChain provider integrations — the unified chat_model_factory builds a BaseChatModel per
 # selected provider, so every LLM feature (validation/text/planning/streaming/tools) goes through
 # the framework (.invoke/.astream/.with_structured_output/.bind_tools) instead of hand-rolled HTTP.
