@@ -13,12 +13,10 @@ openai>=1.12.0
 # Utilities
 python-dotenv>=1.0.0
 pydantic>=2.0.0
-# LangGraph: pinned to the 1.x major that is installed and tested. The previous
-# >=0.2.0 floor predated the stable dynamic interrupt()/Command(resume=...) API and
-# could resolve an incompatible pre-1.0 build. The checkpoint-sqlite saver provides
-# the durable, swappable workflow-state backend (AsyncSqliteSaver); its 3.x line is
-# the one compatible with langgraph 1.x (2.x pins langgraph-checkpoint<3 and conflicts).
-langgraph>=1.0,<2.0
+# LangGraph: floor raised to 1.2 because checkpoint-sqlite 3.x (our sqlite saver) requires
+# langgraph-checkpoint>=3.0 (3.0.x) or >=4.1.0 (3.1.x), which only ships with langgraph 1.2+.
+# Pip backtracks to 1.0.x when given >=1.0 and cannot satisfy both constraints simultaneously.
+langgraph>=1.2,<2.0
 langgraph-checkpoint-sqlite>=3.0,<4.0
 langgraph-checkpoint-postgres>=2.0,<3.0
 # LangChain provider integrations — the unified chat_model_factory builds a BaseChatModel per
