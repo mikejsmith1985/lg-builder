@@ -110,3 +110,34 @@ def test_poll_cli_error_treated_as_aborted():
     executor = AcaJobRepoTestExecutor("j", "rg", command_runner=lambda args: CommandResult(1, "", "boom"))
     executor._active.add("exec1")
     assert executor.poll_outcome(StartedExecution("run1", "exec1")) == RunOutcome.ABORTED.value
+
+
+# ── Sim executor (local/demo, no Azure) ──────────────────────────────────────────
+
+
+def test_simulated_outcome_is_deterministic_by_repo_name():
+    from repo_test_executor import simulated_outcome
+
+    assert simulated_outcome("hello-world")[0] == "passed"
+    assert simulated_outcome("my-failing-service")[0] == "failed"
+    assert simulated_outcome("notest-repo")[0] == "no_tests"
+
+
+def test_sim_record_result_writes_outcome_and_frees_slot(tmp_path):
+    import os
+    from datetime import datetime, timedelta, timezone
+
+    from admin_console_store import AdminConsoleStore
+    from repo_test_executor import SimRepoTestExecutor
+
+    database_path = os.path.join(tmp_path, "t.sqlite3")
+    store = AdminConsoleStore(database_path=database_path)
+    target = _target("run-sim")
+    store.upsert_build_run_repo_target(target)
+    store.mint_callback_grant("run-sim", "tok", (datetime.now(timezone.utc) + timedelta(minutes=10)).isoformat())
+    store.mark_callback_started("run-sim")
+    assert store.count_in_flight_repo_runs() == 1
+
+    SimRepoTestExecutor(database_path, delay_seconds=0).record_result("run-sim", target.repo_ref, target.repo, "tok")
+    assert store.get_build_run_test_result("run-sim").outcome == "passed"
+    assert store.count_in_flight_repo_runs() == 0  # grant consumed → slot freed

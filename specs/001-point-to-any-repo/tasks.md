@@ -110,13 +110,13 @@ description: "Task list for: Point the Pipeline at Any Repository"
 ### Tests for User Story 3 (write first, must FAIL)
 
 - [X] T032 [P] [US3] Unit tests for the entitlement precheck (200 → allow; 401/403/404 → refuse with non-disclosing message) in `workflow-poc/test_repo_entitlement.py` (mocked GitHub)
-- [ ] T033 [P] [US3] Integration test: unentitled token → `403`/not-accessible, NO `build_run_id` created, NO clone attempted in `workflow-poc/test_admin_console_api.py` (SC-004)
+- [X] T033 [P] [US3] Integration test: unentitled token → `403`/not-accessible, NO `build_run_id` created, NO clone attempted in `workflow-poc/test_admin_console_api.py` (SC-004)
 
 ### Implementation for User Story 3
 
 - [X] T034 [P] [US3] Implement `workflow-poc/repo_entitlement.py`: `check_entitlement(host, owner, repo, token) -> Result` via GitHub REST (`GET /repos/{owner}/{repo}`), mapping 401/403/404 to a single non-disclosing refusal (R5)
-- [ ] T035 [US3] Wire the entitlement precheck into `start_build_run()` BEFORE persisting the target or creating the run, so unauthorized targets never persist/fetch (`workflow-poc/admin_console_api.py`) (depends on T019/T034)
-- [ ] T036 [US3] Map mid-flight clone/auth failure (token lost access) to `outcome:"aborted"` with an access-error detail in `deploy/aca/job-runner/run_tests.sh` + executor status handling (`workflow-poc/repo_test_executor.py`)
+- [X] T035 [US3] Wire the entitlement precheck into `start_build_run()` BEFORE persisting the target or creating the run, so unauthorized targets never persist/fetch (`workflow-poc/admin_console_api.py`) (depends on T019/T034)
+- [X] T036 [US3] Map mid-flight clone/auth failure (token lost access) to `outcome:"aborted"` with an access-error detail in `deploy/aca/job-runner/run_tests.sh` + executor status handling (`workflow-poc/repo_test_executor.py`)
 
 **Checkpoint**: Private-repo support with correct, non-leaky authorization.
 
@@ -124,13 +124,13 @@ description: "Task list for: Point the Pipeline at Any Repository"
 
 ## Phase 6: Polish & Cross-Cutting Concerns
 
-- [ ] T037 [P] [US1] UI: add repository identifier + access-token input to the run-trigger surface in `admin-console-ui/src/` (token field is write-only, never rendered back)
-- [ ] T038 [P] [US1] UI: per-run results view showing `repo_ref` + outcome, and a "my runs" filter using `owner_key`, in `admin-console-ui/src/`
+- [X] T037 [P] [US1] UI: add repository identifier + access-token input to the run-trigger surface in `admin-console-ui/src/` (token field is write-only, never rendered back)
+- [X] T038 [P] [US1] UI: per-run results view showing `repo_ref` + outcome, and a "my runs" filter using `owner_key`, in `admin-console-ui/src/`
 - [ ] T039 [US2] UX test (Cypress + `cypress-real-events`, via `run-dev-clean.ps1`): trigger a run from the UI and see a real outcome (Article V)
 - [ ] T040 [P] Secret-handling audit: grep run records, API responses, and logs for the token value → zero occurrences; add a test asserting redaction (quickstart "Secret-handling check", Article IX)
 - [ ] T041 [P] Operational note + handling for image-pull/`ImagePullFailure` → surfaced as `aborted`, not silent pass, documented near `repo_test_executor.py` (R7, Article X)
 - [ ] T042 Run the full quickstart.md validation (Scenarios 1–5 + secret check) against the deployed app + job and record evidence (Article X)
-- [ ] T043 [P] Update `CHANGELOG.md` with the final behavior summary before opening the PR (Article VI)
+- [X] T043 [P] Update `CHANGELOG.md` with the final behavior summary before opening the PR (Article VI)
 
 ---
 

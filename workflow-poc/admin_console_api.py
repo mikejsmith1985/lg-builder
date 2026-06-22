@@ -3469,6 +3469,17 @@ def _get_repo_test_executor() -> RepoTestExecutor | None:
     if _repo_test_executor_initialized:
         return _repo_test_executor
     _repo_test_executor_initialized = True
+    mode = os.getenv("REPO_TEST_EXECUTOR", "").strip().lower()
+    if mode == "sim":
+        # Local/demo executor: no Azure, no real code execution — synthesizes results so the full
+        # UI flow (queue → running → outcome) works on a developer machine. NOT for production.
+        from repo_test_executor import SimRepoTestExecutor
+
+        _repo_test_executor = SimRepoTestExecutor(
+            resolve_default_database_path(),
+            delay_seconds=float(os.getenv("REPO_TEST_SIM_DELAY_SECONDS", "2")),
+        )
+        return _repo_test_executor
     job_name = os.getenv("REPO_TEST_JOB_NAME", "")
     resource_group = os.getenv("REPO_TEST_RESOURCE_GROUP", "")
     if job_name and resource_group:
@@ -4127,11 +4138,15 @@ async def start_build_run(
 async def list_build_runs(
     store: StoreDep,
     status: str | None = Query(None, description="Filter by workflow_status value."),
+    owner_key: str | None = Query(None, description="Return only member-test runs for this owner_key ('my runs')."),
 ) -> list[BuildRunResponse]:
-    """List all build workflow runs, optionally filtered by status."""
-    logger.info("GET /api/build-runs — status=%s", status)
+    """List build workflow runs. Includes per-run repo target + test outcome; optional 'my runs' filter."""
+    logger.info("GET /api/build-runs — status=%s owner_key=%s", status, bool(owner_key))
     build_states = store.list_build_runs(status_filter=status)
-    return [_build_run_to_response(build_state) for build_state in build_states]
+    responses = [_build_run_to_response(build_state, store=store) for build_state in build_states]
+    if owner_key:
+        responses = [r for r in responses if r.owner_key == owner_key]
+    return responses
 
 
 @app.get("/api/build-runs/{run_id}", response_model=BuildRunResponse)

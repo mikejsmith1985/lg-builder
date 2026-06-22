@@ -647,3 +647,22 @@ export interface RunCheckpointTimeline {
   checkpoints: CheckpointEntry[];
   backend: 'postgres' | 'unavailable' | string;
 }
+
+/** A member-targeted test run (point-to-any-repo) as surfaced to the UI. Never carries the token. */
+export interface RepoTestRun {
+  buildRunId: string;
+  repoRef: string | null;
+  ownerKey: string | null;
+  /** passed | failed | no_tests | aborted, or null while queued/running. */
+  testOutcome: string | null;
+  testSummary: string | null;
+  createdTimestamp: string;
+}
+
+/** Inbound fields for triggering a member-targeted test run. */
+export interface StartRepoTestRunInput {
+  repository: string;
+  accessToken: string;
+  branch?: string;
+  testCommand?: string;
+}

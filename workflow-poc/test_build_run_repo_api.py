@@ -136,6 +136,16 @@ def test_callback_rejects_bad_token_then_double_post(client_and_store):
     assert second.status_code == 409  # already reported
 
 
+def test_list_filters_by_owner_key_for_my_runs(client_and_store):
+    api_client, _ = client_and_store
+    run_a = _trigger_repo_run(api_client, token="ghp_member_A").json()
+    _trigger_repo_run(api_client, token="ghp_member_B")
+    owner_a = run_a["owner_key"]
+    mine = api_client.get(f"/api/build-runs?owner_key={owner_a}").json()
+    assert [r["build_run_id"] for r in mine] == [run_a["build_run_id"]]
+    assert all(r["owner_key"] == owner_a for r in mine)
+
+
 def test_callback_unknown_run_is_404(client_and_store):
     api_client, _ = client_and_store
     response = api_client.post(

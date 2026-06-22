@@ -15,12 +15,17 @@ via callback or derive from a terminal job status.
 
 from __future__ import annotations
 
+import logging
 import subprocess
+import threading
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from typing import Callable
 
-from repo_run import RepoRunTarget, RunOutcome
+from repo_run import RepoRunTarget, RunOutcome, TestRunResult
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -213,3 +218,68 @@ def _parse_execution_status(stdout: str) -> str:
     properties = payload.get("properties") if isinstance(payload, dict) else None
     status = (properties or {}).get("status") if isinstance(properties, dict) else None
     return status or EXECUTION_RUNNING
+
+
+def simulated_outcome(repo: str) -> tuple[str, str]:
+    """Deterministic demo outcome from the repo name (so the sim is predictable to click through)."""
+    name = (repo or "").lower()
+    if "fail" in name:
+        return RunOutcome.FAILED.value, "Simulated: 2 passed, 1 failed."
+    if "notest" in name or "no-test" in name or "empty" in name:
+        return RunOutcome.NO_TESTS.value, "Simulated: no tests found."
+    return RunOutcome.PASSED.value, "Simulated: 5 passed."
+
+
+class SimRepoTestExecutor(RepoTestExecutor):
+    """No-Azure executor for local demos and end-to-end UI walkthroughs.
+
+    Instead of starting an ACA Job, it briefly marks the run running, then records a synthesized
+    result after a short delay (so the UI shows queued → running → outcome) and frees the slot — so
+    the queue, cap, callback-surfacing, and drainer all behave exactly as they would in the cloud,
+    with no real (untrusted) code execution. Outcome is derived from the repo name (see
+    ``simulated_outcome``). NOT for production — there is no isolation; it fabricates results.
+    """
+
+    def __init__(self, database_path: str, delay_seconds: float = 2.0) -> None:
+        self._database_path = database_path
+        self._delay_seconds = delay_seconds
+
+    def start(
+        self,
+        target: RepoRunTarget,
+        access_token: str,
+        callback_url: str,
+        callback_token: str,
+        timeout_seconds: int,
+    ) -> StartedExecution:
+        """Schedule a simulated completion; return immediately like a real job start."""
+        timer = threading.Timer(
+            self._delay_seconds,
+            self.record_result,
+            args=(target.build_run_id, target.repo_ref, target.repo, callback_token),
+        )
+        timer.daemon = True
+        timer.start()
+        return StartedExecution(build_run_id=target.build_run_id, execution_name=f"sim-{target.build_run_id[:8]}")
+
+    def record_result(self, build_run_id: str, repo_ref: str, repo: str, callback_token: str) -> None:
+        """Write the simulated outcome and free the slot (callable directly in tests, sync)."""
+        from admin_console_store import AdminConsoleStore
+
+        outcome, summary = simulated_outcome(repo)
+        store = AdminConsoleStore(database_path=self._database_path)
+        store.upsert_build_run_test_result(
+            build_run_id,
+            TestRunResult(
+                outcome=outcome,
+                summary=summary,
+                repo_ref=repo_ref,
+                executor="sim",
+                finished_at=datetime.now(timezone.utc).isoformat(),
+            ),
+        )
+        store.consume_callback_grant(build_run_id, callback_token)  # frees the in-flight slot
+
+    def poll_outcome(self, execution: StartedExecution) -> str | None:
+        """Sim runs always report via record_result; nothing to resolve here."""
+        return None
