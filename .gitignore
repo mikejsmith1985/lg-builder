@@ -123,3 +123,6 @@ workflow-poc/.local-demo/
 workflow-poc/.escalation_env.json
 # Real team.env must never be committed (only team.env.example is tracked)
 team.env
+
+# Personal one-shot snow-bot launcher (machine-specific vault temp path; not shared)
+launch-snow-bot-now.ps1
