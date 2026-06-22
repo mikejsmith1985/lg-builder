@@ -123,3 +123,6 @@ workflow-poc/.local-demo/
 workflow-poc/.escalation_env.json
 # Real team.env must never be committed (only team.env.example is tracked)
 team.env
+
+# Spec Kit transient local "active feature" pointer (per-developer, not shared state)
+.specify/feature.json

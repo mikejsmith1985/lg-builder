@@ -46,8 +46,6 @@ When suggesting changes, respect these core principles documented in GOVERNANCE.
 <!-- SPECKIT START -->
 ## Active Spec Kit Feature
 
-- **Active feature**: Full Agent Configurability & Visibility
+- **Feature**: Full Agent Configurability & Visibility (branch `feature/agent-config-visibility`)
 - **Plan**: `specs/002-agent-config-visibility/plan.md` (spec, research, data-model, contracts/, quickstart, tasks alongside)
-- **Also in progress**: Point the Pipeline at Any Repository — `specs/001-point-to-any-repo/plan.md` (through tasks + analyze; not yet implemented)
-- **Branch note**: both specs currently share `feature/point-to-any-repo`; 002 needs its own `feature/agent-config-visibility` before implementation (Article III).
 <!-- SPECKIT END -->
