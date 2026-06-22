@@ -12,6 +12,7 @@ import type { FormEvent } from 'react';
 import { Link } from 'react-router-dom';
 import { getAgents, updateAgent, deleteAgent, testAgent, createAgent } from '../api/client';
 import type { AgentRecord, AgentRecordInput, AgentTestResult } from '../types';
+import AgentConfigForm from '../components/AgentConfigForm';
 import { useOptionalChat, type DraftSignal } from '../contexts/ChatContext';
 import { useDevModeEnabled } from '../contexts/DevModeContext';
 
@@ -568,7 +569,13 @@ export default function AgentBuilder() {
                     {JSON.stringify(selected, null, 2)}
                   </pre>
                 ) : (
-                  <AgentCardView agent={selected} />
+                  <div className="space-y-5">
+                    <AgentCardView agent={selected} />
+                    <div className="pt-4 border-t border-gray-800">
+                      <h3 className="text-sm font-semibold text-gray-200 mb-2">Full configuration</h3>
+                      <AgentConfigForm agentId={selected.agentId} />
+                    </div>
+                  </div>
                 )}
 
                 {mode === 'view' && (

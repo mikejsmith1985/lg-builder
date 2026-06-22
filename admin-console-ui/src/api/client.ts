@@ -51,6 +51,8 @@ import type {
   WorkflowStepRun,
   AgentRecord,
   AgentRecordInput,
+  AgentConfigSchema,
+  AgentConfigGroup,
   AgentTestResult,
   CloseLoopLinkItem,
   CloseLoopLinksData,
@@ -1554,6 +1556,18 @@ export async function deleteAgent(agentId: string): Promise<void> {
   } catch (error) {
     throw new Error(buildUserFriendlyErrorMessage(error));
   }
+}
+
+/**
+ * Fetches an agent's full behavior-driving config as a self-describing schema
+ * (groups of labeled fields with value + provenance). The structural keys are already
+ * the API's shape; only `agent_id` is normalized to `agentId` for the UI.
+ */
+export async function getAgentConfigSchema(agentId: string): Promise<AgentConfigSchema> {
+  const response = await httpClient.get<{ agent_id: string; groups: AgentConfigGroup[] }>(
+    `/agents/${encodeURIComponent(agentId)}/config-schema`,
+  );
+  return { agentId: response.data.agent_id, groups: response.data.groups ?? [] };
 }
 
 /** Runs an agent against a sample input (offline) and returns the result. */

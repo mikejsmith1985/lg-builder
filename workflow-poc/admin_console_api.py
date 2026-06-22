@@ -87,6 +87,9 @@ from admin_console_api_models import (
     WorkflowRunResponse,
     AgentRecordRequest,
     AgentRecordResponse,
+    AgentConfigSchemaResponse,
+    AgentConfigUpdateRequest,
+    AgentConfigResetRequest,
     AgentTestRequest,
     AgentTestResponse,
     WatcherRequest,
@@ -106,6 +109,7 @@ import asyncio
 import uuid
 
 from agent_registry import AgentIoContract, AgentRecord
+from agent_config_schema import build_agent_config_schema
 from agent_test_runner import run_agent_offline
 from workflow_builder import build_linear_workflow
 from workflow_runner import run_workflow
@@ -4374,6 +4378,26 @@ async def get_agent(agent_id: str, store: StoreDep) -> AgentRecordResponse:
     if record is None:
         raise HTTPException(status_code=404, detail=f"Agent '{agent_id}' not found.")
     return AgentRecordResponse(**record.to_dict())
+
+
+@app.get("/api/agents/{agent_id}/config-schema", response_model=AgentConfigSchemaResponse)
+async def get_agent_config_schema(agent_id: str, store: StoreDep) -> AgentConfigSchemaResponse:
+    """Return an agent's full behavior-driving config as a labeled, self-describing schema.
+
+    Consolidates the agent record with the separately-stored validation criteria into one
+    surface so nothing behavior-driving is hidden or raw-JSON-only (FR-001/003/004). Secret
+    fields are sentinel-masked (FR-013); each field carries default-vs-override provenance
+    (SC-007). 404 when the agent does not exist.
+    """
+    logger.info("GET /api/agents/%s/config-schema", agent_id)
+    record = store.get_agent_record(agent_id)
+    if record is None:
+        raise HTTPException(status_code=404, detail=f"Agent '{agent_id}' not found.")
+    active_config = store.get_active_config()
+    validation = active_config.validation if active_config else None
+    override = store.get_agent_config_override(agent_id)
+    schema = build_agent_config_schema(record, validation, override)
+    return AgentConfigSchemaResponse(**schema.to_dict())
 
 
 @app.post("/api/agents", response_model=AgentRecordResponse, status_code=201)

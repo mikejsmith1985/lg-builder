@@ -305,6 +305,19 @@ class AdminConsoleStore:
                 )
                 """
             )
+            # Per-agent config overrides — operator/assistant edits to a built-in or custom
+            # agent's behavior-driving config, stored APART from the agent record so cold-start
+            # re-seeding (seed_builtin_agents) can never wipe them. Sparse: values_json holds only
+            # the overridden field keys; the effective config = shipped default → global → override.
+            database_connection.execute(
+                """
+                CREATE TABLE IF NOT EXISTS agent_config_overrides (
+                    agent_id TEXT PRIMARY KEY,
+                    values_json TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                )
+                """
+            )
             configured_columns = {
                 selected_row[1]
                 for selected_row in database_connection.execute("PRAGMA table_info(full_config)").fetchall()
@@ -1607,6 +1620,80 @@ class AdminConsoleStore:
         """Seed (and refresh) the built-in agent registry. Idempotent across restarts."""
         for builtin_agent in build_builtin_agents():
             self.upsert_agent_record(builtin_agent)
+
+    # ── Per-agent config overrides ────────────────────────────────────────────────
+    # These survive cold-start re-seeding (seed_builtin_agents never touches this table),
+    # so an operator/assistant edit to a built-in agent is not wiped on the next restart.
+
+    def get_agent_config_override(self, agent_id: str) -> dict[str, Any]:
+        """Return the sparse override map for an agent (field key → value), or {} when none."""
+        with closing(sqlite3.connect(self.database_path)) as database_connection:
+            selected_row = database_connection.execute(
+                "SELECT values_json FROM agent_config_overrides WHERE agent_id = ?",
+                (agent_id,),
+            ).fetchone()
+        if selected_row is None:
+            return {}
+        return dict(json.loads(selected_row[0]))
+
+    def upsert_agent_config_override(self, agent_id: str, values: dict[str, Any]) -> dict[str, Any]:
+        """Merge the given field values into the agent's sparse override and return the merged map.
+
+        Only the supplied keys are written; existing overridden keys are preserved. Passing an
+        empty mapping is a no-op that returns the current override unchanged.
+        """
+        merged = self.get_agent_config_override(agent_id)
+        merged.update(values)
+        with closing(sqlite3.connect(self.database_path)) as database_connection:
+            database_connection.execute(
+                """
+                INSERT INTO agent_config_overrides (agent_id, values_json, updated_at)
+                VALUES (?, ?, ?)
+                ON CONFLICT(agent_id) DO UPDATE SET
+                    values_json = excluded.values_json,
+                    updated_at = excluded.updated_at
+                """,
+                (agent_id, json.dumps(merged, sort_keys=True), datetime.now(timezone.utc).isoformat()),
+            )
+            database_connection.commit()
+        return merged
+
+    def delete_agent_config_override_keys(self, agent_id: str, field_keys: list[str] | None) -> dict[str, Any]:
+        """Remove specific override keys (or all, when field_keys is None/empty) and return what remains.
+
+        Used by the reset-to-default flow: deleting a key makes the field fall back to the global /
+        shipped default on the next resolve.
+        """
+        if not field_keys:
+            with closing(sqlite3.connect(self.database_path)) as database_connection:
+                database_connection.execute(
+                    "DELETE FROM agent_config_overrides WHERE agent_id = ?",
+                    (agent_id,),
+                )
+                database_connection.commit()
+            return {}
+        remaining = self.get_agent_config_override(agent_id)
+        for field_key in field_keys:
+            remaining.pop(field_key, None)
+        with closing(sqlite3.connect(self.database_path)) as database_connection:
+            if remaining:
+                database_connection.execute(
+                    """
+                    INSERT INTO agent_config_overrides (agent_id, values_json, updated_at)
+                    VALUES (?, ?, ?)
+                    ON CONFLICT(agent_id) DO UPDATE SET
+                        values_json = excluded.values_json,
+                        updated_at = excluded.updated_at
+                    """,
+                    (agent_id, json.dumps(remaining, sort_keys=True), datetime.now(timezone.utc).isoformat()),
+                )
+            else:
+                database_connection.execute(
+                    "DELETE FROM agent_config_overrides WHERE agent_id = ?",
+                    (agent_id,),
+                )
+            database_connection.commit()
+        return remaining
 
     # ── Workflow library ─────────────────────────────────────────────────────────
 

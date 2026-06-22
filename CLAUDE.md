@@ -42,3 +42,12 @@ When suggesting changes, respect these core principles documented in GOVERNANCE.
 - No sensitive data in public AI models
 - Transparency and traceability in AI usage
 - Enterprise-grade tools with zero-data-retention agreements
+
+<!-- SPECKIT START -->
+## Active Spec Kit Feature
+
+- **Active feature**: Full Agent Configurability & Visibility
+- **Plan**: `specs/002-agent-config-visibility/plan.md` (spec, research, data-model, contracts/, quickstart, tasks alongside)
+- **Also in progress**: Point the Pipeline at Any Repository — `specs/001-point-to-any-repo/plan.md` (through tasks + analyze; not yet implemented)
+- **Branch note**: both specs currently share `feature/point-to-any-repo`; 002 needs its own `feature/agent-config-visibility` before implementation (Article III).
+<!-- SPECKIT END -->
