@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
 # ── Request models ─────────────────────────────────────────────────────────────
@@ -1077,24 +1077,60 @@ class FieldMappingConfigResponse(BaseModel):
 # ── Build workflow request / response models ───────────────────────────────────
 
 
+class RepoTargetRequest(BaseModel):
+    """A member-supplied repository target for a run (point the pipeline at any repo).
+
+    The access_token is the member's own secret: used for the entitlement precheck and clone, it is
+    NEVER stored or echoed — only a salted owner_key derived from it is persisted.
+    """
+
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    repository: str = Field(..., min_length=1, description="owner/repo or a full GitHub URL.")
+    access_token: str = Field(..., min_length=1, description="Repo access token (secret; never stored/echoed).")
+    branch: str = Field("", description="Branch/ref to test; empty = the repository's default branch.")
+    test_command: str = Field("", description="Override test command; empty = auto-detect (Python/Node).")
+    timeout_seconds: int | None = Field(None, description="Hard run time bound; default applied when omitted.")
+
+
 class StartBuildRunRequest(BaseModel):
     """Inbound payload for registering a new build workflow run.
 
     The runner picks up newly created runs (workflow_status=ASSIGNED, no assigned_developer)
     and calls the BuildWorkflowOrchestrator to drive them to the first HITL pause.
+
+    A run may be tied to an intake/Jira ticket (the existing SDLC path) OR carry a ``repo_target``
+    to point the pipeline at an arbitrary member repository. Exactly one of those must be provided.
     """
 
     model_config = ConfigDict(str_strip_whitespace=True)
 
-    intake_ticket_id: str = Field(
-        ..., min_length=1, description="The originating ServiceNow ticket ID."
+    intake_ticket_id: str = Field("", description="The originating ServiceNow ticket ID (SDLC path).")
+    jira_issue_id: str = Field("", description="Jira issue key, e.g. PROJ-1 (SDLC path).")
+    jira_issue_url: str | None = Field(None, description="Full URL to the Jira issue.")
+    repo_target: RepoTargetRequest | None = Field(
+        None, description="Point the run at any repository instead of an intake/Jira ticket."
     )
-    jira_issue_id: str = Field(
-        ..., min_length=1, description="Jira issue key, e.g. PROJ-1."
-    )
-    jira_issue_url: str | None = Field(
-        None, description="Full URL to the Jira issue."
-    )
+
+    @model_validator(mode="after")
+    def _require_ticket_or_repo_target(self) -> "StartBuildRunRequest":
+        """Preserve the existing contract (intake + jira required) unless a repo_target is given."""
+        if self.repo_target is None:
+            if not self.intake_ticket_id or not self.jira_issue_id:
+                raise ValueError("intake_ticket_id and jira_issue_id are required when no repo_target is provided.")
+        return self
+
+
+class TestResultCallbackRequest(BaseModel):
+    """Result posted back by the test-runner job for a run (authenticated by the callback token)."""
+
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    outcome: str = Field(..., description="passed | failed | no_tests | aborted.")
+    summary: str = Field("", description="One-line human-readable result.")
+    detail: str = Field("", description="Captured output excerpt (token-redacted by the runner).")
+    started_at: str = Field("", description="ISO-8601 start time.")
+    finished_at: str = Field("", description="ISO-8601 finish time.")
 
 
 class ResumeBuildRunRequest(BaseModel):
@@ -1139,6 +1175,12 @@ class BuildRunResponse(BaseModel):
     updated_timestamp: str
     # Set when a HITL resume has been submitted via the API and is awaiting runner pickup.
     resume_pending_context: str | None = None
+    # Per-run repository targeting (point-to-any-repo). Present only for member-targeted runs;
+    # never includes the access token (only the salted owner_key).
+    repo_ref: str | None = None
+    owner_key: str | None = None
+    test_outcome: str | None = None
+    test_summary: str | None = None
 
 
 class BuildWorkflowConfigRequest(BaseModel):

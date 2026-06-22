@@ -15,7 +15,7 @@ import os
 import sqlite3
 from typing import Any
 
-from repo_run import RepoRunTarget
+from repo_run import RepoRunTarget, TestRunResult
 
 from admin_console_models import (
     AdminConsoleConfig,
@@ -330,6 +330,15 @@ class AdminConsoleStore:
                     callback_token TEXT NOT NULL,
                     expires_at TEXT NOT NULL,
                     is_used INTEGER NOT NULL DEFAULT 0
+                )
+                """
+            )
+            # The definitive test outcome a job posts back for a run (one row per run).
+            database_connection.execute(
+                """
+                CREATE TABLE IF NOT EXISTS build_run_test_results (
+                    build_run_id TEXT PRIMARY KEY,
+                    result_json TEXT NOT NULL
                 )
                 """
             )
@@ -1725,6 +1734,30 @@ class AdminConsoleStore:
             )
             database_connection.commit()
         return True
+
+    def upsert_build_run_test_result(self, build_run_id: str, result: TestRunResult) -> None:
+        """Record (or replace) the definitive test outcome a job posted for a run."""
+        with closing(sqlite3.connect(self.database_path)) as database_connection:
+            database_connection.execute(
+                """
+                INSERT INTO build_run_test_results (build_run_id, result_json)
+                VALUES (?, ?)
+                ON CONFLICT(build_run_id) DO UPDATE SET result_json = excluded.result_json
+                """,
+                (build_run_id, json.dumps(result.to_dict(), sort_keys=True)),
+            )
+            database_connection.commit()
+
+    def get_build_run_test_result(self, build_run_id: str) -> TestRunResult | None:
+        """Return a run's recorded test result, or None when none has been posted."""
+        with closing(sqlite3.connect(self.database_path)) as database_connection:
+            selected_row = database_connection.execute(
+                "SELECT result_json FROM build_run_test_results WHERE build_run_id = ?",
+                (build_run_id,),
+            ).fetchone()
+        if selected_row is None:
+            return None
+        return TestRunResult.from_dict(json.loads(selected_row[0]))
 
     # ── Workflow library ─────────────────────────────────────────────────────────
 

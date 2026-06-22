@@ -58,18 +58,18 @@ description: "Task list for: Point the Pipeline at Any Repository"
 
 ### Tests for User Story 1 (write first, must FAIL)
 
-- [ ] T015 [P] [US1] Contract test for `POST /api/build-runs` with a `repo_target` block (201 + `repo_ref` + `owner_key`, **no token echoed**; 400 on malformed identifier) in `workflow-poc/test_admin_console_api.py` per contracts/http-api.md §1
-- [ ] T016 [P] [US1] Contract test for `POST /api/build-runs/{id}/test-results` callback (200 records result; 401 bad token; 404 unknown run) in `workflow-poc/test_admin_console_api.py` per contracts/http-api.md §2
+- [X] T015 [P] [US1] Contract test for `POST /api/build-runs` with a `repo_target` block (201 + `repo_ref` + `owner_key`, **no token echoed**; 400 on malformed identifier) in `workflow-poc/test_admin_console_api.py` per contracts/http-api.md §1
+- [X] T016 [P] [US1] Contract test for `POST /api/build-runs/{id}/test-results` callback (200 records result; 401 bad token; 404 unknown run) in `workflow-poc/test_admin_console_api.py` per contracts/http-api.md §2
 - [ ] T017 [P] [US1] Integration test: trigger a run (no branch/command supplied) against a disposable repo with a passing test → tests the repo's **default branch** with **auto-detected** runner → callback recorded → `outcome:"passed"` with correct `repo_ref`; plus a case where the stack is undetected/uncovered → `outcome:"no_tests"` (FR-003a/FR-001a) in `workflow-poc/test_repo_test_executor.py`
 - [ ] T018 [P] [US1] Regression test: a build run WITHOUT `repo_target` behaves exactly as today (hello-world sim path) in `workflow-poc/test_build_workflow_runner.py` (SC-007)
 
 ### Implementation for User Story 1
 
-- [ ] T019 [US1] Extend `start_build_run()` in `workflow-poc/admin_console_api.py` to accept optional `repo_target` (`repository`, `access_token`, optional `branch`/`ref`, optional `test_command`, optional `timeout_seconds`): normalize via repo_target.py, compute owner_key, persist `RepoRunTarget` (no token), mint `CallbackGrant`, create run — never store/return the token (depends on T005/T006/T007/T010)
+- [X] T019 [US1] Extend `start_build_run()` in `workflow-poc/admin_console_api.py` to accept optional `repo_target` (`repository`, `access_token`, optional `branch`/`ref`, optional `test_command`, optional `timeout_seconds`): normalize via repo_target.py, compute owner_key, persist `RepoRunTarget` (no token), mint `CallbackGrant`, create run — never store/return the token (depends on T005/T006/T007/T010)
 - [ ] T020 [US1] Resolve the per-run target at run start in `workflow-poc/build_workflow_runner.py`: branch = supplied ref else the repo's **default branch** (FR-001a/Q2; not the Jira pattern); test command = supplied else auto-detect (FR-003a/Q1); timeout = supplied else 600s (Q4); pass repo/branch/token/command/timeout to the executor (depends on T011/T012)
 - [ ] T021 [US1] No-regression guard for the legacy SDLC PR-gated path: the member test-run path does NOT poll for a PR (no FR requires it), so ensure `GithubPrPoller` still reads the GLOBAL config unchanged for the existing SDLC build flow and is simply bypassed when a `repo_target` is present, in `workflow-poc/github_integration.py` + `build_workflow_runner.py` (SC-007/M1). If a future requirement gates a member run on a PR, scope that separately.
-- [ ] T022 [US1] Implement the callback endpoint `POST /api/build-runs/{id}/test-results` in `workflow-poc/admin_console_api.py` (validate-and-consume grant, record `TestRunResult` onto BuildState)
-- [ ] T023 [US1] Surface results: include embedded `TestRunResult` (outcome/summary/detail_ref/repo_ref) in `get_build_run()` response in `workflow-poc/admin_console_api.py`
+- [X] T022 [US1] Implement the callback endpoint `POST /api/build-runs/{id}/test-results` in `workflow-poc/admin_console_api.py` (validate-and-consume grant, record `TestRunResult` onto BuildState)
+- [X] T023 [US1] Surface results: include embedded `TestRunResult` (outcome/summary/detail_ref/repo_ref) in `get_build_run()` response in `workflow-poc/admin_console_api.py`
 - [ ] T024 [US1] Token redaction + validation/error handling on the trigger path (malformed identifier → 400; provider unreachable → 502) and ensure no token in logs (Article IX)
 
 **Checkpoint**: MVP — a member can point at an accessible repo and get real, attributed test results. STOP & validate via quickstart Scenario 1.

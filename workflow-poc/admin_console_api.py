@@ -18,11 +18,11 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from contextlib import asynccontextmanager, AsyncExitStack
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Annotated
 
-from fastapi import Depends, FastAPI, HTTPException, Query, Request
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
@@ -3415,8 +3415,12 @@ from admin_console_api_models import (
     ResumeProductionRunRequest,
     StartBuildRunRequest,
     StartProductionRunRequest,
+    TestResultCallbackRequest,
 )
 from admin_console_models import BuildWorkflowConfig, ProductionWorkflowConfig
+from repo_target import compute_owner_key, normalize_repository
+from repo_entitlement import check_entitlement
+from repo_run import RepoRunTarget, RunOutcome, TestRunResult
 from schemas import BuildState, ProductionState, WorkflowStatus
 from uuid import uuid4
 
@@ -3440,8 +3444,23 @@ def _create_production_run_id() -> str:
 def _build_run_to_response(
     build_state: BuildState,
     resume_pending_context: str | None = None,
+    store: "AdminConsoleStore | None" = None,
 ) -> BuildRunResponse:
-    """Convert a BuildState domain object to its API response shape."""
+    """Convert a BuildState domain object to its API response shape.
+
+    When ``store`` is supplied, the per-run repository target (repo_ref/owner_key) and any recorded
+    test result are included — never the access token (only the salted owner_key).
+    """
+    repo_ref = owner_key = test_outcome = test_summary = None
+    if store is not None:
+        target = store.get_build_run_repo_target(build_state.build_run_id)
+        if target is not None:
+            repo_ref = target.repo_ref
+            owner_key = target.owner_key
+        result = store.get_build_run_test_result(build_state.build_run_id)
+        if result is not None:
+            test_outcome = result.outcome
+            test_summary = result.summary
     return BuildRunResponse(
         build_run_id=build_state.build_run_id,
         intake_ticket_id=build_state.intake_ticket_id,
@@ -3457,6 +3476,10 @@ def _build_run_to_response(
         created_timestamp=build_state.created_timestamp,
         updated_timestamp=build_state.updated_timestamp,
         resume_pending_context=resume_pending_context,
+        repo_ref=repo_ref,
+        owner_key=owner_key,
+        test_outcome=test_outcome,
+        test_summary=test_summary,
     )
 
 
@@ -3958,20 +3981,57 @@ async def start_build_run(
     (Phase 6) detects newly created runs and drives them through the
     BuildWorkflowOrchestrator to the first HITL checkpoint.
     """
-    logger.info("POST /api/build-runs — jira_issue_id=%s", request.jira_issue_id)
+    logger.info("POST /api/build-runs — jira_issue_id=%s repo=%s", request.jira_issue_id,
+                request.repo_target.repository if request.repo_target else None)
     run_id = _create_build_run_id()
     now_iso = datetime.now(timezone.utc).isoformat()
+
+    resolved_target: RepoRunTarget | None = None
+    if request.repo_target is not None:
+        # Normalize the identifier (400 on malformed) BEFORE any network call or run creation.
+        try:
+            host, owner, repo = normalize_repository(request.repo_target.repository)
+        except ValueError as normalization_error:
+            raise HTTPException(status_code=400, detail=str(normalization_error))
+        # Entitlement precheck: refuse an unauthorized target before any code is fetched (SC-004).
+        entitlement = check_entitlement(owner, repo, request.repo_target.access_token)
+        if not entitlement.allowed:
+            raise HTTPException(status_code=403, detail=entitlement.reason)
+        resolved_target = RepoRunTarget(
+            build_run_id=run_id,
+            host=host,
+            owner=owner,
+            repo=repo,
+            owner_key=compute_owner_key(request.repo_target.access_token),
+            branch=request.repo_target.branch,
+            test_command=request.repo_target.test_command,
+            created_at=now_iso,
+        )
+
     build_state = BuildState(
         build_run_id=run_id,
-        intake_ticket_id=request.intake_ticket_id,
-        jira_issue_id=request.jira_issue_id,
+        # A member repo run has no intake/Jira ticket — anchor those to the repo ref so the existing
+        # state fields stay populated without inventing ticket ids.
+        intake_ticket_id=request.intake_ticket_id or (resolved_target.repo_ref if resolved_target else ""),
+        jira_issue_id=request.jira_issue_id or (resolved_target.repo_ref if resolved_target else ""),
         jira_issue_url=request.jira_issue_url,
         workflow_status=WorkflowStatus.ASSIGNED,
         created_timestamp=now_iso,
         updated_timestamp=now_iso,
     )
     store.upsert_build_run(build_state)
-    return _build_run_to_response(build_state)
+
+    if resolved_target is not None:
+        # Persist the target (no token) and mint the single-use grant the test-runner job will use
+        # to post results back. The raw token is never stored or returned.
+        store.upsert_build_run_repo_target(resolved_target)
+        timeout_seconds = request.repo_target.timeout_seconds or 600
+        grant_expiry = (
+            datetime.now(timezone.utc) + timedelta(seconds=timeout_seconds + 120)
+        ).isoformat()
+        store.mint_callback_grant(run_id, uuid4().hex, grant_expiry)
+
+    return _build_run_to_response(build_state, store=store)
 
 
 @app.get("/api/build-runs", response_model=list[BuildRunResponse])
@@ -3998,7 +4058,44 @@ async def get_build_run(run_id: str, store: StoreDep) -> BuildRunResponse:
         raise HTTPException(status_code=404, detail=f"Build run '{run_id}' not found.")
     pending_resume = store.get_build_resume_pending(run_id)
     resume_pending_context = pending_resume[0] if pending_resume else None
-    return _build_run_to_response(build_state, resume_pending_context=resume_pending_context)
+    return _build_run_to_response(build_state, resume_pending_context=resume_pending_context, store=store)
+
+
+@app.post("/api/build-runs/{run_id}/test-results", status_code=200)
+async def record_build_run_test_result(
+    run_id: str, request: TestResultCallbackRequest, store: StoreDep, x_callback_token: str = Header(...)
+) -> dict[str, str]:
+    """Record the test outcome a test-runner job posts back for a run (point-to-any-repo).
+
+    Authenticated by the single-use callback token bound to this run — a second post, an expired
+    grant, a wrong token, or an unknown run is refused, so a hostile repo's code cannot post fake
+    results for another run (FR-012). The outcome must be one of the defined terminal outcomes.
+    """
+    logger.info("POST /api/build-runs/%s/test-results — outcome=%s", run_id, request.outcome)
+    if store.get_build_run(run_id) is None:
+        raise HTTPException(status_code=404, detail=f"Build run '{run_id}' not found.")
+    valid_outcomes = {outcome.value for outcome in RunOutcome}
+    if request.outcome not in valid_outcomes:
+        raise HTTPException(status_code=422, detail=f"outcome must be one of {sorted(valid_outcomes)}.")
+    if not store.consume_callback_grant(run_id, x_callback_token):
+        # 401 (bad/expired/missing grant) vs 409 (already reported) — both map to "not accepted".
+        existing = store.get_build_run_test_result(run_id)
+        if existing is not None:
+            raise HTTPException(status_code=409, detail="Results already recorded for this run.")
+        raise HTTPException(status_code=401, detail="Invalid or expired callback token.")
+    target = store.get_build_run_repo_target(run_id)
+    store.upsert_build_run_test_result(
+        run_id,
+        TestRunResult(
+            outcome=request.outcome,
+            summary=request.summary,
+            detail_ref=request.detail,
+            repo_ref=target.repo_ref if target else "",
+            started_at=request.started_at,
+            finished_at=request.finished_at,
+        ),
+    )
+    return {"status": "recorded", "outcome": request.outcome}
 
 
 @app.post("/api/build-runs/{run_id}/resume", response_model=BuildRunResponse, status_code=202)
