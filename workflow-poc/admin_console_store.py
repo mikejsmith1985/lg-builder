@@ -15,6 +15,8 @@ import os
 import sqlite3
 from typing import Any
 
+from repo_run import RepoRunTarget, TestRunResult
+
 from admin_console_models import (
     AdminConsoleConfig,
     BuildWorkflowConfig,
@@ -315,6 +317,51 @@ class AdminConsoleStore:
                     agent_id TEXT PRIMARY KEY,
                     values_json TEXT NOT NULL,
                     updated_at TEXT NOT NULL
+                )
+                """
+            )
+            # Per-run repository target — which repo a member pointed a run at, plus the salted
+            # owner_key derived from their token (the token itself is NEVER stored). Keyed 1:1 to a
+            # build run, mirroring build_workflow_runs; full target in target_json (single blob, so
+            # new fields never need an ALTER TABLE). owner_key is promoted for "my runs" filtering.
+            database_connection.execute(
+                """
+                CREATE TABLE IF NOT EXISTS build_run_repo_targets (
+                    build_run_id TEXT PRIMARY KEY,
+                    owner_key TEXT NOT NULL,
+                    target_json TEXT NOT NULL,
+                    created_at TEXT NOT NULL
+                )
+                """
+            )
+            # Single-use callback grant — authorizes exactly one job execution to post results for
+            # exactly one run, so a hostile repo's code can't post fake results for another run.
+            database_connection.execute(
+                """
+                CREATE TABLE IF NOT EXISTS build_run_callbacks (
+                    build_run_id TEXT PRIMARY KEY,
+                    callback_token TEXT NOT NULL,
+                    expires_at TEXT NOT NULL,
+                    is_used INTEGER NOT NULL DEFAULT 0,
+                    is_started INTEGER NOT NULL DEFAULT 0
+                )
+                """
+            )
+            # is_started distinguishes a queued run (job not yet started) from a running one, so the
+            # in-flight concurrency count is accurate. Older DBs predate the column.
+            callback_columns = {
+                row[1] for row in database_connection.execute("PRAGMA table_info(build_run_callbacks)").fetchall()
+            }
+            if "is_started" not in callback_columns:
+                database_connection.execute(
+                    "ALTER TABLE build_run_callbacks ADD COLUMN is_started INTEGER NOT NULL DEFAULT 0"
+                )
+            # The definitive test outcome a job posts back for a run (one row per run).
+            database_connection.execute(
+                """
+                CREATE TABLE IF NOT EXISTS build_run_test_results (
+                    build_run_id TEXT PRIMARY KEY,
+                    result_json TEXT NOT NULL
                 )
                 """
             )
@@ -1694,6 +1741,202 @@ class AdminConsoleStore:
                 )
             database_connection.commit()
         return remaining
+
+    # ── Per-run repository targets ────────────────────────────────────────────────
+    # Which repository each member-triggered run points at. The raw access token is never stored —
+    # only the salted owner_key derived from it.
+
+    def upsert_build_run_repo_target(self, target: RepoRunTarget) -> None:
+        """Store or replace the repository target for a run, keyed by build_run_id."""
+        with closing(sqlite3.connect(self.database_path)) as database_connection:
+            database_connection.execute(
+                """
+                INSERT INTO build_run_repo_targets (build_run_id, owner_key, target_json, created_at)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(build_run_id) DO UPDATE SET
+                    owner_key = excluded.owner_key,
+                    target_json = excluded.target_json
+                """,
+                (
+                    target.build_run_id,
+                    target.owner_key,
+                    json.dumps(target.to_dict(), sort_keys=True),
+                    target.created_at or datetime.now(timezone.utc).isoformat(),
+                ),
+            )
+            database_connection.commit()
+
+    def get_build_run_repo_target(self, build_run_id: str) -> RepoRunTarget | None:
+        """Return a run's repository target, or None when the run has no per-run target."""
+        with closing(sqlite3.connect(self.database_path)) as database_connection:
+            selected_row = database_connection.execute(
+                "SELECT target_json FROM build_run_repo_targets WHERE build_run_id = ?",
+                (build_run_id,),
+            ).fetchone()
+        if selected_row is None:
+            return None
+        return RepoRunTarget.from_dict(json.loads(selected_row[0]))
+
+    def list_build_run_targets_by_owner_key(self, owner_key: str) -> list[RepoRunTarget]:
+        """Return all repository targets owned by one member (same supplied token) — 'my runs'."""
+        with closing(sqlite3.connect(self.database_path)) as database_connection:
+            selected_rows = database_connection.execute(
+                """
+                SELECT target_json FROM build_run_repo_targets
+                WHERE owner_key = ?
+                ORDER BY created_at DESC
+                """,
+                (owner_key,),
+            ).fetchall()
+        return [RepoRunTarget.from_dict(json.loads(row[0])) for row in selected_rows]
+
+    # ── Single-use result callback grants ─────────────────────────────────────────
+
+    def mint_callback_grant(self, build_run_id: str, callback_token: str, expires_at: str) -> None:
+        """Create (or replace) the single-use grant authorizing a job to post results for a run."""
+        with closing(sqlite3.connect(self.database_path)) as database_connection:
+            database_connection.execute(
+                """
+                INSERT INTO build_run_callbacks (build_run_id, callback_token, expires_at, is_used)
+                VALUES (?, ?, ?, 0)
+                ON CONFLICT(build_run_id) DO UPDATE SET
+                    callback_token = excluded.callback_token,
+                    expires_at = excluded.expires_at,
+                    is_used = 0,
+                    is_started = 0
+                """,
+                (build_run_id, callback_token, expires_at),
+            )
+            database_connection.commit()
+
+    def mark_callback_started(self, build_run_id: str) -> None:
+        """Mark a run's job as started, so it counts against the in-flight concurrency cap."""
+        with closing(sqlite3.connect(self.database_path)) as database_connection:
+            database_connection.execute(
+                "UPDATE build_run_callbacks SET is_started = 1 WHERE build_run_id = ?",
+                (build_run_id,),
+            )
+            database_connection.commit()
+
+    def count_in_flight_repo_runs(self) -> int:
+        """How many member-test runs are started but not yet finished (and not expired).
+
+        DB-backed so the concurrency cap is correct across the separate API and runner processes.
+        Excludes queued-not-started runs (is_started=0) and finished/expired ones (is_used=1).
+        """
+        now_iso = datetime.now(timezone.utc).isoformat()
+        with closing(sqlite3.connect(self.database_path)) as database_connection:
+            (count,) = database_connection.execute(
+                "SELECT COUNT(*) FROM build_run_callbacks WHERE is_started = 1 AND is_used = 0 AND expires_at > ?",
+                (now_iso,),
+            ).fetchone()
+        return int(count)
+
+    def consume_callback_grant(self, build_run_id: str, callback_token: str) -> bool:
+        """Validate-and-consume a callback grant. Returns True only on the first valid, unexpired use.
+
+        Returns False if the run is unknown, the token mismatches, the grant is already used, or it
+        has expired — so a hostile repo can neither reuse a grant nor post for another run.
+        """
+        now_iso = datetime.now(timezone.utc).isoformat()
+        with closing(sqlite3.connect(self.database_path)) as database_connection:
+            selected_row = database_connection.execute(
+                "SELECT callback_token, expires_at, is_used FROM build_run_callbacks WHERE build_run_id = ?",
+                (build_run_id,),
+            ).fetchone()
+            if selected_row is None:
+                return False
+            stored_token, expires_at, is_used = selected_row
+            if is_used or stored_token != callback_token or expires_at <= now_iso:
+                return False
+            database_connection.execute(
+                "UPDATE build_run_callbacks SET is_used = 1 WHERE build_run_id = ?",
+                (build_run_id,),
+            )
+            database_connection.commit()
+        return True
+
+    def get_callback_state(self, build_run_id: str) -> tuple[bool, bool] | None:
+        """Return (is_started, is_used) for a run's callback grant, or None when there is no grant.
+
+        Lets the API derive a run's live status (queued vs running) without exposing the token.
+        """
+        with closing(sqlite3.connect(self.database_path)) as database_connection:
+            selected_row = database_connection.execute(
+                "SELECT is_started, is_used FROM build_run_callbacks WHERE build_run_id = ?",
+                (build_run_id,),
+            ).fetchone()
+        if selected_row is None:
+            return None
+        return (bool(selected_row[0]), bool(selected_row[1]))
+
+    def upsert_build_run_test_result(self, build_run_id: str, result: TestRunResult) -> None:
+        """Record (or replace) the definitive test outcome a job posted for a run."""
+        with closing(sqlite3.connect(self.database_path)) as database_connection:
+            database_connection.execute(
+                """
+                INSERT INTO build_run_test_results (build_run_id, result_json)
+                VALUES (?, ?)
+                ON CONFLICT(build_run_id) DO UPDATE SET result_json = excluded.result_json
+                """,
+                (build_run_id, json.dumps(result.to_dict(), sort_keys=True)),
+            )
+            database_connection.commit()
+
+    def get_build_run_test_result(self, build_run_id: str) -> TestRunResult | None:
+        """Return a run's recorded test result, or None when none has been posted."""
+        with closing(sqlite3.connect(self.database_path)) as database_connection:
+            selected_row = database_connection.execute(
+                "SELECT result_json FROM build_run_test_results WHERE build_run_id = ?",
+                (build_run_id,),
+            ).fetchone()
+        if selected_row is None:
+            return None
+        return TestRunResult.from_dict(json.loads(selected_row[0]))
+
+    def sweep_expired_repo_test_runs(self) -> list[str]:
+        """Resolve hung member-test runs to 'aborted' so no run hangs forever (SC-006).
+
+        Finds runs whose single-use callback grant has expired UNUSED (the job never reported) and
+        that have a repo target but no recorded result, records an aborted outcome, and marks the
+        grant used. Token-free — safe to run in the (separate) runner process. Returns the run ids
+        it aborted.
+        """
+        now_iso = datetime.now(timezone.utc).isoformat()
+        aborted: list[str] = []
+        with closing(sqlite3.connect(self.database_path)) as database_connection:
+            candidate_rows = database_connection.execute(
+                """
+                SELECT c.build_run_id, t.target_json
+                FROM build_run_callbacks AS c
+                JOIN build_run_repo_targets AS t ON t.build_run_id = c.build_run_id
+                LEFT JOIN build_run_test_results AS r ON r.build_run_id = c.build_run_id
+                WHERE c.is_used = 0 AND c.expires_at <= ? AND r.build_run_id IS NULL
+                """,
+                (now_iso,),
+            ).fetchall()
+            for build_run_id, target_json in candidate_rows:
+                target = RepoRunTarget.from_dict(json.loads(target_json))
+                result = TestRunResult(
+                    outcome="aborted",
+                    summary="No result was reported before the run's time bound elapsed.",
+                    repo_ref=target.repo_ref,
+                )
+                database_connection.execute(
+                    """
+                    INSERT INTO build_run_test_results (build_run_id, result_json)
+                    VALUES (?, ?)
+                    ON CONFLICT(build_run_id) DO UPDATE SET result_json = excluded.result_json
+                    """,
+                    (build_run_id, json.dumps(result.to_dict(), sort_keys=True)),
+                )
+                database_connection.execute(
+                    "UPDATE build_run_callbacks SET is_used = 1 WHERE build_run_id = ?",
+                    (build_run_id,),
+                )
+                aborted.append(build_run_id)
+            database_connection.commit()
+        return aborted
 
     # ── Workflow library ─────────────────────────────────────────────────────────
 

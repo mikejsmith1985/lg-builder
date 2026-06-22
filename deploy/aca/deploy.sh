@@ -25,6 +25,11 @@ APP_NAME="${APP_NAME:-dbai-poc}"
 ENV_FILE="${ENV_FILE:-team.env}"
 # Ingress target port the app's nginx listens on (verified from deploy/aca/nginx.conf).
 TARGET_PORT=3000
+# Test-runner ACA Job (point-to-any-repo): one ephemeral container per member run that clones a
+# repo, runs its tests under a hard timeout, and POSTs the outcome back. Referenced BY NAME only.
+JOB_NAME="${JOB_NAME:-dbai-test-runner}"
+JOB_RUNNER_IMAGE="${JOB_RUNNER_IMAGE:-${DOCKERHUB_USER}/dbai-test-runner:latest}"
+JOB_RUN_TIMEOUT="${JOB_RUN_TIMEOUT:-600}"
 
 # ── 1. Build and push the image (run from the repository root) ────────────────
 echo "==> Building $IMAGE"
@@ -84,9 +89,45 @@ az containerapp update \
   --min-replicas 0 --max-replicas 1 \
   --output none
 
-# ── 7. Print the public URL ───────────────────────────────────────────────────
+# ── 7. Test-runner ACA Job (point-to-any-repo) ────────────────────────────────
+# Manual trigger so the app starts one execution per run via `az containerapp job start`. Each
+# execution is its own throwaway container (replica-timeout = hard run bound; retry 0 so a failure
+# is final and surfaces as 'aborted'; cpu/memory ceiling per FR-009). The global concurrency cap
+# (~5) is enforced app-side by repo_test_executor (AtCapacityError + runner queue), so parallelism
+# here is 1 replica per execution.
+#
+# EGRESS (FR-012a): locking egress to provider + callback + PyPI/npm requires a VNet-integrated
+# Container Apps environment + NSG rules — an ops step deferred here. Primary isolation today is the
+# per-run ephemeral non-root container + the hard timeout. Document before exposing externally.
+echo "==> Building $JOB_RUNNER_IMAGE"
+docker build -f deploy/aca/job-runner/Dockerfile -t "$JOB_RUNNER_IMAGE" deploy/aca/job-runner
+echo "==> Pushing $JOB_RUNNER_IMAGE"
+docker push "$JOB_RUNNER_IMAGE"
+echo "==> Creating/updating ACA Job $JOB_NAME"
+az containerapp job create \
+  --name "$JOB_NAME" \
+  --resource-group "$RESOURCE_GROUP" \
+  --environment "$ENVIRONMENT" \
+  --trigger-type Manual \
+  --replica-timeout "$JOB_RUN_TIMEOUT" \
+  --replica-retry-limit 0 \
+  --parallelism 1 \
+  --replica-completion-count 1 \
+  --image "$JOB_RUNNER_IMAGE" \
+  --cpu 1.0 --memory 2.0Gi \
+  --output none 2>/dev/null \
+  || az containerapp job update \
+       --name "$JOB_NAME" \
+       --resource-group "$RESOURCE_GROUP" \
+       --replica-timeout "$JOB_RUN_TIMEOUT" \
+       --image "$JOB_RUNNER_IMAGE" \
+       --cpu 1.0 --memory 2.0Gi \
+       --output none
+
+# ── 8. Print the public URL ───────────────────────────────────────────────────
 APP_FQDN="$(az containerapp show --name "$APP_NAME" --resource-group "$RESOURCE_GROUP" \
   --query properties.configuration.ingress.fqdn -o tsv)"
 echo ""
 echo "Deployed. Open: https://${APP_FQDN}"
 echo "First hit after idle cold-starts in ~10-30s; it scales back to zero when unused."
+echo "Test-runner job '${JOB_NAME}' ready (started per member run via 'az containerapp job start')."

@@ -18,11 +18,11 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from contextlib import asynccontextmanager, AsyncExitStack
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Annotated
 
-from fastapi import Depends, FastAPI, HTTPException, Query, Request
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
@@ -282,7 +282,21 @@ async def _application_lifespan(fastapi_app: FastAPI):
             logger.info("Checkpoint reader connected (Postgres backend)")
         except Exception as cp_err:
             logger.warning("Checkpoint reader not available: %s", cp_err)
+    # Background drainer: periodically start any queued member-test runs that now fit under the cap.
+    # Catches the cross-process case where the runner's expiry sweep frees a slot (the trigger/callback
+    # drains cover the common cases). No-op when no executor is configured.
+    async def _repo_run_drainer_loop() -> None:
+        while True:
+            await asyncio.sleep(float(os.getenv("REPO_TEST_DRAIN_INTERVAL_SECONDS", "5")))
+            try:
+                if _console_store is not None:
+                    _drain_repo_run_queue(_console_store)
+            except Exception as drain_error:  # pragma: no cover - defensive
+                logger.warning("repo-run drainer tick failed: %s", drain_error)
+
+    _repo_run_drainer_task = asyncio.create_task(_repo_run_drainer_loop())
     yield
+    _repo_run_drainer_task.cancel()
     _checkpoint_reader = None
     await _checkpoint_resource_stack.aclose()
     logger.info("Admin console API shutting down")
@@ -3419,8 +3433,79 @@ from admin_console_api_models import (
     ResumeProductionRunRequest,
     StartBuildRunRequest,
     StartProductionRunRequest,
+    TestResultCallbackRequest,
 )
 from admin_console_models import BuildWorkflowConfig, ProductionWorkflowConfig
+from repo_target import compute_owner_key, normalize_repository
+from repo_entitlement import check_entitlement
+from repo_run import RepoRunTarget, RunOutcome, TestRunResult
+from repo_test_executor import RepoTestExecutor
+from repo_run_queue import QueuedRun, RepoRunQueue
+
+
+# Optional executor for member-targeted runs. The access token lives only in the trigger request, so
+# a triggered run is held — token in memory — in the in-process queue and started by the executor
+# when a concurrency slot frees (FR-016), then the token is dropped (FR-015). When no executor is
+# configured the run is still created but no job starts (degraded). Tests inject a fake executor.
+_repo_test_executor: RepoTestExecutor | None = None
+_repo_test_executor_initialized = False
+_repo_run_queue = RepoRunQueue(max_depth=int(os.getenv("REPO_TEST_QUEUE_DEPTH", "50")))
+
+
+def _repo_run_cap() -> int:
+    """Global concurrency cap for member test runs (DB-enforced across processes)."""
+    return int(os.getenv("REPO_TEST_MAX_CONCURRENCY", "5"))
+
+
+def _repo_callback_base_url() -> str:
+    """Public base URL the test-runner job posts results back to."""
+    return os.getenv("APP_PUBLIC_URL", "").rstrip("/")
+
+
+def _get_repo_test_executor() -> RepoTestExecutor | None:
+    """Lazily build the ACA Jobs executor from env (REPO_TEST_JOB_NAME / _RESOURCE_GROUP).
+
+    Built with a very high internal cap because the real concurrency limit is enforced by the queue
+    against a DB in-flight count (cross-process correct); the executor's own counter would not see
+    completions reported via the callback in a different code path.
+    """
+    global _repo_test_executor, _repo_test_executor_initialized
+    if _repo_test_executor_initialized:
+        return _repo_test_executor
+    _repo_test_executor_initialized = True
+    mode = os.getenv("REPO_TEST_EXECUTOR", "").strip().lower()
+    if mode == "sim":
+        # Local/demo executor: no Azure, no real code execution — synthesizes results so the full
+        # UI flow (queue → running → outcome) works on a developer machine. NOT for production.
+        from repo_test_executor import SimRepoTestExecutor
+
+        _repo_test_executor = SimRepoTestExecutor(
+            resolve_default_database_path(),
+            delay_seconds=float(os.getenv("REPO_TEST_SIM_DELAY_SECONDS", "2")),
+        )
+        return _repo_test_executor
+    job_name = os.getenv("REPO_TEST_JOB_NAME", "")
+    resource_group = os.getenv("REPO_TEST_RESOURCE_GROUP", "")
+    if job_name and resource_group:
+        from repo_test_executor import AcaJobRepoTestExecutor
+
+        _repo_test_executor = AcaJobRepoTestExecutor(job_name, resource_group, max_concurrency=10_000)
+    return _repo_test_executor
+
+
+def set_repo_test_executor(executor: RepoTestExecutor | None) -> None:
+    """Inject the executor (used by tests; also lets a host wire a custom executor)."""
+    global _repo_test_executor, _repo_test_executor_initialized
+    _repo_test_executor = executor
+    _repo_test_executor_initialized = True
+
+
+def _drain_repo_run_queue(store: AdminConsoleStore) -> None:
+    """Start any queued runs that now fit under the concurrency cap (safe no-op without an executor)."""
+    executor = _get_repo_test_executor()
+    if executor is None:
+        return
+    _repo_run_queue.process_pending(store, executor, _repo_run_cap(), _repo_callback_base_url())
 from schemas import BuildState, ProductionState, WorkflowStatus
 from uuid import uuid4
 
@@ -3444,8 +3529,33 @@ def _create_production_run_id() -> str:
 def _build_run_to_response(
     build_state: BuildState,
     resume_pending_context: str | None = None,
+    store: "AdminConsoleStore | None" = None,
 ) -> BuildRunResponse:
-    """Convert a BuildState domain object to its API response shape."""
+    """Convert a BuildState domain object to its API response shape.
+
+    When ``store`` is supplied, the per-run repository target (repo_ref/owner_key) and any recorded
+    test result are included — never the access token (only the salted owner_key).
+    """
+    repo_ref = owner_key = test_outcome = test_summary = test_status = None
+    if store is not None:
+        target = store.get_build_run_repo_target(build_state.build_run_id)
+        if target is not None:
+            repo_ref = target.repo_ref
+            owner_key = target.owner_key
+        result = store.get_build_run_test_result(build_state.build_run_id)
+        if result is not None:
+            test_outcome = result.outcome
+            test_summary = result.summary
+        # Derive the live status: a recorded outcome is terminal; otherwise queued vs running comes
+        # from whether the job has been started (FR-012 — visible run lifecycle).
+        if target is not None:
+            if test_outcome is not None:
+                test_status = test_outcome
+            else:
+                callback_state = store.get_callback_state(build_state.build_run_id)
+                if callback_state is not None:
+                    is_started, _is_used = callback_state
+                    test_status = "running" if is_started else "queued"
     return BuildRunResponse(
         build_run_id=build_state.build_run_id,
         intake_ticket_id=build_state.intake_ticket_id,
@@ -3461,6 +3571,11 @@ def _build_run_to_response(
         created_timestamp=build_state.created_timestamp,
         updated_timestamp=build_state.updated_timestamp,
         resume_pending_context=resume_pending_context,
+        repo_ref=repo_ref,
+        owner_key=owner_key,
+        test_outcome=test_outcome,
+        test_summary=test_summary,
+        test_status=test_status,
     )
 
 
@@ -3962,31 +4077,91 @@ async def start_build_run(
     (Phase 6) detects newly created runs and drives them through the
     BuildWorkflowOrchestrator to the first HITL checkpoint.
     """
-    logger.info("POST /api/build-runs — jira_issue_id=%s", request.jira_issue_id)
+    logger.info("POST /api/build-runs — jira_issue_id=%s repo=%s", request.jira_issue_id,
+                request.repo_target.repository if request.repo_target else None)
     run_id = _create_build_run_id()
     now_iso = datetime.now(timezone.utc).isoformat()
+
+    resolved_target: RepoRunTarget | None = None
+    queued_run: QueuedRun | None = None
+    if request.repo_target is not None:
+        # Normalize the identifier (400 on malformed) BEFORE any network call or run creation.
+        try:
+            host, owner, repo = normalize_repository(request.repo_target.repository)
+        except ValueError as normalization_error:
+            raise HTTPException(status_code=400, detail=str(normalization_error))
+        # Entitlement precheck: refuse an unauthorized target before any code is fetched (SC-004).
+        entitlement = check_entitlement(owner, repo, request.repo_target.access_token)
+        if not entitlement.allowed:
+            raise HTTPException(status_code=403, detail=entitlement.reason)
+        resolved_target = RepoRunTarget(
+            build_run_id=run_id,
+            host=host,
+            owner=owner,
+            repo=repo,
+            owner_key=compute_owner_key(request.repo_target.access_token),
+            branch=request.repo_target.branch,
+            test_command=request.repo_target.test_command,
+            created_at=now_iso,
+        )
+        timeout_seconds = request.repo_target.timeout_seconds or 600
+        grant_token = uuid4().hex
+        # Hold the run — token in memory — in the admission queue. The drainer starts it when a
+        # concurrency slot frees, then drops the token (FR-015/FR-016). Only a FULL queue (true
+        # overload) is rejected. Enqueue BEFORE persisting so a full queue persists nothing.
+        executor = _get_repo_test_executor()
+        if executor is not None:
+            queued_run = QueuedRun(
+                run_id=run_id,
+                target=resolved_target,
+                access_token=request.repo_target.access_token,
+                callback_token=grant_token,
+                timeout_seconds=timeout_seconds,
+            )
+            if not _repo_run_queue.enqueue(queued_run):
+                raise HTTPException(status_code=503, detail="Test-run queue is full — please retry shortly.")
+
     build_state = BuildState(
         build_run_id=run_id,
-        intake_ticket_id=request.intake_ticket_id,
-        jira_issue_id=request.jira_issue_id,
+        # A member repo run has no intake/Jira ticket — anchor those to the repo ref so the existing
+        # state fields stay populated without inventing ticket ids.
+        intake_ticket_id=request.intake_ticket_id or (resolved_target.repo_ref if resolved_target else ""),
+        jira_issue_id=request.jira_issue_id or (resolved_target.repo_ref if resolved_target else ""),
         jira_issue_url=request.jira_issue_url,
         workflow_status=WorkflowStatus.ASSIGNED,
         created_timestamp=now_iso,
         updated_timestamp=now_iso,
     )
     store.upsert_build_run(build_state)
-    return _build_run_to_response(build_state)
+
+    if resolved_target is not None:
+        # Persist the target (no token) and mint the single-use grant the job uses to post results.
+        store.upsert_build_run_repo_target(resolved_target)
+        grant_expiry = (
+            datetime.now(timezone.utc) + timedelta(seconds=(queued_run.timeout_seconds if queued_run else 600) + 120)
+        ).isoformat()
+        store.mint_callback_grant(run_id, (queued_run.callback_token if queued_run else uuid4().hex), grant_expiry)
+        # Drain now so the run starts immediately when there is capacity (low latency); otherwise it
+        # waits in the queue and the drainer / next completion picks it up.
+        if queued_run is not None:
+            _drain_repo_run_queue(store)
+
+    return _build_run_to_response(build_state, store=store)
 
 
 @app.get("/api/build-runs", response_model=list[BuildRunResponse])
 async def list_build_runs(
     store: StoreDep,
     status: str | None = Query(None, description="Filter by workflow_status value."),
+    owner_key: str | None = Query(None, description="Return only member-test runs for this owner_key ('my runs')."),
 ) -> list[BuildRunResponse]:
-    """List all build workflow runs, optionally filtered by status."""
-    logger.info("GET /api/build-runs — status=%s", status)
+    """List build workflow runs. Includes per-run repo target + test outcome; optional 'my runs' filter."""
+    logger.info("GET /api/build-runs — status=%s owner_key=%s", status, bool(owner_key))
     build_states = store.list_build_runs(status_filter=status)
-    return [_build_run_to_response(build_state) for build_state in build_states]
+    responses = [_build_run_to_response(build_state, store=store) for build_state in build_states]
+    if owner_key:
+        responses = [r for r in responses if r.owner_key == owner_key]
+    return responses
 
 
 @app.get("/api/build-runs/{run_id}", response_model=BuildRunResponse)
@@ -4002,7 +4177,46 @@ async def get_build_run(run_id: str, store: StoreDep) -> BuildRunResponse:
         raise HTTPException(status_code=404, detail=f"Build run '{run_id}' not found.")
     pending_resume = store.get_build_resume_pending(run_id)
     resume_pending_context = pending_resume[0] if pending_resume else None
-    return _build_run_to_response(build_state, resume_pending_context=resume_pending_context)
+    return _build_run_to_response(build_state, resume_pending_context=resume_pending_context, store=store)
+
+
+@app.post("/api/build-runs/{run_id}/test-results", status_code=200)
+async def record_build_run_test_result(
+    run_id: str, request: TestResultCallbackRequest, store: StoreDep, x_callback_token: str = Header(...)
+) -> dict[str, str]:
+    """Record the test outcome a test-runner job posts back for a run (point-to-any-repo).
+
+    Authenticated by the single-use callback token bound to this run — a second post, an expired
+    grant, a wrong token, or an unknown run is refused, so a hostile repo's code cannot post fake
+    results for another run (FR-012). The outcome must be one of the defined terminal outcomes.
+    """
+    logger.info("POST /api/build-runs/%s/test-results — outcome=%s", run_id, request.outcome)
+    if store.get_build_run(run_id) is None:
+        raise HTTPException(status_code=404, detail=f"Build run '{run_id}' not found.")
+    valid_outcomes = {outcome.value for outcome in RunOutcome}
+    if request.outcome not in valid_outcomes:
+        raise HTTPException(status_code=422, detail=f"outcome must be one of {sorted(valid_outcomes)}.")
+    if not store.consume_callback_grant(run_id, x_callback_token):
+        # 401 (bad/expired/missing grant) vs 409 (already reported) — both map to "not accepted".
+        existing = store.get_build_run_test_result(run_id)
+        if existing is not None:
+            raise HTTPException(status_code=409, detail="Results already recorded for this run.")
+        raise HTTPException(status_code=401, detail="Invalid or expired callback token.")
+    target = store.get_build_run_repo_target(run_id)
+    store.upsert_build_run_test_result(
+        run_id,
+        TestRunResult(
+            outcome=request.outcome,
+            summary=request.summary,
+            detail_ref=request.detail,
+            repo_ref=target.repo_ref if target else "",
+            started_at=request.started_at,
+            finished_at=request.finished_at,
+        ),
+    )
+    # A run just finished → a concurrency slot freed; start the next queued run if any.
+    _drain_repo_run_queue(store)
+    return {"status": "recorded", "outcome": request.outcome}
 
 
 @app.post("/api/build-runs/{run_id}/resume", response_model=BuildRunResponse, status_code=202)

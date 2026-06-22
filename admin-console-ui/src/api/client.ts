@@ -3,6 +3,8 @@
 // All config endpoints call the real API and surface errors rather than hiding them.
 import axios from 'axios';
 import type {
+  RepoTestRun,
+  StartRepoTestRunInput,
   FlowDefinition,
   StopEvent,
   StopEventPayload,
@@ -1770,4 +1772,47 @@ export async function getTriggerStatus(): Promise<TriggerHeartbeatStatus[]> {
   } catch {
     return [];
   }
+}
+
+// ── Point-to-any-repo: member-targeted test runs ────────────────────────────────
+
+function mapRepoTestRun(raw: Record<string, unknown>): RepoTestRun {
+  return {
+    buildRunId: String(raw['build_run_id'] ?? ''),
+    repoRef: (raw['repo_ref'] as string | null) ?? null,
+    ownerKey: (raw['owner_key'] as string | null) ?? null,
+    testOutcome: (raw['test_outcome'] as string | null) ?? null,
+    testStatus: (raw['test_status'] as string | null) ?? null,
+    testSummary: (raw['test_summary'] as string | null) ?? null,
+    createdTimestamp: String(raw['created_timestamp'] ?? ''),
+  };
+}
+
+/**
+ * Triggers a test run against any repository the supplied token can access. The token is sent only
+ * on this request (never stored client-side); the response carries the owner_key used for "my runs".
+ * Throws a user-friendly message on 400 (bad repo) / 403 (not entitled) / 503 (queue full).
+ */
+export async function startRepoTestRun(input: StartRepoTestRunInput): Promise<RepoTestRun> {
+  try {
+    const response = await httpClient.post<Record<string, unknown>>('/build-runs', {
+      repo_target: {
+        repository: input.repository,
+        access_token: input.accessToken,
+        branch: input.branch ?? '',
+        test_command: input.testCommand ?? '',
+      },
+    });
+    return mapRepoTestRun(response.data);
+  } catch (error) {
+    throw new Error(buildUserFriendlyErrorMessage(error));
+  }
+}
+
+/** Lists the runs owned by one member (their owner_key) — the "my runs" view. */
+export async function listMyRepoTestRuns(ownerKey: string): Promise<RepoTestRun[]> {
+  const response = await httpClient.get<Record<string, unknown>[]>(
+    `/build-runs?owner_key=${encodeURIComponent(ownerKey)}`,
+  );
+  return response.data.map(mapRepoTestRun);
 }

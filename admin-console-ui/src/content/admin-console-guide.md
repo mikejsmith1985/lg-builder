@@ -440,6 +440,32 @@ source of truth), and the change appears in the Agents tab immediately and ident
 edit. Changing an agent's **identity** (name/kind/persona) is done through the assistant's
 agent-authoring flow, not the config editor.
 
+### Test a Repo (`/test-repo`)
+
+**Point the pipeline at any repository and run its tests** — self-service, no admin setup.
+Enter a **repository** (`owner/repo` or a full GitHub URL) and an **access token**, optionally a
+**branch** (defaults to the repo's default branch) and a **test command** (otherwise Python/Node
+is auto-detected), then **Run tests**. Results appear in the **My runs** table and auto-refresh
+through their lifecycle: **queued → running → passed / failed / no_tests / aborted**.
+
+Key behaviours an operator (or the assistant) should know:
+
+- **Your token is never stored.** It is sent only with the trigger request, used to check access and
+  clone, then dropped; only a non-reversible `owner_key` (a salted hash of the token) is kept, and it
+  is what powers the per-person **My runs** view.
+- **Access is checked before anything runs.** A repository your token can't access is refused up
+  front (no run is created, no code fetched).
+- **Isolated and bounded.** Each run executes in its own throwaway container with a time and
+  resource limit; a run that exceeds its bound, crashes, or never reports back is resolved to
+  `aborted` (no run hangs).
+- **Queued, not rejected, at capacity.** When the concurrency limit is reached, a new run waits in
+  line and starts when a slot frees; only a genuinely overloaded queue is turned away (retry shortly).
+- **Local/demo mode.** With `REPO_TEST_EXECUTOR=sim` the page works end-to-end with **no Azure** —
+  outcomes are simulated from the repo name (contains "fail" → failed, "notest" → no_tests, else
+  passed) so you can click through the whole flow. Real cloud execution requires the test-runner
+  Azure Container Apps Job (`deploy/aca/job-runner` + `deploy.sh`) and the env vars
+  `REPO_TEST_JOB_NAME`, `REPO_TEST_RESOURCE_GROUP`, `APP_PUBLIC_URL`.
+
 ### Workflows (`/workflow-routes`)
 
 Configure **named workflow blueprints** — each blueprint defines which pipeline
