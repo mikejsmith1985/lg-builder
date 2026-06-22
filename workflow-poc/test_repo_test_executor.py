@@ -1,0 +1,112 @@
+"""Unit tests for the ACA Jobs test executor — `az` calls mocked, no Azure, no network."""
+
+from __future__ import annotations
+
+import json
+
+import pytest
+
+from repo_run import RepoRunTarget, RunOutcome
+from repo_test_executor import (
+    AcaJobRepoTestExecutor,
+    AtCapacityError,
+    CommandResult,
+    StartedExecution,
+)
+
+
+def _target(build_run_id: str = "run1") -> RepoRunTarget:
+    return RepoRunTarget(
+        build_run_id=build_run_id,
+        host="github.com",
+        owner="octocat",
+        repo="hello-world",
+        owner_key="ownerA",
+        branch="main",
+        test_command="pytest -q",
+    )
+
+
+def _start(executor, target=None):
+    return executor.start(
+        target or _target(),
+        access_token="ghp_secret",
+        callback_url="https://app/api/build-runs/run1/test-results",
+        callback_token="cbtok",
+        timeout_seconds=600,
+    )
+
+
+def test_start_builds_az_command_with_inputs_and_secrets():
+    captured = {}
+
+    def runner(args):
+        captured["args"] = args
+        return CommandResult(0, json.dumps({"name": "job-exec-001"}))
+
+    executor = AcaJobRepoTestExecutor("dbai-test-runner", "dbai-poc-rg", command_runner=runner)
+    started = _start(executor)
+    args = captured["args"]
+    assert args[:4] == ["az", "containerapp", "job", "start"]
+    assert "--name" in args and "dbai-test-runner" in args
+    flat = " ".join(args)
+    assert "REPO_URL=https://github.com/octocat/hello-world.git" in flat
+    assert "REPO_BRANCH=main" in flat
+    assert "CALLBACK_URL=https://app/api/build-runs/run1/test-results" in flat
+    assert "ACCESS_TOKEN=ghp_secret" in flat  # secret passed to the ephemeral container only
+    assert "CALLBACK_TOKEN=cbtok" in flat
+    assert started.execution_name == "job-exec-001"
+    assert executor.active_count == 1
+
+
+def test_start_failure_raises_rather_than_silently_succeeding():
+    executor = AcaJobRepoTestExecutor(
+        "j", "rg", command_runner=lambda args: CommandResult(1, "", "ImagePullFailure")
+    )
+    with pytest.raises(RuntimeError, match="Failed to start"):
+        _start(executor)
+    assert executor.active_count == 0
+
+
+def test_concurrency_cap_raises_at_capacity():
+    counter = {"n": 0}
+
+    def runner(args):
+        counter["n"] += 1
+        return CommandResult(0, json.dumps({"name": f"exec-{counter['n']}"}))
+
+    executor = AcaJobRepoTestExecutor("j", "rg", command_runner=runner, max_concurrency=2)
+    _start(executor, _target("r1"))
+    _start(executor, _target("r2"))
+    with pytest.raises(AtCapacityError):
+        _start(executor, _target("r3"))
+
+
+def test_poll_running_returns_none():
+    executor = AcaJobRepoTestExecutor(
+        "j", "rg", command_runner=lambda args: CommandResult(0, json.dumps({"properties": {"status": "Running"}}))
+    )
+    assert executor.poll_outcome(StartedExecution("run1", "exec1")) is None
+
+
+def test_poll_failed_returns_aborted_and_frees_capacity():
+    executor = AcaJobRepoTestExecutor(
+        "j", "rg", command_runner=lambda args: CommandResult(0, json.dumps({"properties": {"status": "Failed"}}))
+    )
+    executor._active.add("exec1")  # simulate it was started
+    assert executor.poll_outcome(StartedExecution("run1", "exec1")) == RunOutcome.ABORTED.value
+    assert executor.active_count == 0
+
+
+def test_poll_succeeded_defers_to_callback():
+    # A succeeded job's real outcome comes from the callback, so poll returns None (not 'passed').
+    executor = AcaJobRepoTestExecutor(
+        "j", "rg", command_runner=lambda args: CommandResult(0, json.dumps({"properties": {"status": "Succeeded"}}))
+    )
+    assert executor.poll_outcome(StartedExecution("run1", "exec1")) is None
+
+
+def test_poll_cli_error_treated_as_aborted():
+    executor = AcaJobRepoTestExecutor("j", "rg", command_runner=lambda args: CommandResult(1, "", "boom"))
+    executor._active.add("exec1")
+    assert executor.poll_outcome(StartedExecution("run1", "exec1")) == RunOutcome.ABORTED.value
