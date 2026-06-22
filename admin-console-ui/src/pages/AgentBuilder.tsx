@@ -573,7 +573,19 @@ export default function AgentBuilder() {
                     <AgentCardView agent={selected} />
                     <div className="pt-4 border-t border-gray-800">
                       <h3 className="text-sm font-semibold text-gray-200 mb-2">Full configuration</h3>
-                      <AgentConfigForm agentId={selected.agentId} />
+                      <p className="text-[11px] text-gray-500 mb-2">
+                        Tip: you can also ask the assistant on the right to change any of this agent's
+                        configuration — changes appear here instantly.
+                      </p>
+                      <AgentConfigForm
+                        agentId={selected.agentId}
+                        refreshKey={
+                          draftSignal?.kind === 'agent-config' &&
+                          draftSignal.data.agent_id === selected.agentId
+                            ? draftSignal.nonce
+                            : 0
+                        }
+                      />
                     </div>
                   </div>
                 )}

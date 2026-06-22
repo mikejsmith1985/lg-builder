@@ -137,7 +137,14 @@ function FieldEditor({
  * Schema-driven view + editor of an agent's full behavior-driving configuration.
  * Editable fields can be changed and saved; the change is honored on the next run.
  */
-export default function AgentConfigForm({ agentId }: { agentId: string }) {
+export default function AgentConfigForm({
+  agentId,
+  refreshKey = 0,
+}: {
+  agentId: string;
+  /** Bump to force a re-fetch (e.g. when the assistant changes this agent's config). */
+  refreshKey?: number;
+}) {
   const [schema, setSchema] = useState<AgentConfigSchema | null>(null);
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [error, setError] = useState<string | null>(null);
@@ -175,7 +182,7 @@ export default function AgentConfigForm({ agentId }: { agentId: string }) {
     return () => {
       isActive = false;
     };
-  }, [agentId]);
+  }, [agentId, refreshKey]);
 
   const dirtyKeys = useMemo(() => {
     if (!schema) return [] as string[];

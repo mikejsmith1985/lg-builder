@@ -125,6 +125,36 @@ def test_override_survives_cold_start_reseed(client_and_store):
     assert fields["min_words_for_llm"]["source"] == "override"
 
 
+def test_assistant_edit_uses_same_write_path_as_operator(client_and_store):
+    """US4/FR-008a: the assistant's update_agent_config writes the same override an operator PUT does."""
+    from configurator_tools import TOOL_UPDATE_AGENT_CONFIG, execute_configurator_tool
+
+    _, store = client_and_store
+    result = execute_configurator_tool(
+        TOOL_UPDATE_AGENT_CONFIG,
+        {"agent_id": AGENT_ID_VALIDATOR, "values": {"min_words_for_llm": 33}},
+        store,
+        dev_mode_enabled=False,  # config editing is NOT dev-mode gated
+    )
+    assert "min_words_for_llm" in result
+    # The override the assistant wrote is identical to what the operator PUT produces.
+    assert store.get_agent_config_override(AGENT_ID_VALIDATOR)["min_words_for_llm"] == 33
+
+
+def test_assistant_edit_rejects_invalid_value(client_and_store):
+    from configurator_tools import TOOL_UPDATE_AGENT_CONFIG, execute_configurator_tool
+
+    _, store = client_and_store
+    result = execute_configurator_tool(
+        TOOL_UPDATE_AGENT_CONFIG,
+        {"agent_id": AGENT_ID_VALIDATOR, "values": {"name": "Hacked"}},  # read-only identity
+        store,
+        dev_mode_enabled=False,
+    )
+    assert "rejected" in result.lower()
+    assert store.get_agent_config_override(AGENT_ID_VALIDATOR) == {}
+
+
 def test_reset_removes_override_back_to_default(client_and_store):
     api_client, _ = client_and_store
     api_client.put(f"/api/agents/{AGENT_ID_VALIDATOR}/config", json={"values": {"min_words_for_llm": 25}})

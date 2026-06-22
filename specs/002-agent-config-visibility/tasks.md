@@ -112,16 +112,16 @@ Web app: backend `workflow-poc/`, frontend `admin-console-ui/src/`.
 
 ### Tests for User Story 3 (write first, must fail)
 
-- [ ] T031 [P] [US3] Parametrized test in `workflow-poc/test_agent_config_schema.py`: every built-in agent id returns a schema, and for each, the behavior-driving keys in its `rails`/config are present as fields (no silent omission, SC-002).
-- [ ] T032 [P] [US3] Test: a synthetic custom agent with an unrecognized `rails` key still yields a field for it via the generic projection (self-maintaining, SC-006).
+- [X] T031 [P] [US3] Parametrized test in `workflow-poc/test_agent_config_schema.py`: every built-in agent id returns a schema, and for each, the behavior-driving keys in its `rails`/config are present as fields (no silent omission, SC-002).
+- [X] T032 [P] [US3] Test: a synthetic custom agent with an unrecognized `rails` key still yields a field for it via the generic projection (self-maintaining, SC-006).
 
 ### Implementation for User Story 3
 
 - [ ] T033 [P] [US3] Declare config schemas for intake, gap, jira, ServiceNow poller, GitHub PR watcher, and Discord listener in `workflow-poc/agent_config_schema.py` (thresholds, poll interval, priority/category maps, writeback comment/state, `uses_llm`/`llm_use` as read-only/enum).
-- [ ] T034 [US3] Add a generic `rails`-to-fields projection in `workflow-poc/agent_config_schema.py` so any agent without an explicit schema (custom agents) still surfaces every `rails` key as a typed field.
-- [ ] T035 [US3] In `AgentConfigForm.tsx`, render read-only identity fields (`name`, `kind`) with an explicit "read-only — identity is authored via the assistant's agent-authoring (Dev Mode), not the config editor" label, so absence-of-edit is an explicit state (FR-008, SC-007). Note the distinction from FR-008a config parity (the assistant's config-parity path covers operator-editable config, not identity; identity changes use the separate authoring path) — keeps FR-008a and this label consistent (I2).
-- [ ] T036 [US3] Ensure every field shows default-vs-override + reset consistently across all agents in `AgentConfigForm.tsx` / `AgentBuilder.tsx`.
-- [ ] T036a [US3] Surface the per-workflow in-effect layer read-only: when a field has `workflow_in_effect`, `AgentConfigForm.tsx` shows the workflow's value with an "in effect for workflow X — edited in the Workflow editor" indicator and makes clear an agent-level edit will not change that workflow's runs (FR-011). Backend already supplies it via T007/T014.
+- [X] T034 [US3] Add a generic `rails`-to-fields projection in `workflow-poc/agent_config_schema.py` so any agent without an explicit schema (custom agents) still surfaces every `rails` key as a typed field.
+- [X] T035 [US3] In `AgentConfigForm.tsx`, render read-only identity fields (`name`, `kind`) with an explicit "read-only — identity is authored via the assistant's agent-authoring (Dev Mode), not the config editor" label, so absence-of-edit is an explicit state (FR-008, SC-007). Note the distinction from FR-008a config parity (the assistant's config-parity path covers operator-editable config, not identity; identity changes use the separate authoring path) — keeps FR-008a and this label consistent (I2).
+- [X] T036 [US3] Ensure every field shows default-vs-override + reset consistently across all agents in `AgentConfigForm.tsx` / `AgentBuilder.tsx`.
+- [X] T036a [US3] Surface the per-workflow in-effect layer read-only: when a field has `workflow_in_effect`, `AgentConfigForm.tsx` shows the workflow's value with an "in effect for workflow X — edited in the Workflow editor" indicator and makes clear an agent-level edit will not change that workflow's runs (FR-011). Backend already supplies it via T007/T014.
 
 **Checkpoint**: US3 — completeness guarantee holds across all agents and is self-maintaining.
 
@@ -135,15 +135,15 @@ Web app: backend `workflow-poc/`, frontend `admin-console-ui/src/`.
 
 ### Tests for User Story 4 (write first, must fail)
 
-- [ ] T037 [P] [US4] Test in `workflow-poc/test_admin_console_api.py` (or assistant-tool test) that the assistant's config-change path invokes the same `PUT /api/agents/{id}/config` and yields an identical override (one write path, FR-008a).
+- [X] T037 [P] [US4] Test in `workflow-poc/test_admin_console_api.py` (or assistant-tool test) that the assistant's config-change path invokes the same `PUT /api/agents/{id}/config` and yields an identical override (one write path, FR-008a).
 - [ ] T038 [P] [US4] Frontend test that an `agent-config` draft signal triggers a schema re-fetch for the open agent in `admin-console-ui/src/pages/AgentBuilder.test.tsx`.
 
 ### Implementation for User Story 4
 
-- [ ] T039 [US4] Extend the `DraftSignal` kind in `admin-console-ui/src/contexts/ChatContext.tsx` to include an `agent-config` change carrying the affected `agent_id`.
-- [ ] T040 [US4] In `admin-console-ui/src/pages/AgentBuilder.tsx`, react to the `agent-config` signal (reuse the existing `draftSignal.nonce` effect) to re-fetch the schema instantly for the affected agent.
-- [ ] T041 [US4] Wire the assistant's configuration-change action (backend assistant tool / handler) to call `PUT /api/agents/{id}/config` and emit the `agent-config` draft signal on success — no second write path.
-- [ ] T042 [P] [US4] Add affordance text in `AgentBuilder.tsx` making clear the assistant can view and change any agent configuration (FR-008b).
+- [X] T039 [US4] Extend the `DraftSignal` kind in `admin-console-ui/src/contexts/ChatContext.tsx` to include an `agent-config` change carrying the affected `agent_id`.
+- [X] T040 [US4] In `admin-console-ui/src/pages/AgentBuilder.tsx`, react to the `agent-config` signal (reuse the existing `draftSignal.nonce` effect) to re-fetch the schema instantly for the affected agent.
+- [X] T041 [US4] Wire the assistant's configuration-change action (backend assistant tool / handler) to call `PUT /api/agents/{id}/config` and emit the `agent-config` draft signal on success — no second write path.
+- [X] T042 [P] [US4] Add affordance text in `AgentBuilder.tsx` making clear the assistant can view and change any agent configuration (FR-008b).
 
 **Checkpoint**: US4 — assistant and operator edits are indistinguishable and instantly reflected (SC-008).
 
@@ -151,8 +151,8 @@ Web app: backend `workflow-poc/`, frontend `admin-console-ui/src/`.
 
 ## Phase 7: Polish & Cross-Cutting Concerns
 
-- [ ] T043 [P] Update `CHANGELOG.md` with the agent config visibility/configurability feature (Article VI).
-- [ ] T044 [P] Remove now-dead duplicate criteria paths: confirm `validator_logic.py`/`gap_logic.py` no longer branch on module constants vs config, leaving constants only as seed defaults.
+- [X] T043 [P] Update `CHANGELOG.md` with the agent config visibility/configurability feature (Article VI).
+- [X] T044 [P] Remove now-dead duplicate criteria paths: confirm `validator_logic.py`/`gap_logic.py` no longer branch on module constants vs config, leaving constants only as seed defaults.
 - [ ] T045 [P] Add frontend unit tests for `AgentConfigForm` field editors (string_list, rule_list, template_list, secret sentinel) in `admin-console-ui/src/components/AgentConfigForm.test.tsx`.
 - [ ] T046 Run `specs/002-agent-config-visibility/quickstart.md` end-to-end and record evidence (Article X) — including the cold-start and assistant-parity checks.
 - [ ] T047 [P] Lint/format backend (ruff) and frontend (eslint) for all changed files.

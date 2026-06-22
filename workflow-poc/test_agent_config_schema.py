@@ -85,6 +85,25 @@ def test_secret_fields_are_masked_never_raw():
 # ── T032 (US3 self-maintaining): generic rails projection for any agent ──────────
 
 
+def test_every_builtin_agent_surfaces_a_schema_with_no_hidden_rails():
+    """US3/SC-002: every agent renders a schema; generic-projection agents hide no rails key.
+
+    The validator and gap questioner use richer declared schemas where some raw rails keys are
+    intentionally superseded by their effective criteria fields (e.g. gap's ``max_questions`` rail
+    is represented by ``max_gap_questions``), so the literal-rails-key check applies to the
+    generic-projection agents — the self-maintaining path that must never drop a field.
+    """
+    declared_schema_agents = {AGENT_ID_VALIDATOR, "worker_gap"}
+    for record in build_builtin_agents():
+        schema = build_agent_config_schema(record, None, {})
+        assert schema.groups, f"{record.agent_id} produced no config groups"
+        fields = _fields_by_key(schema)
+        assert fields["name"].editable is False  # identity always present + read-only
+        if record.agent_id not in declared_schema_agents:
+            for rails_key in record.rails:
+                assert rails_key in fields, f"{record.agent_id} hid rails key {rails_key!r}"
+
+
 def test_effective_validation_config_overlays_override():
     from agent_config_schema import effective_validation_config
 
