@@ -69,3 +69,69 @@ def test_global_validation_change_shows_as_global_source(client_and_store):
         pytest.skip("no active config seeded in this environment")
     response = api_client.get(f"/api/agents/{AGENT_ID_VALIDATOR}/config-schema")
     assert response.status_code == 200
+
+
+# ── US2: editing (PUT / reset) ───────────────────────────────────────────────────
+
+
+def test_put_config_persists_override_and_marks_source(client_and_store):
+    api_client, _ = client_and_store
+    response = api_client.put(
+        f"/api/agents/{AGENT_ID_VALIDATOR}/config", json={"values": {"min_words_for_llm": 25}}
+    )
+    assert response.status_code == 200
+    fields = _fields_by_key(response.json())
+    assert fields["min_words_for_llm"]["value"] == 25
+    assert fields["min_words_for_llm"]["source"] == "override"
+    # Persisted: a fresh GET reflects the override.
+    reread = _fields_by_key(api_client.get(f"/api/agents/{AGENT_ID_VALIDATOR}/config-schema").json())
+    assert reread["min_words_for_llm"]["value"] == 25
+
+
+def test_put_config_invalid_value_returns_422_and_keeps_prior(client_and_store):
+    api_client, _ = client_and_store
+    response = api_client.put(
+        f"/api/agents/{AGENT_ID_VALIDATOR}/config", json={"values": {"min_words_for_llm": -5}}
+    )
+    assert response.status_code == 422
+    # Prior config intact — no override was written.
+    fields = _fields_by_key(api_client.get(f"/api/agents/{AGENT_ID_VALIDATOR}/config-schema").json())
+    assert fields["min_words_for_llm"]["source"] == "default"
+
+
+def test_put_config_rejects_read_only_identity_field(client_and_store):
+    api_client, _ = client_and_store
+    response = api_client.put(
+        f"/api/agents/{AGENT_ID_VALIDATOR}/config", json={"values": {"name": "Hacked"}}
+    )
+    assert response.status_code == 422
+
+
+def test_put_config_rejects_prompt_missing_required_placeholder(client_and_store):
+    api_client, _ = client_and_store
+    response = api_client.put(
+        f"/api/agents/{AGENT_ID_VALIDATOR}/config",
+        json={"values": {"dor_llm_prompt": "a prompt that dropped the schema token"}},
+    )
+    assert response.status_code == 422
+
+
+def test_override_survives_cold_start_reseed(client_and_store):
+    api_client, store = client_and_store
+    api_client.put(f"/api/agents/{AGENT_ID_VALIDATOR}/config", json={"values": {"min_words_for_llm": 25}})
+    store.seed_builtin_agents()  # simulate a cold-start re-seed of the built-in catalog
+    fields = _fields_by_key(api_client.get(f"/api/agents/{AGENT_ID_VALIDATOR}/config-schema").json())
+    assert fields["min_words_for_llm"]["value"] == 25
+    assert fields["min_words_for_llm"]["source"] == "override"
+
+
+def test_reset_removes_override_back_to_default(client_and_store):
+    api_client, _ = client_and_store
+    api_client.put(f"/api/agents/{AGENT_ID_VALIDATOR}/config", json={"values": {"min_words_for_llm": 25}})
+    response = api_client.post(
+        f"/api/agents/{AGENT_ID_VALIDATOR}/config/reset", json={"field_keys": ["min_words_for_llm"]}
+    )
+    assert response.status_code == 200
+    fields = _fields_by_key(response.json())
+    assert fields["min_words_for_llm"]["source"] == "default"
+    assert fields["min_words_for_llm"]["value"] == 20

@@ -1570,6 +1570,38 @@ export async function getAgentConfigSchema(agentId: string): Promise<AgentConfig
   return { agentId: response.data.agent_id, groups: response.data.groups ?? [] };
 }
 
+/**
+ * Persists a sparse edit to an agent's behavior-driving config and returns the re-resolved schema.
+ * Used identically by the operator UI and (later) the assistant — one write path. Throws a
+ * user-friendly message on a 422 validation rejection so the form can surface it inline.
+ */
+export async function saveAgentConfig(
+  agentId: string,
+  values: Record<string, unknown>,
+): Promise<AgentConfigSchema> {
+  try {
+    const response = await httpClient.put<{ agent_id: string; groups: AgentConfigGroup[] }>(
+      `/agents/${encodeURIComponent(agentId)}/config`,
+      { values },
+    );
+    return { agentId: response.data.agent_id, groups: response.data.groups ?? [] };
+  } catch (error) {
+    throw new Error(buildUserFriendlyErrorMessage(error));
+  }
+}
+
+/** Resets specific fields (or the whole agent when fieldKeys is omitted) to default. */
+export async function resetAgentConfig(
+  agentId: string,
+  fieldKeys?: string[],
+): Promise<AgentConfigSchema> {
+  const response = await httpClient.post<{ agent_id: string; groups: AgentConfigGroup[] }>(
+    `/agents/${encodeURIComponent(agentId)}/config/reset`,
+    { field_keys: fieldKeys ?? [] },
+  );
+  return { agentId: response.data.agent_id, groups: response.data.groups ?? [] };
+}
+
 /** Runs an agent against a sample input (offline) and returns the result. */
 export async function testAgent(
   agentId: string,

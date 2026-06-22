@@ -85,6 +85,29 @@ def test_secret_fields_are_masked_never_raw():
 # ── T032 (US3 self-maintaining): generic rails projection for any agent ──────────
 
 
+def test_effective_validation_config_overlays_override():
+    from agent_config_schema import effective_validation_config
+
+    effective = effective_validation_config(
+        ValidationKeywordConfig(min_words_for_llm=20), {"min_words_for_llm": 25, "business_value_keywords": ["xyz"]}
+    )
+    assert effective.min_words_for_llm == 25
+    assert effective.business_value_keywords == ["xyz"]
+
+
+def test_override_flows_into_validator_runtime_single_source_of_truth():
+    """FR-014: an edited criterion is what the validator runtime actually reads."""
+    from agent_config_schema import effective_validation_config, effective_workflow_rule_set
+    from validator_logic import RuleBasedRequirementsValidator
+
+    override = {"min_words_for_llm": 999, "business_value_keywords": ["zzz_unique_keyword"]}
+    effective = effective_validation_config(ValidationKeywordConfig(), override)
+    rule_set = effective_workflow_rule_set(None, effective)
+    validator = RuleBasedRequirementsValidator(workflow_rule_set=rule_set)
+    assert validator.min_word_count_for_llm_validation == 999
+    assert "zzz_unique_keyword" in validator.business_value_keywords
+
+
 def test_custom_agent_rails_keys_are_projected_as_fields():
     custom = AgentRecord(
         agent_id="worker_custom",
@@ -96,6 +119,8 @@ def test_custom_agent_rails_keys_are_projected_as_fields():
         is_builtin=False,
     )
     fields = _fields_by_key(build_agent_config_schema(custom, None, {}))
+    # The novel rails key is surfaced (no silent omission) — completeness over editability here;
+    # record/rails edits are wired to the runtime in US3, so they're read-only until then.
     assert fields["novel_threshold"].type == AgentConfigFieldType.NUMBER.value
-    assert fields["novel_threshold"].editable is True
+    assert "novel_threshold" in fields
     assert fields["uses_llm"].editable is False  # capability flag stays read-only

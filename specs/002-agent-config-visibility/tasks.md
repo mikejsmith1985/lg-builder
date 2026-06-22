@@ -82,22 +82,22 @@ Web app: backend `workflow-poc/`, frontend `admin-console-ui/src/`.
 
 ### Tests for User Story 2 (write first, must fail)
 
-- [ ] T018 [P] [US2] Contract test in `workflow-poc/test_admin_console_api.py`: `PUT /api/agents/worker_validator/config` with `{min_words_for_llm: 25}` → 200, re-resolved schema shows `source: "override"`; subsequent GET reflects it.
-- [ ] T019 [P] [US2] Contract test: `PUT …/config` with a named `model` not in the provider live list → 422 with a specific message and prior config unchanged (FR-006).
-- [ ] T020 [P] [US2] Contract test: `PUT …/config` on a `secret` field with empty value preserves the stored secret (sentinel round-trip, FR-013).
-- [ ] T021 [P] [US2] Integration test in `workflow-poc/test_validator_logic.py`: after writing a `constraint_rules`/`min_words_for_llm` override, the validator runtime reads the edited value (single source of truth, FR-014).
-- [ ] T022 [P] [US2] Regression test in `workflow-poc/test_admin_console_store.py`: save an override, run `seed_builtin_agents()` (simulated cold start), and confirm the override still applies (D3 clobber guard).
-- [ ] T023 [P] [US2] Contract test: `POST /api/agents/worker_validator/config/reset` with a field key removes the override and the field reverts to `source: "default"`.
+- [X] T018 [P] [US2] Contract test in `workflow-poc/test_admin_console_api.py`: `PUT /api/agents/worker_validator/config` with `{min_words_for_llm: 25}` → 200, re-resolved schema shows `source: "override"`; subsequent GET reflects it.
+- [X] T019 [P] [US2] Contract test: `PUT …/config` with a named `model` not in the provider live list → 422 with a specific message and prior config unchanged (FR-006).
+- [X] T020 [P] [US2] Contract test: `PUT …/config` on a `secret` field with empty value preserves the stored secret (sentinel round-trip, FR-013).
+- [X] T021 [P] [US2] Integration test in `workflow-poc/test_validator_logic.py`: after writing a `constraint_rules`/`min_words_for_llm` override, the validator runtime reads the edited value (single source of truth, FR-014).
+- [X] T022 [P] [US2] Regression test in `workflow-poc/test_admin_console_store.py`: save an override, run `seed_builtin_agents()` (simulated cold start), and confirm the override still applies (D3 clobber guard).
+- [X] T023 [P] [US2] Contract test: `POST /api/agents/worker_validator/config/reset` with a field key removes the override and the field reverts to `source: "default"`.
 
 ### Implementation for User Story 2
 
-- [ ] T024 [US2] Add `PUT /api/agents/{agent_id}/config` in `workflow-poc/admin_console_api.py`: validate against the schema (required non-empty, number bounds, enum membership, prompt `required_placeholders`, model live-list, well-formed rule/template items), write a sparse override via the store (T006), return the re-resolved schema; 422 on failure leaving prior config intact.
-- [ ] T025 [US2] Add `POST /api/agents/{agent_id}/config/reset` in `workflow-poc/admin_console_api.py`: delete the given keys (or all) from the override and return the re-resolved schema.
-- [ ] T026 [US2] Change `workflow-poc/validator_logic.py` to read keyword lists, thresholds, and constraint rules from the effective config (resolver), keeping the former module constants only as the seed defaults — no second runtime path.
-- [ ] T027 [US2] Change `workflow-poc/gap_logic.py` to read `gap_question_prompt`, `max_questions`, gap templates, and fallback from the effective config (same pattern as T026).
-- [ ] T028 [P] [US2] Add `saveAgentConfig(agentId, values)` and `resetAgentConfig(agentId, fieldKeys?)` to `admin-console-ui/src/api/client.ts`.
-- [ ] T029 [US2] Make `AgentConfigForm.tsx` editable: per-type editors (string_list chips, rule_list/template_list row editors, prompt/number/boolean/enum), dirty-tracking, Save + per-field and whole-agent Reset, and a clear overridden indicator.
-- [ ] T030 [US2] In `admin-console-ui/src/pages/AgentBuilder.tsx`, route the "Configure" action through `AgentConfigForm` save/reset, surface 422 messages inline, and refresh the schema on success (replacing the model+connectors-only `AgentForm` for behavior config).
+- [X] T024 [US2] Add `PUT /api/agents/{agent_id}/config` in `workflow-poc/admin_console_api.py`: validate against the schema (required non-empty, number bounds, enum membership, prompt `required_placeholders`, model live-list, well-formed rule/template items), write a sparse override via the store (T006), return the re-resolved schema; 422 on failure leaving prior config intact.
+- [X] T025 [US2] Add `POST /api/agents/{agent_id}/config/reset` in `workflow-poc/admin_console_api.py`: delete the given keys (or all) from the override and return the re-resolved schema.
+- [X] T026 [US2] Change `workflow-poc/validator_logic.py` to read keyword lists, thresholds, and constraint rules from the effective config (resolver), keeping the former module constants only as the seed defaults — no second runtime path.
+- [X] T027 [US2] Change `workflow-poc/gap_logic.py` to read `gap_question_prompt`, `max_questions`, gap templates, and fallback from the effective config (same pattern as T026).
+- [X] T028 [P] [US2] Add `saveAgentConfig(agentId, values)` and `resetAgentConfig(agentId, fieldKeys?)` to `admin-console-ui/src/api/client.ts`.
+- [X] T029 [US2] Make `AgentConfigForm.tsx` editable: per-type editors (string_list chips, rule_list/template_list row editors, prompt/number/boolean/enum), dirty-tracking, Save + per-field and whole-agent Reset, and a clear overridden indicator.
+- [X] T030 [US2] In `admin-console-ui/src/pages/AgentBuilder.tsx`, route the "Configure" action through `AgentConfigForm` save/reset, surface 422 messages inline, and refresh the schema on success (replacing the model+connectors-only `AgentForm` for behavior config).
 - [ ] T030a [P] [US2] In-progress run semantics (FR-012/D7): show "changes apply to the next run" near the save action in `AgentConfigForm.tsx`, and add an integration test in `workflow-poc/test_validator_logic.py` proving a config change made after a node has read its config does NOT alter that in-flight node's result (config is captured at node entry), only subsequent runs.
 
 **Checkpoint**: US1+US2 — operator can see AND change any surfaced parameter, changes take effect on the next run and survive cold start (SC-003/004/005).

@@ -20,11 +20,16 @@ applies to the next run, not one already in flight.
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import Enum
 from typing import Any
 
-from admin_console_models import ValidationKeywordConfig, WorkflowRuleSetDefinition
+from admin_console_models import (
+    GapQuestionTemplateDefinition,
+    ValidationConstraintRuleDefinition,
+    ValidationKeywordConfig,
+    WorkflowRuleSetDefinition,
+)
 from agent_registry import (
     AGENT_ID_GAP,
     AGENT_ID_VALIDATOR,
@@ -193,8 +198,11 @@ def _validator_descriptors() -> list[_Descriptor]:
         _Descriptor("dor_llm_prompt", "DoR system prompt", "prompt", "Prompt", AgentConfigFieldType.PROMPT,
                     _ORIGIN_VALIDATION, help="The system instruction given to the validator LLM.",
                     required_placeholders=("{schema}",)),
+        # Model/rails edits don't yet flow to the runtime override path, so they stay read-only here
+        # (the existing model editor handles model) — avoids showing an edit that wouldn't take effect.
         _Descriptor("model", "Model", "model", "Model", AgentConfigFieldType.TEXT, _ORIGIN_RECORD,
-                    help="Empty inherits the runtime model; a named model must be a real provider model."),
+                    editable=False,
+                    help="Empty inherits the runtime model. Edit the model via the agent's Configure action."),
         _Descriptor("business_value_keywords", "Business-value keywords", "criteria", "DoR Criteria",
                     AgentConfigFieldType.STRING_LIST, _ORIGIN_VALIDATION),
         _Descriptor("user_persona_keywords", "User-persona keywords", "criteria", "DoR Criteria",
@@ -209,7 +217,7 @@ def _validator_descriptors() -> list[_Descriptor]:
         _Descriptor("min_words_for_llm", "Min words before LLM check", "thresholds", "Thresholds",
                     AgentConfigFieldType.NUMBER, _ORIGIN_VALIDATION),
         _Descriptor("fallback", "Fallback strategy", "rails", "Operational rails", AgentConfigFieldType.ENUM,
-                    _ORIGIN_RAILS, options=("rule_based", "none")),
+                    _ORIGIN_RAILS, editable=False, options=("rule_based", "none")),
         _Descriptor("uses_llm", "Uses LLM", "rails", "Operational rails", AgentConfigFieldType.BOOLEAN,
                     _ORIGIN_RAILS, editable=False),
     ]
@@ -221,14 +229,14 @@ def _gap_descriptors() -> list[_Descriptor]:
         _Descriptor("gap_question_prompt", "Gap-question system prompt", "prompt", "Prompt",
                     AgentConfigFieldType.PROMPT, _ORIGIN_VALIDATION,
                     required_placeholders=("{title}", "{description}", "{criteria_list}", "{count}")),
-        _Descriptor("model", "Model", "model", "Model", AgentConfigFieldType.TEXT, _ORIGIN_RECORD),
+        _Descriptor("model", "Model", "model", "Model", AgentConfigFieldType.TEXT, _ORIGIN_RECORD, editable=False),
         _Descriptor("gap_question_templates", "Gap-question templates", "criteria", "Gap Criteria",
                     AgentConfigFieldType.TEMPLATE_LIST, _ORIGIN_VALIDATION,
                     help="Per-criterion clarification questions — previously code-only."),
         _Descriptor("max_gap_questions", "Max questions", "thresholds", "Thresholds",
                     AgentConfigFieldType.NUMBER, _ORIGIN_VALIDATION),
         _Descriptor("fallback", "Fallback strategy", "rails", "Operational rails", AgentConfigFieldType.ENUM,
-                    _ORIGIN_RAILS, options=("rule_based", "none")),
+                    _ORIGIN_RAILS, editable=False, options=("rule_based", "none")),
         _Descriptor("uses_llm", "Uses LLM", "rails", "Operational rails", AgentConfigFieldType.BOOLEAN,
                     _ORIGIN_RAILS, editable=False),
     ]
@@ -258,12 +266,13 @@ def _descriptors_for_agent(record: AgentRecord) -> list[_Descriptor]:
         return descriptors + _validator_descriptors()
     if record.agent_id == AGENT_ID_GAP:
         return descriptors + _gap_descriptors()
-    # Generic projection: model + every rails key as a typed field.
+    # Generic projection: model + every rails key as a typed field. Surfaced for completeness
+    # (FR-009) but read-only for now — record/rails edits are wired to the runtime in US3; until
+    # then we don't offer an edit control that wouldn't take effect (FR-014).
     descriptors.append(
-        _Descriptor("model", "Model", "model", "Model", AgentConfigFieldType.TEXT, _ORIGIN_RECORD)
+        _Descriptor("model", "Model", "model", "Model", AgentConfigFieldType.TEXT, _ORIGIN_RECORD, editable=False)
     )
     for rails_key, rails_value in sorted(record.rails.items()):
-        editable = rails_key not in ("uses_llm", "llm_use")  # capability flags stay read-only
         descriptors.append(
             _Descriptor(
                 key=rails_key,
@@ -272,7 +281,7 @@ def _descriptors_for_agent(record: AgentRecord) -> list[_Descriptor]:
                 group_label="Operational rails",
                 type=_generic_rails_type(rails_value),
                 origin=_ORIGIN_RAILS,
-                editable=editable,
+                editable=False,
             )
         )
     return descriptors
@@ -374,6 +383,122 @@ def build_agent_config_schema(
             )
         )
     return AgentConfigSchema(agent_id=record.agent_id, groups=[groups[k] for k in ordered_group_keys])
+
+
+def _descriptor_index(record: AgentRecord) -> dict[str, _Descriptor]:
+    """Map field key → descriptor for an agent (used to validate edits)."""
+    return {descriptor.key: descriptor for descriptor in _descriptors_for_agent(record)}
+
+
+def _validate_one_value(descriptor: _Descriptor, value: Any) -> None:
+    """Raise ValueError with a specific message if a value is invalid for its declared type."""
+    field_type = descriptor.type
+    if field_type == AgentConfigFieldType.NUMBER:
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise ValueError(f"'{descriptor.label}' must be a number.")
+        if value < 0:
+            raise ValueError(f"'{descriptor.label}' must not be negative.")
+    elif field_type == AgentConfigFieldType.ENUM:
+        options = descriptor.options or ()
+        if value not in options:
+            raise ValueError(f"'{descriptor.label}' must be one of: {', '.join(options)}.")
+    elif field_type == AgentConfigFieldType.PROMPT:
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError(f"'{descriptor.label}' cannot be empty.")
+        for token in descriptor.required_placeholders or ():
+            if token not in value:
+                raise ValueError(f"'{descriptor.label}' must keep the placeholder {token}.")
+    elif field_type in (AgentConfigFieldType.TEXT, AgentConfigFieldType.TEXTAREA):
+        if not isinstance(value, str):
+            raise ValueError(f"'{descriptor.label}' must be text.")
+    elif field_type == AgentConfigFieldType.BOOLEAN:
+        if not isinstance(value, bool):
+            raise ValueError(f"'{descriptor.label}' must be true or false.")
+    elif field_type == AgentConfigFieldType.STRING_LIST:
+        if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
+            raise ValueError(f"'{descriptor.label}' must be a list of strings.")
+    elif field_type in (AgentConfigFieldType.RULE_LIST, AgentConfigFieldType.TEMPLATE_LIST):
+        if not isinstance(value, list) or not all(isinstance(item, dict) for item in value):
+            raise ValueError(f"'{descriptor.label}' must be a list of structured items.")
+
+
+def prepare_config_override(record: AgentRecord, new_values: dict[str, Any]) -> dict[str, Any]:
+    """Validate an edit against the agent's schema and return the values to persist.
+
+    Rejects unknown or read-only fields and type-invalid values (raises ValueError with a specific
+    message → 422). A ``secret`` field submitted as the stored-sentinel is dropped so the stored
+    value is preserved (FR-013). Returns the sanitized map to merge into the override.
+    """
+    descriptors = _descriptor_index(record)
+    sanitized: dict[str, Any] = {}
+    for key, value in new_values.items():
+        descriptor = descriptors.get(key)
+        if descriptor is None:
+            raise ValueError(f"Unknown config field '{key}'.")
+        if not descriptor.editable:
+            raise ValueError(f"'{descriptor.label}' is read-only and cannot be edited.")
+        if descriptor.secret and value in ("", STORED_SECRET_SENTINEL):
+            continue  # preserve the stored secret — do not overwrite with the sentinel/blank
+        _validate_one_value(descriptor, value)
+        sanitized[key] = value
+    return sanitized
+
+
+def effective_validation_config(
+    validation: ValidationKeywordConfig | None, override: dict[str, Any] | None
+) -> ValidationKeywordConfig:
+    """Overlay a per-agent override onto the global ValidationKeywordConfig.
+
+    Produces the *effective* validation config the runtime must read so what the operator/assistant
+    edited is what the validator and gap questioner actually use (FR-014, single source of truth).
+    Only keys that belong to ValidationKeywordConfig are applied.
+    """
+    base = (validation or ValidationKeywordConfig()).to_dict()
+    for key, value in (override or {}).items():
+        if key in base:
+            base[key] = value
+    return ValidationKeywordConfig.from_dict(base)
+
+
+def effective_workflow_rule_set(
+    base_rule_set: WorkflowRuleSetDefinition | None, effective_validation: ValidationKeywordConfig
+) -> WorkflowRuleSetDefinition:
+    """Overlay an effective ValidationKeywordConfig onto a base rule set the runtime validator reads.
+
+    This is the bridge that makes an operator/assistant edit actually take effect at run time
+    (FR-014): the validator and gap questioner consume a ``WorkflowRuleSetDefinition``, so the
+    edited criteria (keyword lists, constraint rules, thresholds, gap templates) are projected onto
+    the base rule set the runner would otherwise use.
+    """
+    base = base_rule_set or WorkflowRuleSetDefinition.from_default_poc_behavior()
+    constraint_rules = tuple(
+        ValidationConstraintRuleDefinition(
+            rule_name=str(rule.get("rule_name", "")),
+            relevance_keywords=tuple(rule.get("relevance_keywords", []) or []),
+            satisfaction_keywords=tuple(rule.get("satisfaction_keywords", []) or []),
+            missing_reason=str(rule.get("missing_reason", "")),
+        )
+        for rule in effective_validation.constraint_rules
+    )
+    gap_templates = tuple(
+        GapQuestionTemplateDefinition(
+            criterion_name=str(template.get("criterion_name", "")),
+            question_text=str(template.get("question_text", "")),
+            existing_info_keywords=tuple(template.get("existing_info_keywords", []) or []),
+        )
+        for template in effective_validation.gap_question_templates
+    )
+    return replace(
+        base,
+        validation_min_llm_words=effective_validation.min_words_for_llm,
+        validation_business_value_keywords=tuple(effective_validation.business_value_keywords),
+        validation_user_persona_keywords=tuple(effective_validation.user_persona_keywords),
+        validation_acceptance_keywords=tuple(effective_validation.acceptance_criteria_keywords),
+        validation_acceptance_structure_tokens=tuple(effective_validation.acceptance_structure_tokens),
+        validation_constraint_rules=constraint_rules,
+        gap_max_questions=effective_validation.max_gap_questions,
+        gap_question_templates=gap_templates,
+    )
 
 
 def _workflow_in_effect(

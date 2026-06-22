@@ -34,6 +34,8 @@ from discord_identity import is_sim_hitl_mode
 from sim_hitl_e2e import build_sim_hitl_poll_query
 from agent_service import AgentServiceConfig, AgentType
 from agent_services import GapAgentService, IntakeAgentService, JiraAgentService, ValidatorAgentService
+from agent_registry import AGENT_ID_GAP, AGENT_ID_VALIDATOR
+from agent_config_schema import effective_validation_config, effective_workflow_rule_set
 from checkpoint_maintenance import resolve_retention_days, run_checkpoint_maintenance
 from checkpointer_factory import build_checkpointer
 from sla_enforcement import (
@@ -576,8 +578,14 @@ def _create_live_service(
     dor_llm_prompt: str | None = None,
     gap_question_prompt: str | None = None,
     langfuse_client=None,
+    workflow_rule_set=None,
 ):
-    """Create a real integration service implementation for the selected agent type."""
+    """Create a real integration service implementation for the selected agent type.
+
+    ``workflow_rule_set`` carries the *effective* DoR criteria (global config + per-agent override)
+    so an operator/assistant edit to the validator's or gap questioner's keyword lists, constraint
+    rules, thresholds, or templates is honored at run time (FR-014), not just its prompt.
+    """
     service_config = AgentServiceConfig(
         service_name=service_name,
         agent_type=agent_type,
@@ -587,9 +595,19 @@ def _create_live_service(
     if agent_type == AgentType.INTAKE:
         return IntakeAgentService(service_config)
     if agent_type == AgentType.VALIDATOR:
-        return ValidatorAgentService(service_config, dor_llm_prompt=dor_llm_prompt, langfuse_client=langfuse_client)
+        return ValidatorAgentService(
+            service_config,
+            workflow_rule_set=workflow_rule_set,
+            dor_llm_prompt=dor_llm_prompt,
+            langfuse_client=langfuse_client,
+        )
     if agent_type == AgentType.GAP:
-        return GapAgentService(service_config, gap_question_prompt=gap_question_prompt, langfuse_client=langfuse_client)
+        return GapAgentService(
+            service_config,
+            workflow_rule_set=workflow_rule_set,
+            gap_question_prompt=gap_question_prompt,
+            langfuse_client=langfuse_client,
+        )
     if agent_type == AgentType.JIRA:
         return JiraAgentService(service_config)
     raise ValueError(f"Unsupported agent type: {agent_type}")
@@ -625,17 +643,34 @@ def _refresh_runtime_ai_configuration(
         or os.getenv("GEMINI_API_KEY")
         or ""
     )
-    current_ai_signature = f"{configured_model}:{configured_key[:6]}:{len(configured_key)}"
+    # Resolve the EFFECTIVE validator/gap config (global validation + per-agent override) so an
+    # operator/assistant edit to the criteria — not just the model/key — triggers a rebuild and is
+    # honored on the next run (FR-014). The override store is keyed by agent id.
+    config_store = AdminConsoleStore()
+    base_validation = active_config.validation if active_config else None
+    base_rule_set = active_config.rule_set if active_config else None
+    validator_override = config_store.get_agent_config_override(AGENT_ID_VALIDATOR)
+    gap_override = config_store.get_agent_config_override(AGENT_ID_GAP)
+    effective_validator_validation = effective_validation_config(base_validation, validator_override)
+    effective_gap_validation = effective_validation_config(base_validation, gap_override)
+    validator_rule_set = effective_workflow_rule_set(base_rule_set, effective_validator_validation)
+    gap_rule_set = effective_workflow_rule_set(base_rule_set, effective_gap_validation)
+    # Fold the effective criteria into the change signature so an edit rebuilds the services.
+    config_fingerprint = str(hash((str(validator_rule_set), str(gap_rule_set))))
+    current_ai_signature = (
+        f"{configured_model}:{configured_key[:6]}:{len(configured_key)}:{config_fingerprint}"
+    )
 
     if current_ai_signature != previous_ai_signature:
-        validation_config = active_config.validation if active_config else None
-        dor_prompt = validation_config.dor_llm_prompt if validation_config else None
-        gap_prompt = validation_config.gap_question_prompt if validation_config else None
+        dor_prompt = effective_validator_validation.dor_llm_prompt
+        gap_prompt = effective_gap_validation.gap_question_prompt
         workflow_orchestrator.validator_service = _create_live_service(
-            AgentType.VALIDATOR, "Validator Agent", dor_llm_prompt=dor_prompt, langfuse_client=langfuse_client,
+            AgentType.VALIDATOR, "Validator Agent", dor_llm_prompt=dor_prompt,
+            langfuse_client=langfuse_client, workflow_rule_set=validator_rule_set,
         )
         workflow_orchestrator.gap_service = _create_live_service(
-            AgentType.GAP, "Gap Agent", gap_question_prompt=gap_prompt, langfuse_client=langfuse_client,
+            AgentType.GAP, "Gap Agent", gap_question_prompt=gap_prompt,
+            langfuse_client=langfuse_client, workflow_rule_set=gap_rule_set,
         )
         # Refresh the reply bridges' LLM client too, so human-reply intent classification uses the
         # LIVE console model/key — not the snapshot captured when each bridge was built at startup
