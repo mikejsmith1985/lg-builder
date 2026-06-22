@@ -87,6 +87,9 @@ from admin_console_api_models import (
     WorkflowRunResponse,
     AgentRecordRequest,
     AgentRecordResponse,
+    AgentConfigSchemaResponse,
+    AgentConfigUpdateRequest,
+    AgentConfigResetRequest,
     AgentTestRequest,
     AgentTestResponse,
     WatcherRequest,
@@ -106,6 +109,7 @@ import asyncio
 import uuid
 
 from agent_registry import AgentIoContract, AgentRecord
+from agent_config_schema import build_agent_config_schema, prepare_config_override
 from agent_test_runner import run_agent_offline
 from workflow_builder import build_linear_workflow
 from workflow_runner import run_workflow
@@ -4374,6 +4378,74 @@ async def get_agent(agent_id: str, store: StoreDep) -> AgentRecordResponse:
     if record is None:
         raise HTTPException(status_code=404, detail=f"Agent '{agent_id}' not found.")
     return AgentRecordResponse(**record.to_dict())
+
+
+@app.get("/api/agents/{agent_id}/config-schema", response_model=AgentConfigSchemaResponse)
+async def get_agent_config_schema(agent_id: str, store: StoreDep) -> AgentConfigSchemaResponse:
+    """Return an agent's full behavior-driving config as a labeled, self-describing schema.
+
+    Consolidates the agent record with the separately-stored validation criteria into one
+    surface so nothing behavior-driving is hidden or raw-JSON-only (FR-001/003/004). Secret
+    fields are sentinel-masked (FR-013); each field carries default-vs-override provenance
+    (SC-007). 404 when the agent does not exist.
+    """
+    logger.info("GET /api/agents/%s/config-schema", agent_id)
+    record = store.get_agent_record(agent_id)
+    if record is None:
+        raise HTTPException(status_code=404, detail=f"Agent '{agent_id}' not found.")
+    active_config = store.get_active_config()
+    validation = active_config.validation if active_config else None
+    override = store.get_agent_config_override(agent_id)
+    schema = build_agent_config_schema(record, validation, override)
+    return AgentConfigSchemaResponse(**schema.to_dict())
+
+
+def _resolved_config_schema_response(store: AdminConsoleStore, agent_id: str) -> AgentConfigSchemaResponse:
+    """Re-resolve and project an agent's config schema (shared by GET/PUT/reset)."""
+    record = store.get_agent_record(agent_id)
+    if record is None:
+        raise HTTPException(status_code=404, detail=f"Agent '{agent_id}' not found.")
+    active_config = store.get_active_config()
+    validation = active_config.validation if active_config else None
+    override = store.get_agent_config_override(agent_id)
+    return AgentConfigSchemaResponse(**build_agent_config_schema(record, validation, override).to_dict())
+
+
+@app.put("/api/agents/{agent_id}/config", response_model=AgentConfigSchemaResponse)
+async def update_agent_config(
+    agent_id: str, request: AgentConfigUpdateRequest, store: StoreDep
+) -> AgentConfigSchemaResponse:
+    """Persist a sparse edit to an agent's behavior-driving config and return the re-resolved schema.
+
+    One write path, used identically by the operator UI and the assistant (FR-008a). Edits are
+    validated against the agent's schema first; an invalid edit is rejected (422) with a specific
+    message and leaves the prior config intact (FR-006). The override survives cold-start re-seeding
+    (FR-005) and takes effect on the next run (FR-012).
+    """
+    logger.info("PUT /api/agents/%s/config", agent_id)
+    record = store.get_agent_record(agent_id)
+    if record is None:
+        raise HTTPException(status_code=404, detail=f"Agent '{agent_id}' not found.")
+    try:
+        sanitized_values = prepare_config_override(record, request.values)
+    except ValueError as validation_error:
+        raise HTTPException(status_code=422, detail=str(validation_error))
+    if sanitized_values:
+        store.upsert_agent_config_override(agent_id, sanitized_values)
+    return _resolved_config_schema_response(store, agent_id)
+
+
+@app.post("/api/agents/{agent_id}/config/reset", response_model=AgentConfigSchemaResponse)
+async def reset_agent_config(
+    agent_id: str, request: AgentConfigResetRequest, store: StoreDep
+) -> AgentConfigSchemaResponse:
+    """Reset specific fields (or the whole agent when field_keys is empty) to default (FR-007)."""
+    logger.info("POST /api/agents/%s/config/reset — keys=%s", agent_id, request.field_keys or "ALL")
+    record = store.get_agent_record(agent_id)
+    if record is None:
+        raise HTTPException(status_code=404, detail=f"Agent '{agent_id}' not found.")
+    store.delete_agent_config_override_keys(agent_id, request.field_keys or None)
+    return _resolved_config_schema_response(store, agent_id)
 
 
 @app.post("/api/agents", response_model=AgentRecordResponse, status_code=201)

@@ -1514,6 +1514,50 @@ class AgentRecordResponse(BaseModel):
     created_at: str
 
 
+class AgentConfigFieldResponse(BaseModel):
+    """One field on the agent config surface — value + provenance + render metadata."""
+
+    key: str
+    label: str
+    type: str
+    value: Any = None
+    default: Any = None
+    source: str = "default"
+    editable: bool = True
+    secret: bool = False
+    help: str | None = None
+    options: list[str] | None = None
+    required_placeholders: list[str] | None = None
+    workflow_in_effect: dict[str, Any] | None = None
+
+
+class AgentConfigGroupResponse(BaseModel):
+    """A labeled section of fields on the agent config surface."""
+
+    key: str
+    label: str
+    fields: list[AgentConfigFieldResponse] = Field(default_factory=list)
+
+
+class AgentConfigSchemaResponse(BaseModel):
+    """The full, self-describing config surface for one agent (UI renders generically)."""
+
+    agent_id: str
+    groups: list[AgentConfigGroupResponse] = Field(default_factory=list)
+
+
+class AgentConfigUpdateRequest(BaseModel):
+    """Sparse edit to one or more behavior-driving fields (operator or assistant — one path)."""
+
+    values: dict[str, Any] = Field(default_factory=dict, description="Field key → new value; only changed keys.")
+
+
+class AgentConfigResetRequest(BaseModel):
+    """Reset specific fields to default, or the whole agent when field_keys is empty/omitted."""
+
+    field_keys: list[str] = Field(default_factory=list)
+
+
 class AgentTestRequest(BaseModel):
     """A sample input to run an agent against (offline test)."""
 

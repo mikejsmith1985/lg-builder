@@ -19,6 +19,7 @@ from typing import Any
 
 from admin_console_models import AdminConsoleConfig
 from admin_console_store import AdminConsoleStore
+from agent_config_schema import build_agent_config_schema, prepare_config_override
 from agent_registry import SUPPORTED_AGENT_KINDS, AgentIoContract, AgentRecord
 from workflow_builder import build_linear_workflow
 
@@ -31,6 +32,8 @@ TOOL_CREATE_AGENT = "create_agent"
 TOOL_LIST_WORKFLOWS = "list_workflows"
 TOOL_DRAFT_WORKFLOW = "draft_workflow"
 TOOL_SAVE_WORKFLOW = "save_workflow"
+TOOL_GET_AGENT_CONFIG = "get_agent_config"
+TOOL_UPDATE_AGENT_CONFIG = "update_agent_config"
 
 # The full tool list advertised to the model. Order is stable so the cached prompt prefix
 # (tools + system) stays byte-identical across turns.
@@ -112,6 +115,32 @@ CONFIGURATOR_TOOLS: list[dict[str, Any]] = [
                                       "description": "Ordered worker agent ids — the steps, in run order."},
             },
             "required": ["name", "trigger", "worker_agent_ids"],
+        },
+    },
+    {
+        "name": TOOL_GET_AGENT_CONFIG,
+        "description": "Read an agent's full behavior-driving configuration (its editable fields, current values, and which are default vs overridden). Call this before update_agent_config so you use real field keys and values. Works for any agent id from list_agents.",
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "agent_id": {"type": "string", "description": "The agent id from list_agents (e.g. worker_validator)."}
+            },
+            "required": ["agent_id"],
+        },
+    },
+    {
+        "name": TOOL_UPDATE_AGENT_CONFIG,
+        "description": "Change an agent's behavior-driving configuration (e.g. the DoR validator's keyword lists, thresholds, constraint rules, or prompt). Edits the SAME configuration an operator edits in the Agents tab and takes effect on the next run. Only editable fields can be set; an invalid edit is rejected with a message. Use get_agent_config first to see field keys and current values.",
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "agent_id": {"type": "string", "description": "The agent id to configure."},
+                "values": {
+                    "type": "object",
+                    "description": "Map of field key → new value (only the fields you are changing).",
+                },
+            },
+            "required": ["agent_id", "values"],
         },
     },
 ]
@@ -222,6 +251,51 @@ def execute_configurator_tool(
                     }
                     for record in store.list_agent_records()
                 ]
+            )
+
+        if tool_name == TOOL_GET_AGENT_CONFIG:
+            agent_id = str(tool_input.get("agent_id", "")).strip()
+            record = store.get_agent_record(agent_id)
+            if record is None:
+                return f"No agent with id '{agent_id}'. Use list_agents to see valid ids."
+            active_config = store.get_active_config()
+            validation = active_config.validation if active_config else None
+            override = store.get_agent_config_override(agent_id)
+            schema = build_agent_config_schema(record, validation, override)
+            fields = [
+                {
+                    "key": schema_field.key,
+                    "label": schema_field.label,
+                    "type": schema_field.type,
+                    "editable": schema_field.editable,
+                    "value": "(stored secret)" if schema_field.secret else schema_field.value,
+                    "source": schema_field.source,
+                }
+                for group in schema.groups
+                for schema_field in group.fields
+            ]
+            return json.dumps({"agent_id": agent_id, "fields": fields})
+
+        if tool_name == TOOL_UPDATE_AGENT_CONFIG:
+            agent_id = str(tool_input.get("agent_id", "")).strip()
+            record = store.get_agent_record(agent_id)
+            if record is None:
+                return f"No agent with id '{agent_id}'. Use list_agents to see valid ids."
+            values = tool_input.get("values") or {}
+            if not isinstance(values, dict):
+                return "The 'values' argument must be an object of field key → new value."
+            try:
+                sanitized = prepare_config_override(record, values)
+            except ValueError as validation_error:
+                return f"Edit rejected: {validation_error}"
+            if sanitized:
+                store.upsert_agent_config_override(agent_id, sanitized)
+            return json.dumps(
+                {
+                    "agent_id": agent_id,
+                    "updated_fields": sorted(sanitized.keys()),
+                    "note": "Applied — visible in the Agents tab and honored on the next run.",
+                }
             )
 
         if tool_name == TOOL_CREATE_AGENT:

@@ -814,14 +814,52 @@ _DEFAULT_GAP_QUESTION_PROMPT: str = (
 )
 
 
+def _default_constraint_rules() -> list[dict[str, Any]]:
+    """Shipped DoR constraint rules as JSON-friendly dicts.
+
+    Sourced from the canonical POC rule set so the editable global config and the
+    runtime rule set share one set of defaults (no drift between them).
+    """
+    rule_set = WorkflowRuleSetDefinition.from_default_poc_behavior()
+    return [
+        {
+            "rule_name": rule.rule_name,
+            "relevance_keywords": list(rule.relevance_keywords),
+            "satisfaction_keywords": list(rule.satisfaction_keywords),
+            "missing_reason": rule.missing_reason,
+        }
+        for rule in rule_set.validation_constraint_rules
+    ]
+
+
+def _default_gap_question_templates() -> list[dict[str, Any]]:
+    """Shipped gap-question templates as JSON-friendly dicts (same canonical source)."""
+    rule_set = WorkflowRuleSetDefinition.from_default_poc_behavior()
+    return [
+        {
+            "criterion_name": template.criterion_name,
+            "question_text": template.question_text,
+            "existing_info_keywords": list(template.existing_info_keywords),
+        }
+        for template in rule_set.gap_question_templates
+    ]
+
+
+def _default_acceptance_structure_tokens() -> list[str]:
+    """Shipped acceptance-criteria structure tokens (same canonical source)."""
+    return list(WorkflowRuleSetDefinition.from_default_poc_behavior().validation_acceptance_structure_tokens)
+
+
 @dataclass(frozen=True)
 class ValidationKeywordConfig:
-    """Keyword lists, thresholds, and LLM prompts used by the DoR validator.
+    """Keyword lists, thresholds, constraint rules, gap templates, and LLM prompts used by the DoR validator.
 
-    The two prompt fields are the actual system instructions given to the AI during
-    validation and gap-question generation. Operators can customise them in the admin
-    console (Workflow Editor → Gap Analysis Templates) to reflect their own DoR
-    standards without touching code.
+    These are the behavior-driving criteria the validator and gap questioner judge a
+    ticket against. The two prompt fields are the actual system instructions given to the
+    AI; the keyword lists, constraint rules, and gap templates are the previously
+    code-only criteria now surfaced as one editable config. Operators (and the assistant)
+    customise them in the admin console to reflect their own DoR standards without
+    touching code.
     """
 
     business_value_keywords: list = field(
@@ -840,6 +878,11 @@ class ValidationKeywordConfig:
     dor_llm_prompt: str = _DEFAULT_DOR_LLM_PROMPT
     # {title}, {description}, {criteria_list}, {count} are substituted at runtime.
     gap_question_prompt: str = _DEFAULT_GAP_QUESTION_PROMPT
+    # Previously code-only criteria, now part of the editable global config so the agent
+    # config surface can express everything the per-workflow rule set can (FR-003/FR-004).
+    acceptance_structure_tokens: list = field(default_factory=_default_acceptance_structure_tokens)
+    constraint_rules: list = field(default_factory=_default_constraint_rules)
+    gap_question_templates: list = field(default_factory=_default_gap_question_templates)
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize validation keyword settings to JSON-friendly data."""
@@ -865,6 +908,14 @@ class ValidationKeywordConfig:
             max_gap_questions=int(payload.get("max_gap_questions", 4)),
             dor_llm_prompt=str(payload.get("dor_llm_prompt", _DEFAULT_DOR_LLM_PROMPT)),
             gap_question_prompt=str(payload.get("gap_question_prompt", _DEFAULT_GAP_QUESTION_PROMPT)),
+            # Tolerate older stores that predate these fields by falling back to shipped defaults.
+            acceptance_structure_tokens=list(
+                payload.get("acceptance_structure_tokens", _default_acceptance_structure_tokens())
+            ),
+            constraint_rules=list(payload.get("constraint_rules", _default_constraint_rules())),
+            gap_question_templates=list(
+                payload.get("gap_question_templates", _default_gap_question_templates())
+            ),
         )
 
 

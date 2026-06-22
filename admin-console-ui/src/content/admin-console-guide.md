@@ -418,12 +418,27 @@ ServiceNow incident on a detected defect) and **workers**
 audiences: a business **card** view (name, what it does, connectors, inputs/outputs) and a
 **Raw** toggle showing the exact underlying record.
 
-You can **Configure** an agent's config knobs (**model** and **connectors**), **Test** it on a
-sample input, and view its identity (name, kind, persona, I/O contract). Built-ins are
-protected — the Supervisor relies on them. Each connector on a card links to its field
-configuration (**Config →** that connector). Offline testing currently covers the
-Definition-of-Ready validator and the gap-question generator (no credentials needed);
-connector-backed agents become testable when their live execution lands.
+**Full configuration & visibility.** Each agent now shows its **complete behavior-driving
+configuration** — every setting that actually changes what it does at run time — as labeled,
+editable controls, not just model/connectors and not buried in raw JSON. For the Definition-of-Ready
+validator that means its **prompt, keyword lists, constraint rules, and thresholds**; for the
+gap-analysis questioner its **prompt, question templates, and limits**; and for every other agent
+its operational settings. The mechanism is schema-driven, so a new agent or a new setting appears
+automatically without per-agent UI work.
+
+Each field shows whether it's the shipped **default** or has been **overridden**, with a
+**reset-to-default**, and edits **take effect on the next run** (no code change or redeploy). Edits
+are validated before saving (a bad value is rejected with a clear message, leaving the prior config
+intact). Pure **identity** (name, kind) is shown but read-only. Secret-bearing fields use the
+masked-sentinel convention and never reveal the stored value. You can also **Test** an agent on a
+sample input. Built-ins are protected from deletion — the Supervisor relies on them.
+
+**The assistant can do all of this too.** Ask the assistant (right-hand panel) to view or change any
+agent's configuration — e.g. "show the DoR validator's criteria" or "add 'compliance' to the
+validator's business-value keywords." It edits the **same** configuration you would by hand (one
+source of truth), and the change appears in the Agents tab immediately and identically to a manual
+edit. Changing an agent's **identity** (name/kind/persona) is done through the assistant's
+agent-authoring flow, not the config editor.
 
 ### Workflows (`/workflow-routes`)
 

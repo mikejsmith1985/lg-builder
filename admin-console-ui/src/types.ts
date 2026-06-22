@@ -588,6 +588,53 @@ export interface AgentRecordInput {
   rails: Record<string, unknown>;
 }
 
+/** The control types the generic agent config surface knows how to render. */
+export type AgentConfigFieldType =
+  | 'text'
+  | 'textarea'
+  | 'prompt'
+  | 'number'
+  | 'boolean'
+  | 'string_list'
+  | 'enum'
+  | 'rule_list'
+  | 'template_list'
+  | 'secret';
+
+/** Provenance of a field's editable effective value. */
+export type AgentConfigSource = 'default' | 'global' | 'override';
+
+/** One behavior-driving field on an agent's config surface (value + provenance + metadata). */
+export interface AgentConfigField {
+  key: string;
+  label: string;
+  type: AgentConfigFieldType;
+  value: unknown;
+  default: unknown;
+  source: AgentConfigSource;
+  editable: boolean;
+  secret: boolean;
+  help?: string;
+  options?: string[];
+  /** For prompts: tokens an edit must preserve (e.g. "{schema}"). */
+  required_placeholders?: string[];
+  /** Read-only "in effect for a workflow" shadow value, when a per-workflow rule set applies. */
+  workflow_in_effect?: { workflow_id?: string; value: unknown };
+}
+
+/** A labeled section of fields on the agent config surface. */
+export interface AgentConfigGroup {
+  key: string;
+  label: string;
+  fields: AgentConfigField[];
+}
+
+/** The full, self-describing config surface for one agent (rendered generically). */
+export interface AgentConfigSchema {
+  agentId: string;
+  groups: AgentConfigGroup[];
+}
+
 /** Result of an offline agent test run. */
 export interface AgentTestResult {
   ran: boolean;

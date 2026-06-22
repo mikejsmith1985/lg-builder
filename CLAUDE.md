@@ -42,3 +42,10 @@ When suggesting changes, respect these core principles documented in GOVERNANCE.
 - No sensitive data in public AI models
 - Transparency and traceability in AI usage
 - Enterprise-grade tools with zero-data-retention agreements
+
+<!-- SPECKIT START -->
+## Active Spec Kit Feature
+
+- **Feature**: Full Agent Configurability & Visibility (branch `feature/agent-config-visibility`)
+- **Plan**: `specs/002-agent-config-visibility/plan.md` (spec, research, data-model, contracts/, quickstart, tasks alongside)
+<!-- SPECKIT END -->

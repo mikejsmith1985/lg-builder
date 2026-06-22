@@ -20,8 +20,10 @@ export interface ChatMessage {
   tools?: string[];
 }
 
-/** Which authoring surface the split-view composer is bound to (null = not authoring). */
-export type AuthoringTarget = 'workflow' | 'agent';
+/** Which authoring surface the split-view composer is bound to (null = not authoring).
+ * 'agent-config' is not an authoring target but a refresh signal: the assistant changed an
+ * existing agent's configuration, so an open Agents tab should re-fetch that agent (FR-008a). */
+export type AuthoringTarget = 'workflow' | 'agent' | 'agent-config';
 
 /**
  * A live draft Flowbot produced via a tool, surfaced to the authoring split-view so the
@@ -210,6 +212,10 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
       kind = 'workflow';
     } else if (name === 'create_agent' && parsed.created_agent_id) {
       kind = 'agent';
+    } else if (name === 'update_agent_config' && parsed.agent_id) {
+      // The assistant changed an existing agent's config — signal the Agents tab to re-fetch it
+      // so an assistant edit appears instantly and identically to an operator edit (FR-008a).
+      kind = 'agent-config';
     }
     if (!kind) return;
     draftNonceRef.current += 1;
