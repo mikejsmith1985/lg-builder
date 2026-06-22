@@ -3421,6 +3421,36 @@ from admin_console_models import BuildWorkflowConfig, ProductionWorkflowConfig
 from repo_target import compute_owner_key, normalize_repository
 from repo_entitlement import check_entitlement
 from repo_run import RepoRunTarget, RunOutcome, TestRunResult
+from repo_test_executor import AtCapacityError, RepoTestExecutor
+
+
+# Optional executor for member-targeted runs. The access token lives only in the trigger request, so
+# the job is started HERE (then the token is dropped). Configured from env at first use; when
+# unset, a repo run is still created but no job starts (degraded). Tests inject a fake.
+_repo_test_executor: RepoTestExecutor | None = None
+_repo_test_executor_initialized = False
+
+
+def _get_repo_test_executor() -> RepoTestExecutor | None:
+    """Lazily build the ACA Jobs executor from env (REPO_TEST_JOB_NAME / _RESOURCE_GROUP)."""
+    global _repo_test_executor, _repo_test_executor_initialized
+    if _repo_test_executor_initialized:
+        return _repo_test_executor
+    _repo_test_executor_initialized = True
+    job_name = os.getenv("REPO_TEST_JOB_NAME", "")
+    resource_group = os.getenv("REPO_TEST_RESOURCE_GROUP", "")
+    if job_name and resource_group:
+        from repo_test_executor import AcaJobRepoTestExecutor
+
+        _repo_test_executor = AcaJobRepoTestExecutor(job_name, resource_group)
+    return _repo_test_executor
+
+
+def set_repo_test_executor(executor: RepoTestExecutor | None) -> None:
+    """Inject the executor (used by tests; also lets a host wire a custom executor)."""
+    global _repo_test_executor, _repo_test_executor_initialized
+    _repo_test_executor = executor
+    _repo_test_executor_initialized = True
 from schemas import BuildState, ProductionState, WorkflowStatus
 from uuid import uuid4
 
@@ -3987,6 +4017,9 @@ async def start_build_run(
     now_iso = datetime.now(timezone.utc).isoformat()
 
     resolved_target: RepoRunTarget | None = None
+    grant_token: str | None = None
+    timeout_seconds = 600
+    start_error_summary: str | None = None
     if request.repo_target is not None:
         # Normalize the identifier (400 on malformed) BEFORE any network call or run creation.
         try:
@@ -4007,6 +4040,30 @@ async def start_build_run(
             test_command=request.repo_target.test_command,
             created_at=now_iso,
         )
+        timeout_seconds = request.repo_target.timeout_seconds or 600
+        # Start the isolated test job NOW, while the token is in memory (it is never persisted). The
+        # job will POST results back using the grant token. A capacity rejection happens here, before
+        # anything is persisted, so the member simply retries (the token only lives in this request —
+        # FR-015 — so server-side queuing isn't possible without holding the secret; see FR-016 note).
+        executor = _get_repo_test_executor()
+        if executor is not None:
+            grant_token = uuid4().hex
+            base_url = os.getenv("APP_PUBLIC_URL", "").rstrip("/")
+            callback_url = f"{base_url}/api/build-runs/{run_id}/test-results"
+            try:
+                executor.start(
+                    resolved_target,
+                    request.repo_target.access_token,
+                    callback_url,
+                    grant_token,
+                    timeout_seconds,
+                )
+            except AtCapacityError:
+                raise HTTPException(status_code=503, detail="At capacity — please retry shortly.")
+            except Exception as start_exc:  # pragma: no cover - defensive
+                # Job couldn't start (e.g. image pull) — create the run but mark it aborted, never a
+                # silent success (Article X / SC-006).
+                start_error_summary = f"Could not start test run: {start_exc}"
 
     build_state = BuildState(
         build_run_id=run_id,
@@ -4022,14 +4079,21 @@ async def start_build_run(
     store.upsert_build_run(build_state)
 
     if resolved_target is not None:
-        # Persist the target (no token) and mint the single-use grant the test-runner job will use
-        # to post results back. The raw token is never stored or returned.
+        # Persist the target (no token) and mint the single-use grant the job uses to post results.
         store.upsert_build_run_repo_target(resolved_target)
-        timeout_seconds = request.repo_target.timeout_seconds or 600
         grant_expiry = (
             datetime.now(timezone.utc) + timedelta(seconds=timeout_seconds + 120)
         ).isoformat()
-        store.mint_callback_grant(run_id, uuid4().hex, grant_expiry)
+        store.mint_callback_grant(run_id, grant_token or uuid4().hex, grant_expiry)
+        if start_error_summary is not None:
+            store.upsert_build_run_test_result(
+                run_id,
+                TestRunResult(
+                    outcome=RunOutcome.ABORTED.value,
+                    summary=start_error_summary,
+                    repo_ref=resolved_target.repo_ref,
+                ),
+            )
 
     return _build_run_to_response(build_state, store=store)
 

@@ -1759,6 +1759,50 @@ class AdminConsoleStore:
             return None
         return TestRunResult.from_dict(json.loads(selected_row[0]))
 
+    def sweep_expired_repo_test_runs(self) -> list[str]:
+        """Resolve hung member-test runs to 'aborted' so no run hangs forever (SC-006).
+
+        Finds runs whose single-use callback grant has expired UNUSED (the job never reported) and
+        that have a repo target but no recorded result, records an aborted outcome, and marks the
+        grant used. Token-free — safe to run in the (separate) runner process. Returns the run ids
+        it aborted.
+        """
+        now_iso = datetime.now(timezone.utc).isoformat()
+        aborted: list[str] = []
+        with closing(sqlite3.connect(self.database_path)) as database_connection:
+            candidate_rows = database_connection.execute(
+                """
+                SELECT c.build_run_id, t.target_json
+                FROM build_run_callbacks AS c
+                JOIN build_run_repo_targets AS t ON t.build_run_id = c.build_run_id
+                LEFT JOIN build_run_test_results AS r ON r.build_run_id = c.build_run_id
+                WHERE c.is_used = 0 AND c.expires_at <= ? AND r.build_run_id IS NULL
+                """,
+                (now_iso,),
+            ).fetchall()
+            for build_run_id, target_json in candidate_rows:
+                target = RepoRunTarget.from_dict(json.loads(target_json))
+                result = TestRunResult(
+                    outcome="aborted",
+                    summary="No result was reported before the run's time bound elapsed.",
+                    repo_ref=target.repo_ref,
+                )
+                database_connection.execute(
+                    """
+                    INSERT INTO build_run_test_results (build_run_id, result_json)
+                    VALUES (?, ?)
+                    ON CONFLICT(build_run_id) DO UPDATE SET result_json = excluded.result_json
+                    """,
+                    (build_run_id, json.dumps(result.to_dict(), sort_keys=True)),
+                )
+                database_connection.execute(
+                    "UPDATE build_run_callbacks SET is_used = 1 WHERE build_run_id = ?",
+                    (build_run_id,),
+                )
+                aborted.append(build_run_id)
+            database_connection.commit()
+        return aborted
+
     # ── Workflow library ─────────────────────────────────────────────────────────
 
     def upsert_workflow(self, workflow: Workflow) -> None:

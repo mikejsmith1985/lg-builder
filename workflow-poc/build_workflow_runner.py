@@ -329,10 +329,21 @@ async def run_single_build_poll(
     resumed = 0
     errors = 0
 
+    # Member-targeted test runs (point-to-any-repo) are driven by the ACA Jobs executor + the result
+    # callback, NOT the SDLC orchestrator — resolve any that hung past their time bound to 'aborted'
+    # so no run hangs (SC-006), then skip them below.
+    aborted_repo_runs = set(store.sweep_expired_repo_test_runs())
+    if aborted_repo_runs:
+        logger.info("[%s] aborted %d hung repo-test run(s)", _now_str(), len(aborted_repo_runs))
+
     all_build_runs = store.list_build_runs()
 
     for build_state in all_build_runs:
         run_id = build_state.build_run_id
+
+        # A repo-test run is not an SDLC build — never drive it through the orchestrator.
+        if store.get_build_run_repo_target(run_id) is not None:
+            continue
 
         # ── Pending HITL resume (highest priority) ────────────────────────────
         pending = store.get_build_resume_pending(run_id)

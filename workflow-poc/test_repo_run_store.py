@@ -55,6 +55,31 @@ def test_callback_grant_is_single_use(store):
     assert store.consume_callback_grant("run1", "tok-123") is False
 
 
+def test_sweep_aborts_only_expired_unfinished_runs(store):
+    future = (datetime.now(timezone.utc) + timedelta(minutes=10)).isoformat()
+    past = (datetime.now(timezone.utc) - timedelta(minutes=1)).isoformat()
+    # run1: expired grant, has target, no result → should be aborted
+    store.upsert_build_run_repo_target(_target("run1"))
+    store.mint_callback_grant("run1", "t1", past)
+    # run2: not yet expired → left alone
+    store.upsert_build_run_repo_target(_target("run2"))
+    store.mint_callback_grant("run2", "t2", future)
+    # run3: expired but already has a result → left alone
+    from repo_run import TestRunResult
+
+    store.upsert_build_run_repo_target(_target("run3"))
+    store.mint_callback_grant("run3", "t3", past)
+    store.upsert_build_run_test_result("run3", TestRunResult(outcome="passed"))
+
+    swept = store.sweep_expired_repo_test_runs()
+    assert swept == ["run1"]
+    assert store.get_build_run_test_result("run1").outcome == "aborted"
+    assert store.get_build_run_test_result("run2") is None
+    assert store.get_build_run_test_result("run3").outcome == "passed"
+    # idempotent: a second sweep finds nothing (run1's grant is now used)
+    assert store.sweep_expired_repo_test_runs() == []
+
+
 def test_callback_grant_rejects_wrong_token_unknown_run_and_expiry(store):
     future = (datetime.now(timezone.utc) + timedelta(minutes=10)).isoformat()
     past = (datetime.now(timezone.utc) - timedelta(minutes=1)).isoformat()

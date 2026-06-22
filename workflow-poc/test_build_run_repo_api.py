@@ -144,3 +144,69 @@ def test_callback_unknown_run_is_404(client_and_store):
         json={"outcome": "passed"},
     )
     assert response.status_code == 404
+
+
+# ── T020: executor wiring at trigger time (token in memory → job started) ─────────
+
+
+class _FakeExecutor:
+    def __init__(self, raise_exc=None):
+        self.calls = []
+        self._raise = raise_exc
+
+    def start(self, target, access_token, callback_url, callback_token, timeout_seconds):
+        if self._raise is not None:
+            raise self._raise
+        self.calls.append(
+            {
+                "repo_ref": target.repo_ref,
+                "access_token": access_token,
+                "callback_url": callback_url,
+                "callback_token": callback_token,
+            }
+        )
+        from repo_test_executor import StartedExecution
+
+        return StartedExecution(target.build_run_id, "exec-1")
+
+    def poll_outcome(self, execution):
+        return None
+
+
+@pytest.fixture
+def _executor_env(monkeypatch):
+    monkeypatch.setenv("APP_PUBLIC_URL", "https://app.example")
+    yield
+    admin_console_api.set_repo_test_executor(None)
+
+
+def test_trigger_starts_executor_with_token_and_grant(client_and_store, _executor_env):
+    api_client, store = client_and_store
+    fake = _FakeExecutor()
+    admin_console_api.set_repo_test_executor(fake)
+    run_id = _trigger_repo_run(api_client).json()["build_run_id"]
+    assert len(fake.calls) == 1
+    call = fake.calls[0]
+    assert call["repo_ref"] == "octocat/hello-world"
+    assert call["access_token"] == "ghp_secret"
+    assert run_id in call["callback_url"] and call["callback_url"].startswith("https://app.example")
+    # The grant minted for the run is exactly the token handed to the job.
+    assert store.consume_callback_grant(run_id, call["callback_token"]) is True
+
+
+def test_trigger_at_capacity_returns_503_and_persists_nothing(client_and_store, _executor_env):
+    from repo_test_executor import AtCapacityError
+
+    api_client, store = client_and_store
+    admin_console_api.set_repo_test_executor(_FakeExecutor(raise_exc=AtCapacityError("full")))
+    response = _trigger_repo_run(api_client)
+    assert response.status_code == 503
+    assert store.list_build_runs() == []  # nothing persisted — member retries
+
+
+def test_trigger_executor_start_failure_marks_run_aborted(client_and_store, _executor_env):
+    api_client, _ = client_and_store
+    admin_console_api.set_repo_test_executor(_FakeExecutor(raise_exc=RuntimeError("ImagePullFailure")))
+    run_id = _trigger_repo_run(api_client).json()["build_run_id"]
+    fetched = api_client.get(f"/api/build-runs/{run_id}").json()
+    assert fetched["test_outcome"] == "aborted"
