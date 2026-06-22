@@ -15,6 +15,8 @@ import os
 import sqlite3
 from typing import Any
 
+from repo_run import RepoRunTarget
+
 from admin_console_models import (
     AdminConsoleConfig,
     BuildWorkflowConfig,
@@ -302,6 +304,32 @@ class AdminConsoleStore:
                     messages_json TEXT NOT NULL,
                     created_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL
+                )
+                """
+            )
+            # Per-run repository target — which repo a member pointed a run at, plus the salted
+            # owner_key derived from their token (the token itself is NEVER stored). Keyed 1:1 to a
+            # build run, mirroring build_workflow_runs; full target in target_json (single blob, so
+            # new fields never need an ALTER TABLE). owner_key is promoted for "my runs" filtering.
+            database_connection.execute(
+                """
+                CREATE TABLE IF NOT EXISTS build_run_repo_targets (
+                    build_run_id TEXT PRIMARY KEY,
+                    owner_key TEXT NOT NULL,
+                    target_json TEXT NOT NULL,
+                    created_at TEXT NOT NULL
+                )
+                """
+            )
+            # Single-use callback grant — authorizes exactly one job execution to post results for
+            # exactly one run, so a hostile repo's code can't post fake results for another run.
+            database_connection.execute(
+                """
+                CREATE TABLE IF NOT EXISTS build_run_callbacks (
+                    build_run_id TEXT PRIMARY KEY,
+                    callback_token TEXT NOT NULL,
+                    expires_at TEXT NOT NULL,
+                    is_used INTEGER NOT NULL DEFAULT 0
                 )
                 """
             )
@@ -1607,6 +1635,96 @@ class AdminConsoleStore:
         """Seed (and refresh) the built-in agent registry. Idempotent across restarts."""
         for builtin_agent in build_builtin_agents():
             self.upsert_agent_record(builtin_agent)
+
+    # ── Per-run repository targets ────────────────────────────────────────────────
+    # Which repository each member-triggered run points at. The raw access token is never stored —
+    # only the salted owner_key derived from it.
+
+    def upsert_build_run_repo_target(self, target: RepoRunTarget) -> None:
+        """Store or replace the repository target for a run, keyed by build_run_id."""
+        with closing(sqlite3.connect(self.database_path)) as database_connection:
+            database_connection.execute(
+                """
+                INSERT INTO build_run_repo_targets (build_run_id, owner_key, target_json, created_at)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(build_run_id) DO UPDATE SET
+                    owner_key = excluded.owner_key,
+                    target_json = excluded.target_json
+                """,
+                (
+                    target.build_run_id,
+                    target.owner_key,
+                    json.dumps(target.to_dict(), sort_keys=True),
+                    target.created_at or datetime.now(timezone.utc).isoformat(),
+                ),
+            )
+            database_connection.commit()
+
+    def get_build_run_repo_target(self, build_run_id: str) -> RepoRunTarget | None:
+        """Return a run's repository target, or None when the run has no per-run target."""
+        with closing(sqlite3.connect(self.database_path)) as database_connection:
+            selected_row = database_connection.execute(
+                "SELECT target_json FROM build_run_repo_targets WHERE build_run_id = ?",
+                (build_run_id,),
+            ).fetchone()
+        if selected_row is None:
+            return None
+        return RepoRunTarget.from_dict(json.loads(selected_row[0]))
+
+    def list_build_run_targets_by_owner_key(self, owner_key: str) -> list[RepoRunTarget]:
+        """Return all repository targets owned by one member (same supplied token) — 'my runs'."""
+        with closing(sqlite3.connect(self.database_path)) as database_connection:
+            selected_rows = database_connection.execute(
+                """
+                SELECT target_json FROM build_run_repo_targets
+                WHERE owner_key = ?
+                ORDER BY created_at DESC
+                """,
+                (owner_key,),
+            ).fetchall()
+        return [RepoRunTarget.from_dict(json.loads(row[0])) for row in selected_rows]
+
+    # ── Single-use result callback grants ─────────────────────────────────────────
+
+    def mint_callback_grant(self, build_run_id: str, callback_token: str, expires_at: str) -> None:
+        """Create (or replace) the single-use grant authorizing a job to post results for a run."""
+        with closing(sqlite3.connect(self.database_path)) as database_connection:
+            database_connection.execute(
+                """
+                INSERT INTO build_run_callbacks (build_run_id, callback_token, expires_at, is_used)
+                VALUES (?, ?, ?, 0)
+                ON CONFLICT(build_run_id) DO UPDATE SET
+                    callback_token = excluded.callback_token,
+                    expires_at = excluded.expires_at,
+                    is_used = 0
+                """,
+                (build_run_id, callback_token, expires_at),
+            )
+            database_connection.commit()
+
+    def consume_callback_grant(self, build_run_id: str, callback_token: str) -> bool:
+        """Validate-and-consume a callback grant. Returns True only on the first valid, unexpired use.
+
+        Returns False if the run is unknown, the token mismatches, the grant is already used, or it
+        has expired — so a hostile repo can neither reuse a grant nor post for another run.
+        """
+        now_iso = datetime.now(timezone.utc).isoformat()
+        with closing(sqlite3.connect(self.database_path)) as database_connection:
+            selected_row = database_connection.execute(
+                "SELECT callback_token, expires_at, is_used FROM build_run_callbacks WHERE build_run_id = ?",
+                (build_run_id,),
+            ).fetchone()
+            if selected_row is None:
+                return False
+            stored_token, expires_at, is_used = selected_row
+            if is_used or stored_token != callback_token or expires_at <= now_iso:
+                return False
+            database_connection.execute(
+                "UPDATE build_run_callbacks SET is_used = 1 WHERE build_run_id = ?",
+                (build_run_id,),
+            )
+            database_connection.commit()
+        return True
 
     # ── Workflow library ─────────────────────────────────────────────────────────
 
