@@ -58,6 +58,16 @@ All Technical Context unknowns are resolved below. Each entry: Decision · Ratio
 
 **Alternatives considered**: Build per-run — rejected: far slower, more rate-limit exposure.
 
+## R8 — Admission control: reconciling FR-016 (queue) with FR-015 (never persist the token)
+
+**Tension**: FR-016 says *queue* (don't reject) at capacity; FR-015 says *never persist* the access token. A job needs the token to clone, and the token only arrives in the trigger request — so to queue a run for later start you must retain its token for the wait, which fights FR-015's intent.
+
+**Decision (Option B)**: An **in-process admission queue** (`repo_run_queue.RepoRunQueue`). The trigger enqueues the run *with its token held in memory only* and returns; a drainer (inline after trigger, after each result callback, and a periodic lifespan tick) starts queued runs as a slot frees, then drops the token. The token is **never written to the DB, a log, or any durable store** — the in-memory window simply widens to include the wait, which satisfies FR-015's actual bar ("memory-only, never persisted") while delivering FR-016 (queue, not reject). The real concurrency cap is a **DB-backed in-flight count** (`count_in_flight_repo_runs`: started, unfinished, unexpired) so it's correct across the separate API and runner processes; the executor's own counter is disabled. Only a genuinely **full queue** (overload) returns 503. Crash safety: in-memory queued runs are lost on restart, but the runner's expiry sweep aborts any run with no result, so nothing hangs (SC-006).
+
+**Rationale**: Single-replica app → an in-process queue needs no broker or cross-replica coordination. Moving job-start off the request path also removes seconds of `az`-start latency from the trigger response.
+
+**Alternatives considered**: (A) `503` + client retry — simplest, strict FR-015, but not a server-side queue; fine at POC scale, kept as the fallback. (C) GitHub App / short-lived per-job credentials — the *scalable* answer (no durable member secret, enabling a durable shared queue at multi-replica scale), deferred as the B'+C hardening. The staged path is **A → B (now) → B'+C (scale)**; B's enqueue→drainer→executor interface is unchanged at scale — only the queue's backing store and the credential source change.
+
 ## Open questions
 
 None. All Technical Context unknowns resolved; spec has no remaining `[NEEDS CLARIFICATION]`.

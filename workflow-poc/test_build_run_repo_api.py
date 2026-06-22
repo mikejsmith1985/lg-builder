@@ -159,6 +159,7 @@ class _FakeExecutor:
             raise self._raise
         self.calls.append(
             {
+                "run_id": target.build_run_id,
                 "repo_ref": target.repo_ref,
                 "access_token": access_token,
                 "callback_url": callback_url,
@@ -176,8 +177,10 @@ class _FakeExecutor:
 @pytest.fixture
 def _executor_env(monkeypatch):
     monkeypatch.setenv("APP_PUBLIC_URL", "https://app.example")
+    admin_console_api._repo_run_queue._items.clear()  # isolate the module-level queue per test
     yield
     admin_console_api.set_repo_test_executor(None)
+    admin_console_api._repo_run_queue._items.clear()
 
 
 def test_trigger_starts_executor_with_token_and_grant(client_and_store, _executor_env):
@@ -194,14 +197,43 @@ def test_trigger_starts_executor_with_token_and_grant(client_and_store, _executo
     assert store.consume_callback_grant(run_id, call["callback_token"]) is True
 
 
-def test_trigger_at_capacity_returns_503_and_persists_nothing(client_and_store, _executor_env):
-    from repo_test_executor import AtCapacityError
-
+def test_over_capacity_run_is_queued_not_rejected(client_and_store, _executor_env, monkeypatch):
+    """FR-016: at capacity the next run is QUEUED (not rejected), and starts when a slot frees."""
+    monkeypatch.setenv("REPO_TEST_MAX_CONCURRENCY", "1")
     api_client, store = client_and_store
-    admin_console_api.set_repo_test_executor(_FakeExecutor(raise_exc=AtCapacityError("full")))
-    response = _trigger_repo_run(api_client)
-    assert response.status_code == 503
-    assert store.list_build_runs() == []  # nothing persisted — member retries
+    fake = _FakeExecutor()
+    admin_console_api.set_repo_test_executor(fake)
+
+    first = _trigger_repo_run(api_client).json()["build_run_id"]
+    second = _trigger_repo_run(api_client).json()["build_run_id"]
+    # Only the first started; the second is created but queued (no job started yet).
+    assert [c["run_id"] for c in fake.calls] == [first]
+    assert api_client.get(f"/api/build-runs/{second}").json()["test_outcome"] is None
+
+    # Complete the first → a slot frees → the drainer (via the callback) starts the second.
+    first_token = fake.calls[0]["callback_token"]
+    done = api_client.post(
+        f"/api/build-runs/{first}/test-results",
+        headers={"X-Callback-Token": first_token},
+        json={"outcome": "passed"},
+    )
+    assert done.status_code == 200
+    assert [c["run_id"] for c in fake.calls] == [first, second]  # second now started
+
+
+def test_queue_full_returns_503(client_and_store, _executor_env, monkeypatch):
+    """Only a genuinely FULL queue (overload) is rejected — cap=1, depth=1 → 3rd run 503."""
+    monkeypatch.setenv("REPO_TEST_MAX_CONCURRENCY", "1")
+    monkeypatch.setenv("REPO_TEST_QUEUE_DEPTH", "1")
+    admin_console_api._repo_run_queue._max_depth = 1  # the instance was built at import time
+    api_client, _ = client_and_store
+    admin_console_api.set_repo_test_executor(_FakeExecutor())
+
+    _trigger_repo_run(api_client)  # run1 starts (in-flight=1)
+    _trigger_repo_run(api_client)  # run2 queued (depth=1)
+    third = _trigger_repo_run(api_client)  # queue full → 503
+    assert third.status_code == 503
+    admin_console_api._repo_run_queue._max_depth = 50  # restore default
 
 
 def test_trigger_executor_start_failure_marks_run_aborted(client_and_store, _executor_env):

@@ -278,7 +278,21 @@ async def _application_lifespan(fastapi_app: FastAPI):
             logger.info("Checkpoint reader connected (Postgres backend)")
         except Exception as cp_err:
             logger.warning("Checkpoint reader not available: %s", cp_err)
+    # Background drainer: periodically start any queued member-test runs that now fit under the cap.
+    # Catches the cross-process case where the runner's expiry sweep frees a slot (the trigger/callback
+    # drains cover the common cases). No-op when no executor is configured.
+    async def _repo_run_drainer_loop() -> None:
+        while True:
+            await asyncio.sleep(float(os.getenv("REPO_TEST_DRAIN_INTERVAL_SECONDS", "5")))
+            try:
+                if _console_store is not None:
+                    _drain_repo_run_queue(_console_store)
+            except Exception as drain_error:  # pragma: no cover - defensive
+                logger.warning("repo-run drainer tick failed: %s", drain_error)
+
+    _repo_run_drainer_task = asyncio.create_task(_repo_run_drainer_loop())
     yield
+    _repo_run_drainer_task.cancel()
     _checkpoint_reader = None
     await _checkpoint_resource_stack.aclose()
     logger.info("Admin console API shutting down")
@@ -3421,18 +3435,36 @@ from admin_console_models import BuildWorkflowConfig, ProductionWorkflowConfig
 from repo_target import compute_owner_key, normalize_repository
 from repo_entitlement import check_entitlement
 from repo_run import RepoRunTarget, RunOutcome, TestRunResult
-from repo_test_executor import AtCapacityError, RepoTestExecutor
+from repo_test_executor import RepoTestExecutor
+from repo_run_queue import QueuedRun, RepoRunQueue
 
 
 # Optional executor for member-targeted runs. The access token lives only in the trigger request, so
-# the job is started HERE (then the token is dropped). Configured from env at first use; when
-# unset, a repo run is still created but no job starts (degraded). Tests inject a fake.
+# a triggered run is held — token in memory — in the in-process queue and started by the executor
+# when a concurrency slot frees (FR-016), then the token is dropped (FR-015). When no executor is
+# configured the run is still created but no job starts (degraded). Tests inject a fake executor.
 _repo_test_executor: RepoTestExecutor | None = None
 _repo_test_executor_initialized = False
+_repo_run_queue = RepoRunQueue(max_depth=int(os.getenv("REPO_TEST_QUEUE_DEPTH", "50")))
+
+
+def _repo_run_cap() -> int:
+    """Global concurrency cap for member test runs (DB-enforced across processes)."""
+    return int(os.getenv("REPO_TEST_MAX_CONCURRENCY", "5"))
+
+
+def _repo_callback_base_url() -> str:
+    """Public base URL the test-runner job posts results back to."""
+    return os.getenv("APP_PUBLIC_URL", "").rstrip("/")
 
 
 def _get_repo_test_executor() -> RepoTestExecutor | None:
-    """Lazily build the ACA Jobs executor from env (REPO_TEST_JOB_NAME / _RESOURCE_GROUP)."""
+    """Lazily build the ACA Jobs executor from env (REPO_TEST_JOB_NAME / _RESOURCE_GROUP).
+
+    Built with a very high internal cap because the real concurrency limit is enforced by the queue
+    against a DB in-flight count (cross-process correct); the executor's own counter would not see
+    completions reported via the callback in a different code path.
+    """
     global _repo_test_executor, _repo_test_executor_initialized
     if _repo_test_executor_initialized:
         return _repo_test_executor
@@ -3442,7 +3474,7 @@ def _get_repo_test_executor() -> RepoTestExecutor | None:
     if job_name and resource_group:
         from repo_test_executor import AcaJobRepoTestExecutor
 
-        _repo_test_executor = AcaJobRepoTestExecutor(job_name, resource_group)
+        _repo_test_executor = AcaJobRepoTestExecutor(job_name, resource_group, max_concurrency=10_000)
     return _repo_test_executor
 
 
@@ -3451,6 +3483,14 @@ def set_repo_test_executor(executor: RepoTestExecutor | None) -> None:
     global _repo_test_executor, _repo_test_executor_initialized
     _repo_test_executor = executor
     _repo_test_executor_initialized = True
+
+
+def _drain_repo_run_queue(store: AdminConsoleStore) -> None:
+    """Start any queued runs that now fit under the concurrency cap (safe no-op without an executor)."""
+    executor = _get_repo_test_executor()
+    if executor is None:
+        return
+    _repo_run_queue.process_pending(store, executor, _repo_run_cap(), _repo_callback_base_url())
 from schemas import BuildState, ProductionState, WorkflowStatus
 from uuid import uuid4
 
@@ -4017,9 +4057,7 @@ async def start_build_run(
     now_iso = datetime.now(timezone.utc).isoformat()
 
     resolved_target: RepoRunTarget | None = None
-    grant_token: str | None = None
-    timeout_seconds = 600
-    start_error_summary: str | None = None
+    queued_run: QueuedRun | None = None
     if request.repo_target is not None:
         # Normalize the identifier (400 on malformed) BEFORE any network call or run creation.
         try:
@@ -4041,29 +4079,21 @@ async def start_build_run(
             created_at=now_iso,
         )
         timeout_seconds = request.repo_target.timeout_seconds or 600
-        # Start the isolated test job NOW, while the token is in memory (it is never persisted). The
-        # job will POST results back using the grant token. A capacity rejection happens here, before
-        # anything is persisted, so the member simply retries (the token only lives in this request —
-        # FR-015 — so server-side queuing isn't possible without holding the secret; see FR-016 note).
+        grant_token = uuid4().hex
+        # Hold the run — token in memory — in the admission queue. The drainer starts it when a
+        # concurrency slot frees, then drops the token (FR-015/FR-016). Only a FULL queue (true
+        # overload) is rejected. Enqueue BEFORE persisting so a full queue persists nothing.
         executor = _get_repo_test_executor()
         if executor is not None:
-            grant_token = uuid4().hex
-            base_url = os.getenv("APP_PUBLIC_URL", "").rstrip("/")
-            callback_url = f"{base_url}/api/build-runs/{run_id}/test-results"
-            try:
-                executor.start(
-                    resolved_target,
-                    request.repo_target.access_token,
-                    callback_url,
-                    grant_token,
-                    timeout_seconds,
-                )
-            except AtCapacityError:
-                raise HTTPException(status_code=503, detail="At capacity — please retry shortly.")
-            except Exception as start_exc:  # pragma: no cover - defensive
-                # Job couldn't start (e.g. image pull) — create the run but mark it aborted, never a
-                # silent success (Article X / SC-006).
-                start_error_summary = f"Could not start test run: {start_exc}"
+            queued_run = QueuedRun(
+                run_id=run_id,
+                target=resolved_target,
+                access_token=request.repo_target.access_token,
+                callback_token=grant_token,
+                timeout_seconds=timeout_seconds,
+            )
+            if not _repo_run_queue.enqueue(queued_run):
+                raise HTTPException(status_code=503, detail="Test-run queue is full — please retry shortly.")
 
     build_state = BuildState(
         build_run_id=run_id,
@@ -4082,18 +4112,13 @@ async def start_build_run(
         # Persist the target (no token) and mint the single-use grant the job uses to post results.
         store.upsert_build_run_repo_target(resolved_target)
         grant_expiry = (
-            datetime.now(timezone.utc) + timedelta(seconds=timeout_seconds + 120)
+            datetime.now(timezone.utc) + timedelta(seconds=(queued_run.timeout_seconds if queued_run else 600) + 120)
         ).isoformat()
-        store.mint_callback_grant(run_id, grant_token or uuid4().hex, grant_expiry)
-        if start_error_summary is not None:
-            store.upsert_build_run_test_result(
-                run_id,
-                TestRunResult(
-                    outcome=RunOutcome.ABORTED.value,
-                    summary=start_error_summary,
-                    repo_ref=resolved_target.repo_ref,
-                ),
-            )
+        store.mint_callback_grant(run_id, (queued_run.callback_token if queued_run else uuid4().hex), grant_expiry)
+        # Drain now so the run starts immediately when there is capacity (low latency); otherwise it
+        # waits in the queue and the drainer / next completion picks it up.
+        if queued_run is not None:
+            _drain_repo_run_queue(store)
 
     return _build_run_to_response(build_state, store=store)
 
@@ -4159,6 +4184,8 @@ async def record_build_run_test_result(
             finished_at=request.finished_at,
         ),
     )
+    # A run just finished → a concurrency slot freed; start the next queued run if any.
+    _drain_repo_run_queue(store)
     return {"status": "recorded", "outcome": request.outcome}
 
 

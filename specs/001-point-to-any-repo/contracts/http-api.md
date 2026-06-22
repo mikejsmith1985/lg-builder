@@ -27,9 +27,11 @@ POST /api/build-runs
 4. Mint a single-use `CallbackGrant` for the run.
 5. Create the run (`ASSIGNED`) as today; the runner will trigger the isolated executor.
 
+**Admission (R8)**: the run is held in an in-process queue (token in memory only) and started when a concurrency slot frees; at capacity it is **queued, not rejected** (FR-016). Only a genuinely full queue (overload) returns `503`. `test_outcome` is `null` while queued/running and set when the job reports back.
+
 **Responses**
 - `201` → `BuildRunResponse` (existing shape) + `repo_ref: "owner/repo"` and `owner_key`. **No token field.**
-- `400` malformed repository identifier. `403` token not entitled to repository. `502` provider unreachable during precheck.
+- `400` malformed repository identifier. `403` token not entitled to repository. `502` provider unreachable during precheck. `503` test-run queue full (retry shortly).
 
 ## 2. Result callback (new) `POST /api/build-runs/{build_run_id}/test-results`
 

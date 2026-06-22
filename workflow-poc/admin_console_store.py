@@ -329,10 +329,20 @@ class AdminConsoleStore:
                     build_run_id TEXT PRIMARY KEY,
                     callback_token TEXT NOT NULL,
                     expires_at TEXT NOT NULL,
-                    is_used INTEGER NOT NULL DEFAULT 0
+                    is_used INTEGER NOT NULL DEFAULT 0,
+                    is_started INTEGER NOT NULL DEFAULT 0
                 )
                 """
             )
+            # is_started distinguishes a queued run (job not yet started) from a running one, so the
+            # in-flight concurrency count is accurate. Older DBs predate the column.
+            callback_columns = {
+                row[1] for row in database_connection.execute("PRAGMA table_info(build_run_callbacks)").fetchall()
+            }
+            if "is_started" not in callback_columns:
+                database_connection.execute(
+                    "ALTER TABLE build_run_callbacks ADD COLUMN is_started INTEGER NOT NULL DEFAULT 0"
+                )
             # The definitive test outcome a job posts back for a run (one row per run).
             database_connection.execute(
                 """
@@ -1705,11 +1715,35 @@ class AdminConsoleStore:
                 ON CONFLICT(build_run_id) DO UPDATE SET
                     callback_token = excluded.callback_token,
                     expires_at = excluded.expires_at,
-                    is_used = 0
+                    is_used = 0,
+                    is_started = 0
                 """,
                 (build_run_id, callback_token, expires_at),
             )
             database_connection.commit()
+
+    def mark_callback_started(self, build_run_id: str) -> None:
+        """Mark a run's job as started, so it counts against the in-flight concurrency cap."""
+        with closing(sqlite3.connect(self.database_path)) as database_connection:
+            database_connection.execute(
+                "UPDATE build_run_callbacks SET is_started = 1 WHERE build_run_id = ?",
+                (build_run_id,),
+            )
+            database_connection.commit()
+
+    def count_in_flight_repo_runs(self) -> int:
+        """How many member-test runs are started but not yet finished (and not expired).
+
+        DB-backed so the concurrency cap is correct across the separate API and runner processes.
+        Excludes queued-not-started runs (is_started=0) and finished/expired ones (is_used=1).
+        """
+        now_iso = datetime.now(timezone.utc).isoformat()
+        with closing(sqlite3.connect(self.database_path)) as database_connection:
+            (count,) = database_connection.execute(
+                "SELECT COUNT(*) FROM build_run_callbacks WHERE is_started = 1 AND is_used = 0 AND expires_at > ?",
+                (now_iso,),
+            ).fetchone()
+        return int(count)
 
     def consume_callback_grant(self, build_run_id: str, callback_token: str) -> bool:
         """Validate-and-consume a callback grant. Returns True only on the first valid, unexpired use.
