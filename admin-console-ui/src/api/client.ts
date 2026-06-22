@@ -1736,6 +1736,7 @@ function mapRepoTestRun(raw: Record<string, unknown>): RepoTestRun {
     repoRef: (raw['repo_ref'] as string | null) ?? null,
     ownerKey: (raw['owner_key'] as string | null) ?? null,
     testOutcome: (raw['test_outcome'] as string | null) ?? null,
+    testStatus: (raw['test_status'] as string | null) ?? null,
     testSummary: (raw['test_summary'] as string | null) ?? null,
     createdTimestamp: String(raw['created_timestamp'] ?? ''),
   };

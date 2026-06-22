@@ -3532,7 +3532,7 @@ def _build_run_to_response(
     When ``store`` is supplied, the per-run repository target (repo_ref/owner_key) and any recorded
     test result are included — never the access token (only the salted owner_key).
     """
-    repo_ref = owner_key = test_outcome = test_summary = None
+    repo_ref = owner_key = test_outcome = test_summary = test_status = None
     if store is not None:
         target = store.get_build_run_repo_target(build_state.build_run_id)
         if target is not None:
@@ -3542,6 +3542,16 @@ def _build_run_to_response(
         if result is not None:
             test_outcome = result.outcome
             test_summary = result.summary
+        # Derive the live status: a recorded outcome is terminal; otherwise queued vs running comes
+        # from whether the job has been started (FR-012 — visible run lifecycle).
+        if target is not None:
+            if test_outcome is not None:
+                test_status = test_outcome
+            else:
+                callback_state = store.get_callback_state(build_state.build_run_id)
+                if callback_state is not None:
+                    is_started, _is_used = callback_state
+                    test_status = "running" if is_started else "queued"
     return BuildRunResponse(
         build_run_id=build_state.build_run_id,
         intake_ticket_id=build_state.intake_ticket_id,
@@ -3561,6 +3571,7 @@ def _build_run_to_response(
         owner_key=owner_key,
         test_outcome=test_outcome,
         test_summary=test_summary,
+        test_status=test_status,
     )
 
 

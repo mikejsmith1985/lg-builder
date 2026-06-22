@@ -27,7 +27,7 @@ POST /api/build-runs
 4. Mint a single-use `CallbackGrant` for the run.
 5. Create the run (`ASSIGNED`) as today; the runner will trigger the isolated executor.
 
-**Admission (R8)**: the run is held in an in-process queue (token in memory only) and started when a concurrency slot frees; at capacity it is **queued, not rejected** (FR-016). Only a genuinely full queue (overload) returns `503`. `test_outcome` is `null` while queued/running and set when the job reports back.
+**Admission (R8)**: the run is held in an in-process queue (token in memory only) and started when a concurrency slot frees; at capacity it is **queued, not rejected** (FR-016). Only a genuinely full queue (overload) returns `503`. `test_outcome` is `null` while queued/running and set when the job reports back. `test_status` exposes the live lifecycle: `queued` → `running` → `passed`/`failed`/`no_tests`/`aborted` (null for non-repo SDLC runs).
 
 **Responses**
 - `201` → `BuildRunResponse` (existing shape) + `repo_ref: "owner/repo"` and `owner_key`. **No token field.**

@@ -24,20 +24,20 @@ function saveOwnerKey(ownerKey: string): string[] {
   return keys;
 }
 
-/** Colored pill for a run's status: queued/running (no outcome yet) or the terminal outcome. */
-function OutcomeBadge({ outcome }: { outcome: string | null }) {
+/** Colored pill for a run's live status: queued / running / terminal outcome. */
+function StatusBadge({ status }: { status: string | null }) {
   const styles: Record<string, string> = {
     passed: 'bg-emerald-500/15 text-emerald-300',
     failed: 'bg-rose-500/15 text-rose-300',
     no_tests: 'bg-amber-500/15 text-amber-300',
     aborted: 'bg-gray-600/30 text-gray-300',
     running: 'bg-cyan-500/15 text-cyan-300 animate-pulse',
+    queued: 'bg-indigo-500/15 text-indigo-300',
   };
-  const label = outcome ?? 'in progress…';
-  const key = outcome ?? 'running';
+  const key = status ?? 'queued';
   return (
-    <span className={`text-[11px] uppercase tracking-wider px-2 py-0.5 rounded ${styles[key] ?? styles.running}`}>
-      {label.replace('_', ' ')}
+    <span className={`text-[11px] uppercase tracking-wider px-2 py-0.5 rounded ${styles[key] ?? styles.queued}`}>
+      {(status ?? 'queued').replace('_', ' ')}
     </span>
   );
 }
@@ -174,7 +174,7 @@ export default function RepoTestRunner() {
               {runs.map((run) => (
                 <tr key={run.buildRunId} className="border-t border-gray-800/60">
                   <td className="py-2 text-gray-300 font-mono text-xs">{run.repoRef ?? '—'}</td>
-                  <td className="py-2"><OutcomeBadge outcome={run.testOutcome} /></td>
+                  <td className="py-2"><StatusBadge status={run.testStatus} /></td>
                   <td className="py-2 text-gray-400 text-xs">{run.testSummary ?? '—'}</td>
                 </tr>
               ))}

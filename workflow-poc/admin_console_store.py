@@ -1769,6 +1769,20 @@ class AdminConsoleStore:
             database_connection.commit()
         return True
 
+    def get_callback_state(self, build_run_id: str) -> tuple[bool, bool] | None:
+        """Return (is_started, is_used) for a run's callback grant, or None when there is no grant.
+
+        Lets the API derive a run's live status (queued vs running) without exposing the token.
+        """
+        with closing(sqlite3.connect(self.database_path)) as database_connection:
+            selected_row = database_connection.execute(
+                "SELECT is_started, is_used FROM build_run_callbacks WHERE build_run_id = ?",
+                (build_run_id,),
+            ).fetchone()
+        if selected_row is None:
+            return None
+        return (bool(selected_row[0]), bool(selected_row[1]))
+
     def upsert_build_run_test_result(self, build_run_id: str, result: TestRunResult) -> None:
         """Record (or replace) the definitive test outcome a job posted for a run."""
         with closing(sqlite3.connect(self.database_path)) as database_connection:

@@ -1181,6 +1181,9 @@ class BuildRunResponse(BaseModel):
     owner_key: str | None = None
     test_outcome: str | None = None
     test_summary: str | None = None
+    # Live status for a member-test run: queued | running | passed | failed | no_tests | aborted.
+    # None for non-repo (SDLC) runs.
+    test_status: str | None = None
 
 
 class BuildWorkflowConfigRequest(BaseModel):

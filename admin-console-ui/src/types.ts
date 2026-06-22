@@ -655,6 +655,8 @@ export interface RepoTestRun {
   ownerKey: string | null;
   /** passed | failed | no_tests | aborted, or null while queued/running. */
   testOutcome: string | null;
+  /** Live status: queued | running | passed | failed | no_tests | aborted, or null for non-repo runs. */
+  testStatus: string | null;
   testSummary: string | null;
   createdTimestamp: string;
 }

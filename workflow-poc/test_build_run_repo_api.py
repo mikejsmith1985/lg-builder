@@ -136,6 +136,28 @@ def test_callback_rejects_bad_token_then_double_post(client_and_store):
     assert second.status_code == 409  # already reported
 
 
+def test_test_status_is_queued_without_an_executor(client_and_store):
+    api_client, _ = client_and_store  # base fixture has no executor → run is created but not started
+    run_id = _trigger_repo_run(api_client).json()["build_run_id"]
+    assert api_client.get(f"/api/build-runs/{run_id}").json()["test_status"] == "queued"
+
+
+def test_test_status_progresses_running_then_outcome(client_and_store, _executor_env):
+    api_client, _ = client_and_store
+    fake = _FakeExecutor()
+    admin_console_api.set_repo_test_executor(fake)
+    run_id = _trigger_repo_run(api_client).json()["build_run_id"]
+    # The inline drain started the job → running.
+    assert api_client.get(f"/api/build-runs/{run_id}").json()["test_status"] == "running"
+    token = fake.calls[0]["callback_token"]
+    api_client.post(
+        f"/api/build-runs/{run_id}/test-results",
+        headers={"X-Callback-Token": token},
+        json={"outcome": "passed"},
+    )
+    assert api_client.get(f"/api/build-runs/{run_id}").json()["test_status"] == "passed"
+
+
 def test_list_filters_by_owner_key_for_my_runs(client_and_store):
     api_client, _ = client_and_store
     run_a = _trigger_repo_run(api_client, token="ghp_member_A").json()
