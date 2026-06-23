@@ -202,13 +202,13 @@ describe('WatcherManager (System Configuration) page', () => {
     expect(await screen.findByLabelText(/Poll Interval/i)).toBeInTheDocument();
   });
 
-  it('clicking AI tab shows the shared AI Runtime panel', async () => {
+  // AI/LLM settings moved out of Config into the dedicated Configuration → AI view (FR-006),
+  // so the Config page no longer exposes an "AI" tab.
+  it('no longer shows an AI tab (AI settings live in their own Configuration view)', async () => {
     renderPage();
     await screen.findByText('System Configuration');
 
-    await userEvent.click(screen.getByRole('tab', { name: 'AI' }));
-    expect(await screen.findByText('AI Runtime')).toBeInTheDocument();
-    expect(await screen.findByLabelText('API Token')).toBeInTheDocument();
+    expect(screen.queryByRole('tab', { name: 'AI' })).not.toBeInTheDocument();
   });
 
   it('Save Settings button calls saveServiceNowConfig', async () => {

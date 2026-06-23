@@ -1,8 +1,11 @@
 // LiveSession — a shared, auto-refreshing feed of everything happening across the app, so two
-// people in a paired testing session can watch the same activity in real time: every repo-test run
-// (any user), workflow execution-log events, and HITL checkpoints, merged into one timestamped
-// stream. Read-only; built entirely on existing endpoints, polled every few seconds. There's no
-// login, so activity is attributed by repo / ticket / owner-hash, not named people.
+// people in a paired testing session can watch the same automation in real time: every repo-test
+// run (any user), workflow execution-log events, and HITL checkpoints, merged into one timestamped
+// stream. Read-only; built entirely on existing endpoints, polled every few seconds. The process is
+// mostly automation being watched for correctness — the only human action is a HITL approval, which
+// is attributed to the operator who took it (the stop event's responder), so a teammate can see who
+// acted. There are deliberately no presence indicators or shared controls (observation, not
+// user-to-user collaboration).
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { listAllRepoTestRuns, getExecutionLog, getStopEvents } from '../api/client';
@@ -16,6 +19,8 @@ interface FeedItem {
   primary: string;
   detail: string;
   status?: string;
+  /** The operator who took a human action (HITL approval). Absent for automated events. */
+  actor?: string;
 }
 
 const KIND_STYLE: Record<FeedKind, string> = {
@@ -71,6 +76,9 @@ export default function LiveSession() {
           primary: s.workflowName,
           detail: s.summary || s.reason,
           status: s.status,
+          // The only human action in the flow: surface who responded so a paired teammate can see
+          // who approved/rejected. Automated events leave this undefined.
+          actor: s.responderEmail ?? undefined,
         })),
       ]
         .filter((item) => item.at)
@@ -136,6 +144,9 @@ export default function LiveSession() {
               <div className="min-w-0 flex-1">
                 <span className="text-gray-200 text-sm font-mono">{item.primary}</span>
                 {item.detail && <span className="text-gray-400 text-xs"> — {item.detail}</span>}
+                {item.actor && (
+                  <span className="text-amber-300/80 text-xs"> · by {item.actor}</span>
+                )}
               </div>
               {item.status && (
                 <span className="text-[11px] uppercase tracking-wider text-gray-400 shrink-0">{item.status.replace('_', ' ')}</span>

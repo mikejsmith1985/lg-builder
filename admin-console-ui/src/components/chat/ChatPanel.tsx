@@ -54,12 +54,26 @@ export default function ChatPanel() {
   const quickActions = devModeEnabled ? [...DEV_MODE_QUICK_ACTIONS, ...BASE_QUICK_ACTIONS] : BASE_QUICK_ACTIONS;
   const [draft, setDraft] = useState('');
   const transcriptEndRef = useRef<HTMLDivElement>(null);
+  const composerRef = useRef<HTMLTextAreaElement>(null);
+
+  // Tallest the composer grows before it scrolls internally (~5 lines). The composer is the
+  // assistant's primary authoring surface, so it shows its full placeholder and expands with the
+  // draft instead of clipping to a single line.
+  const COMPOSER_MAX_HEIGHT_PX = 140;
 
   // Keep the latest message in view as tokens stream in. Guarded with optional call because
   // jsdom (test environment) does not implement scrollIntoView.
   useEffect(() => {
     transcriptEndRef.current?.scrollIntoView?.({ behavior: 'smooth' });
   }, [messages]);
+
+  // Auto-grow the composer to fit the draft, capped at COMPOSER_MAX_HEIGHT_PX (then it scrolls).
+  useEffect(() => {
+    const composer = composerRef.current;
+    if (!composer) return;
+    composer.style.height = 'auto';
+    composer.style.height = `${Math.min(composer.scrollHeight, COMPOSER_MAX_HEIGHT_PX)}px`;
+  }, [draft]);
 
   const handleSend = () => {
     const text = draft;
@@ -234,13 +248,15 @@ export default function ChatPanel() {
               />
             </label>
             <textarea
+              ref={composerRef}
               value={draft}
               onChange={(event) => setDraft(event.target.value)}
               onKeyDown={handleKeyDown}
-              rows={1}
+              rows={2}
               placeholder="Ask anything, or describe what to build…"
               aria-label="Message the assistant"
-              className="flex-1 resize-none rounded-lg bg-gray-800 border border-gray-700 px-3 py-2 text-sm text-gray-100 placeholder-gray-500 focus:outline-none focus:border-cyan-500 max-h-32"
+              style={{ maxHeight: `${COMPOSER_MAX_HEIGHT_PX}px` }}
+              className="flex-1 resize-none overflow-y-auto rounded-lg bg-gray-800 border border-gray-700 px-3 py-2 text-sm text-gray-100 placeholder-gray-500 focus:outline-none focus:border-cyan-500"
             />
             <button
               type="button"

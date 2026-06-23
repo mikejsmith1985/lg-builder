@@ -1,8 +1,9 @@
-// Tests for the Runtime page — verifies PO-friendly runtime controls and lifecycle timeline rendering.
+// Tests for the Automation → Policy page (formerly Runtime) — verifies PO-friendly policy
+// controls and lifecycle timeline rendering, and that AI/LLM settings are NOT here (FR-006).
 import { describe, it, expect, vi } from 'vitest';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
-import Runtime from './Runtime';
+import AutomationPolicy from './AutomationPolicy';
 import { getLangfuseConfig, saveLangfuseConfig } from '../api/client';
 
 vi.mock('../api/client', () => ({
@@ -147,37 +148,39 @@ vi.mock('../api/client', () => ({
   }),
 }));
 
-describe('Runtime page', () => {
-  it('renders runtime heading and readiness panel', async () => {
+describe('Automation → Policy page', () => {
+  it('renders policy heading and readiness panel', async () => {
     render(
       <MemoryRouter>
-        <Runtime />
+        <AutomationPolicy />
       </MemoryRouter>,
     );
-    expect(await screen.findByText('Runtime')).toBeInTheDocument();
-    expect(screen.getAllByText(/Runtime Readiness/i).length).toBeGreaterThan(0);
+    expect(await screen.findByRole('heading', { name: 'Policy' })).toBeInTheDocument();
+    expect(screen.getAllByText(/Runtime Read/i).length).toBeGreaterThan(0);
   });
 
   it('renders lifecycle timeline entries', async () => {
     render(
       <MemoryRouter>
-        <Runtime />
+        <AutomationPolicy />
       </MemoryRouter>,
     );
     expect(await screen.findByText('QUESTIONS_SENT')).toBeInTheDocument();
   });
 
-  // The AI/LLM settings (API Token, live model dropdown, provider switch) were extracted into the
-  // shared <AiSettingsPanel>; those behaviors are now covered by AiSettingsPanel.test.tsx. The
-  // panel still renders on this page, so the Runtime page keeps loading without it.
-  it('renders the shared AI Runtime panel', async () => {
+  // AI/LLM settings moved to the dedicated Configuration → AI view (FR-006), so the Policy page
+  // must NOT render the AI panel (no "AI Runtime" heading, no "API Token" field) — proving AI has
+  // a single home and is not duplicated here.
+  it('does not render the AI settings panel (AI lives only in Configuration → AI)', async () => {
     render(
       <MemoryRouter>
-        <Runtime />
+        <AutomationPolicy />
       </MemoryRouter>,
     );
-    expect(await screen.findByText('AI Runtime')).toBeInTheDocument();
-    expect(await screen.findByLabelText('API Token')).toBeInTheDocument();
+    // Wait for the page to settle (timeline entry renders after load), then assert AI is absent.
+    expect(await screen.findByText('QUESTIONS_SENT')).toBeInTheDocument();
+    expect(screen.queryByText('AI Runtime')).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('API Token')).not.toBeInTheDocument();
   });
 
   // Regression for the masked-secret corruption bug: when the server reports a stored secret
@@ -200,7 +203,7 @@ describe('Runtime page', () => {
     });
     render(
       <MemoryRouter>
-        <Runtime />
+        <AutomationPolicy />
       </MemoryRouter>,
     );
     // The secret field renders blank with the "stored" affordance — never the sentinel string.

@@ -46,6 +46,6 @@ When suggesting changes, respect these core principles documented in GOVERNANCE.
 <!-- SPECKIT START -->
 ## Active Spec Kit Feature
 
-- **Feature**: Full Agent Configurability & Visibility (branch `feature/agent-config-visibility`)
-- **Plan**: `specs/002-agent-config-visibility/plan.md` (spec, research, data-model, contracts/, quickstart, tasks alongside)
+- **Feature**: Admin Console Information Architecture Redesign (branch `feature/admin-console-ia`)
+- **Plan**: `specs/003-admin-console-ia/plan.md` (spec, research, data-model, contracts/, quickstart, checklists alongside)
 <!-- SPECKIT END -->

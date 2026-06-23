@@ -7,26 +7,20 @@ import { useOptionalChat } from '../contexts/ChatContext';
 import { useFontSize, MIN_STEP, MAX_STEP } from '../contexts/FontSizeContext';
 import { useOptionalDevMode } from '../contexts/DevModeContext';
 import { HeaderArchitectureButton } from './ArchitectureInfo';
+import { NAV_SECTIONS, HELP_LINK } from './nav/navModel';
 
 // ── Constants ──────────────────────────────────────────────────────────────
 
-const NAV_LINKS = [
-  { to: '/', label: 'Dashboard', icon: '◈' },
-  { to: '/pipeline', label: 'Pipeline', icon: '⟳' },
-  // { to: '/build-pipeline', label: 'Build Pipeline', icon: '◆' },
-  // { to: '/production-pipeline', label: 'Production', icon: '◉' },
-  { to: '/watchers', label: 'Config', icon: '⬡' },
-  { to: '/routes', label: 'Channels', icon: '⬢' },
-  { to: '/approvals', label: 'Review Queue', icon: '✦' },
-  { to: '/runtime', label: 'Runtime', icon: '◎' },
-  { to: '/observability', label: 'Observability', icon: '⬟' },
-  { to: '/agents', label: 'Agents', icon: '◇' },
-  { to: '/test-repo', label: 'Test a Repo', icon: '◔' },
-  { to: '/apps', label: 'Apps', icon: '▦' },
-  { to: '/live', label: 'Live Session', icon: '◉' },
-  { to: '/workflows', label: 'Workflows', icon: '◆' },
-  { to: '/guide', label: 'User Guide', icon: 'ⓘ' },
-] as const;
+// The sidebar shows one entry per grouped section (Monitor, Review Queue, Automation,
+// Configuration, Repos & Apps) plus a persistent Help link — replacing the old flat list of
+// 13 peer tabs. Sub-views (e.g. Monitor's Pipeline/Metrics/Live) appear as a tab strip inside
+// each section's page (SectionNav), keeping the sidebar to ~5–6 coherent destinations.
+const SIDEBAR_SECTIONS = NAV_SECTIONS.map((section) => ({
+  to: section.basePath,
+  label: section.label,
+  icon: section.icon,
+  requiresDevMode: Boolean(section.requiresDevMode),
+}));
 
 // ── Sub-components ────────────────────────────────────────────────────────
 
@@ -147,17 +141,26 @@ export default function Layout({ children }: LayoutProps) {
           </div>
         </div>
 
-        {/* Navigation links */}
-        <nav className="flex-1 p-3 space-y-0.5">
-          {NAV_LINKS.map((link) => (
+        {/* Navigation links — one per grouped section, then a persistent Help link.
+            Dev-Mode-only sections are hidden unless Dev Mode is on (FR-014). */}
+        <nav className="flex-1 p-3 space-y-0.5 overflow-y-auto">
+          {SIDEBAR_SECTIONS.filter((section) => !section.requiresDevMode || devModeEnabled).map((section) => (
             <SidebarNavLink
-              key={link.to}
-              to={link.to}
-              label={link.label}
-              icon={link.icon}
+              key={section.to}
+              to={section.to}
+              label={section.label}
+              icon={section.icon}
               onNavigate={handleCloseSidebar}
             />
           ))}
+          <div className="pt-2 mt-2 border-t border-gray-200 dark:border-gray-800">
+            <SidebarNavLink
+              to={HELP_LINK.to}
+              label={HELP_LINK.label}
+              icon={HELP_LINK.icon}
+              onNavigate={handleCloseSidebar}
+            />
+          </div>
         </nav>
 
         {/* Version footer */}

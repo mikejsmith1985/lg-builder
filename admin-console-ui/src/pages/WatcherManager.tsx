@@ -26,7 +26,6 @@ import PasswordInput from '../components/PasswordInput';
 import TagListEditor from '../components/TagListEditor';
 import { InfoTip } from '../components/Tooltip';
 import GitHubConfigSection from '../components/config/GitHubConfigSection';
-import AiSettingsPanel from '../components/config/AiSettingsPanel';
 import { useSearchParams } from 'react-router-dom';
 import { useDevModeEnabled } from '../contexts/DevModeContext';
 
@@ -35,7 +34,6 @@ import { useDevModeEnabled } from '../contexts/DevModeContext';
 const CONFIGURATION_TABS = [
   { id: 'servicenow', label: 'ServiceNow' },
   { id: 'jira', label: 'Jira' },
-  { id: 'ai', label: 'AI' },
   { id: 'github', label: 'GitHub' },
   { id: 'runner', label: 'Runner Settings' },
   { id: 'test', label: 'Test' },
@@ -1162,11 +1160,6 @@ export default function WatcherManager() {
       )}
       {activeTabId === 'jira' && (
         <JiraTab initialConfig={adminConfig?.jira} isSaving={isSaving} onSave={handleSaveJira} />
-      )}
-      {activeTabId === 'ai' && (
-        <div className="max-w-3xl">
-          <AiSettingsPanel />
-        </div>
       )}
       {activeTabId === 'github' && <GitHubConfigSection />}
       {activeTabId === 'runner' && (

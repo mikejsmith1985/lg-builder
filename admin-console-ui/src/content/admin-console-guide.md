@@ -58,6 +58,27 @@ ServiceNow incident
 
 ---
 
+## 1a. How the console is organized (navigation)
+
+The sidebar is grouped into a small set of sections, each owning one job. Sub-views
+appear as a tab strip at the top of a section's page.
+
+| Section | Views | What it's for |
+|---------|-------|---------------|
+| **Monitor** | Overview · Pipeline · Metrics · Live | See what's happening / what happened. The **Live** view is a real-time feed for watching automation during paired testing (a HITL approval shows who approved). |
+| **Review Queue** | — | Approve or reject pending HITL decisions. Your action inbox. |
+| **Automation** | Workflows · Agents · Policy | Inspect workflows, manage the agents they route to, and set conversation **Policy** (SLAs, escalation, auto-reject, SimHITL). |
+| **Configuration** | Integrations · AI · Channels | Connect ServiceNow/Jira/GitHub/Runner, set **AI/LLM** settings (their single home), and manage notification channels. |
+| **Repos & Apps** | Test a Repo · Apps | Run external code on demand — test any repository, or register/build/run apps. |
+| **User Guide** | — | This manual (persistent Help entry). |
+
+Older links still work: `/runtime` → Automation → Policy, `/observability` → Monitor →
+Metrics, `/live` → Monitor → Live, `/watchers` → Configuration → Integrations, `/agents`
+→ Automation → Agents, `/approvals` → Review Queue, etc. AI/LLM settings live **only** in
+Configuration → AI (the old Runtime tab and the Config "AI" tab were removed so there is one home).
+
+---
+
 ## 2. Core capabilities
 
 - **The assistant — conversational workspace + focal point** — a built-in chat **dock**
