@@ -116,8 +116,12 @@ az containerapp env storage set -n "$ENVIRONMENT" -g "$RESOURCE_GROUP" \
 
 # Mount the share at /apps in the runner job. The CLI has no job --mount flag, so patch the job's
 # YAML (show → inject volume + volumeMount → update). Guarded: a failure leaves apps in sim, not broken.
+# Idempotent: once mounted, the mount survives image-only job updates, and re-submitting the full
+# YAML is rejected (ContainerAppInvalidMountPath) — so skip the patch when /apps is already mounted.
 JOB_YAML="${TMPDIR:-/tmp}/dbai-job.yaml"
-if [ -n "$APPS_PY" ] \
+if az containerapp job show -n "$JOB_NAME" -g "$RESOURCE_GROUP" -o json 2>/dev/null | grep -q '"/apps"'; then
+  echo "    $APPS_MOUNT_PATH already mounted into $JOB_NAME (skipping patch)"
+elif [ -n "$APPS_PY" ] \
    && az containerapp job show -n "$JOB_NAME" -g "$RESOURCE_GROUP" -o yaml > "$JOB_YAML" 2>/dev/null \
    && APPS_ENV_STORAGE="$APPS_ENV_STORAGE" APPS_MOUNT_PATH="$APPS_MOUNT_PATH" \
       APPS_MOUNT_OPTIONS="$APPS_MOUNT_OPTIONS" JOB_YAML="$JOB_YAML" "$APPS_PY" - <<'PY'
