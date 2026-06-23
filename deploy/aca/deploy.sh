@@ -1,133 +1,148 @@
 #!/usr/bin/env bash
-# Deploy the combined DBAI app to Azure Container Apps (serverless Consumption, scale-to-zero).
+# Idempotent deploy of the combined DBAI app (+ the point-to-any-repo test-runner Job) to
+# Azure Container Apps, using Azure Container Registry. Safe to run repeatedly: it creates
+# resources the first time and updates them on every run after.
 #
-# Prerequisites (you run these — they are interactive):
-#   docker login          # Docker Hub
-#   az login              # Azure
+# Prerequisite you run (interactive): az login
+#   Docker Hub is NOT required — images are built locally and pushed to ACR via `az acr login`
+#   (token auth), which also sidesteps Docker Hub pull rate-limits.
 #
-# Then:  DOCKERHUB_USER=yourname ./deploy/aca/deploy.sh
-#
-# Design notes:
-#   - One container (nginx + API + runner) behind one external ingress on port 3000.
-#   - Scales to zero when idle (min replicas 0) and never beyond one replica (max 1) => ~$0 idle.
-#   - Only SHARED infra credentials from team.env are injected as secrets. The per-user AI
-#     provider key is intentionally NOT injected — each user enters their own in the console.
+# Usage:   ./deploy/aca/deploy.sh
+# Common overrides (env):
+#   RESOURCE_GROUP ACR_NAME APP_NAME JOB_NAME ENVIRONMENT LOCATION TAG REPO_TEST_MODE
+#   REPO_TEST_MODE=aca (default) wires the real ACA-Job executor; REPO_TEST_MODE=sim runs the
+#   in-process simulator (no Azure job execution — for demos / when the real executor isn't wired).
 
 set -euo pipefail
 
 # ── Configuration (override via environment) ─────────────────────────────────
-DOCKERHUB_USER="${DOCKERHUB_USER:?Set DOCKERHUB_USER to your Docker Hub username}"
-IMAGE="${IMAGE:-${DOCKERHUB_USER}/dbai-admin:latest}"
 RESOURCE_GROUP="${RESOURCE_GROUP:-dbai-poc-rg}"
 LOCATION="${LOCATION:-eastus}"
 ENVIRONMENT="${ENVIRONMENT:-dbai-poc-env}"
 APP_NAME="${APP_NAME:-dbai-poc}"
-ENV_FILE="${ENV_FILE:-team.env}"
-# Ingress target port the app's nginx listens on (verified from deploy/aca/nginx.conf).
-TARGET_PORT=3000
-# Test-runner ACA Job (point-to-any-repo): one ephemeral container per member run that clones a
-# repo, runs its tests under a hard timeout, and POSTs the outcome back. Referenced BY NAME only.
+ACR_NAME="${ACR_NAME:-dbaipocacr}"
 JOB_NAME="${JOB_NAME:-dbai-test-runner}"
-JOB_RUNNER_IMAGE="${JOB_RUNNER_IMAGE:-${DOCKERHUB_USER}/dbai-test-runner:latest}"
+ENV_FILE="${ENV_FILE:-team.env}"
+TARGET_PORT="${TARGET_PORT:-3000}"
+TAG="${TAG:-$(git rev-parse --short HEAD)}"
 JOB_RUN_TIMEOUT="${JOB_RUN_TIMEOUT:-600}"
+# Execution mode for "point the pipeline at any repo":
+#   aca = real ephemeral ACA-Job per run (needs the app's managed identity to start the job)
+#   sim = in-process simulator (no real execution; results synthesized from the repo name)
+REPO_TEST_MODE="${REPO_TEST_MODE:-aca}"
 
-# ── 1. Build and push the image (run from the repository root) ────────────────
-echo "==> Building $IMAGE"
-docker build -f deploy/aca/Dockerfile -t "$IMAGE" .
-echo "==> Pushing $IMAGE"
-docker push "$IMAGE"
+ACR_LOGIN_SERVER="${ACR_NAME}.azurecr.io"
+APP_IMAGE="${ACR_LOGIN_SERVER}/dbai-admin:${TAG}"
+JOB_IMAGE="${ACR_LOGIN_SERVER}/dbai-test-runner:latest"
 
-# ── 2. Azure CLI prerequisites ────────────────────────────────────────────────
-echo "==> Ensuring Azure CLI containerapp extension and providers"
-az extension add --name containerapp --upgrade --yes
-az provider register --namespace Microsoft.App --wait
-az provider register --namespace Microsoft.OperationalInsights --wait
+# Quiet existence probe so every step is create-or-update (idempotent).
+exists() { "$@" >/dev/null 2>&1; }
 
-# ── 3. Resource group + Container Apps environment ────────────────────────────
-echo "==> Creating resource group and Container Apps environment"
-az group create --name "$RESOURCE_GROUP" --location "$LOCATION" --output none
-az containerapp env create \
-  --name "$ENVIRONMENT" \
-  --resource-group "$RESOURCE_GROUP" \
-  --location "$LOCATION" \
-  --output none
+# ── 1. Azure CLI prerequisites ────────────────────────────────────────────────
+echo "==> Ensuring containerapp extension + providers"
+az extension add --name containerapp --upgrade --yes >/dev/null 2>&1 || true
+az provider register --namespace Microsoft.App --wait >/dev/null 2>&1 || true
+az provider register --namespace Microsoft.OperationalInsights --wait >/dev/null 2>&1 || true
 
-# ── 4. Turn team.env into ACA secrets + matching env-var references ───────────
-# Secret names must be lowercase letters, digits, and dashes; env-var names keep their
-# original UPPER_SNAKE_CASE so the runner reads them as it expects.
-echo "==> Translating $ENV_FILE infra credentials into Container App secrets"
-declare -a SECRET_ARGS=()
-declare -a ENVVAR_ARGS=()
-while IFS='=' read -r raw_key raw_value; do
-  [[ -z "$raw_key" || "$raw_key" == \#* ]] && continue
-  [[ -z "$raw_value" ]] && continue
-  secret_name="$(echo "$raw_key" | tr '[:upper:]_' '[:lower:]-')"
-  SECRET_ARGS+=("${secret_name}=${raw_value}")
-  ENVVAR_ARGS+=("${raw_key}=secretref:${secret_name}")
-done < <(grep -E '^[A-Za-z_]+=' "$ENV_FILE")
+# ── 2. Resource group + Container Apps environment (create if missing) ─────────
+echo "==> Resource group + Container Apps environment"
+az group create -n "$RESOURCE_GROUP" -l "$LOCATION" -o none
+exists az containerapp env show -n "$ENVIRONMENT" -g "$RESOURCE_GROUP" \
+  || az containerapp env create -n "$ENVIRONMENT" -g "$RESOURCE_GROUP" -l "$LOCATION" -o none
 
-# ── 5. Create the Container App (external ingress, min sizing, scale-to-zero) ──
-echo "==> Creating Container App $APP_NAME"
-az containerapp create \
-  --name "$APP_NAME" \
-  --resource-group "$RESOURCE_GROUP" \
-  --environment "$ENVIRONMENT" \
-  --image "$IMAGE" \
-  --target-port "$TARGET_PORT" \
-  --ingress external \
-  --cpu 0.25 --memory 0.5Gi \
-  --min-replicas 0 --max-replicas 1 \
-  --secrets "${SECRET_ARGS[@]}" \
-  --env-vars "${ENVVAR_ARGS[@]}" \
-  --output none
+# ── 3. ACR (create if missing) + login ─────────────────────────────────────────
+echo "==> Azure Container Registry $ACR_NAME"
+exists az acr show -n "$ACR_NAME" -g "$RESOURCE_GROUP" \
+  || az acr create -n "$ACR_NAME" -g "$RESOURCE_GROUP" --sku Basic --admin-enabled true -o none
+az acr login -n "$ACR_NAME"
 
-# ── 6. Re-assert the scale profile (idempotent guard for min=0/max=1) ─────────
-echo "==> Enforcing scale 0..1"
-az containerapp update \
-  --name "$APP_NAME" \
-  --resource-group "$RESOURCE_GROUP" \
-  --min-replicas 0 --max-replicas 1 \
-  --output none
+# ── 4. Build + push both images (local build → ACR; ACR Tasks not required) ────
+echo "==> Building + pushing $APP_IMAGE"
+docker build -f deploy/aca/Dockerfile -t "$APP_IMAGE" .
+docker push "$APP_IMAGE"
+echo "==> Building + pushing $JOB_IMAGE"
+docker build -f deploy/aca/job-runner/Dockerfile -t "$JOB_IMAGE" deploy/aca/job-runner
+docker push "$JOB_IMAGE"
 
-# ── 7. Test-runner ACA Job (point-to-any-repo) ────────────────────────────────
-# Manual trigger so the app starts one execution per run via `az containerapp job start`. Each
-# execution is its own throwaway container (replica-timeout = hard run bound; retry 0 so a failure
-# is final and surfaces as 'aborted'; cpu/memory ceiling per FR-009). The global concurrency cap
-# (~5) is enforced app-side by repo_test_executor (AtCapacityError + runner queue), so parallelism
-# here is 1 replica per execution.
-#
-# EGRESS (FR-012a): locking egress to provider + callback + PyPI/npm requires a VNet-integrated
-# Container Apps environment + NSG rules — an ops step deferred here. Primary isolation today is the
-# per-run ephemeral non-root container + the hard timeout. Document before exposing externally.
-echo "==> Building $JOB_RUNNER_IMAGE"
-docker build -f deploy/aca/job-runner/Dockerfile -t "$JOB_RUNNER_IMAGE" deploy/aca/job-runner
-echo "==> Pushing $JOB_RUNNER_IMAGE"
-docker push "$JOB_RUNNER_IMAGE"
-echo "==> Creating/updating ACA Job $JOB_NAME"
-az containerapp job create \
-  --name "$JOB_NAME" \
-  --resource-group "$RESOURCE_GROUP" \
-  --environment "$ENVIRONMENT" \
-  --trigger-type Manual \
-  --replica-timeout "$JOB_RUN_TIMEOUT" \
-  --replica-retry-limit 0 \
-  --parallelism 1 \
-  --replica-completion-count 1 \
-  --image "$JOB_RUNNER_IMAGE" \
-  --cpu 1.0 --memory 2.0Gi \
-  --output none 2>/dev/null \
-  || az containerapp job update \
-       --name "$JOB_NAME" \
-       --resource-group "$RESOURCE_GROUP" \
-       --replica-timeout "$JOB_RUN_TIMEOUT" \
-       --image "$JOB_RUNNER_IMAGE" \
-       --cpu 1.0 --memory 2.0Gi \
-       --output none
+ACR_USER="$(az acr credential show -n "$ACR_NAME" --query username -o tsv)"
+ACR_PASS="$(az acr credential show -n "$ACR_NAME" --query 'passwords[0].value' -o tsv)"
 
-# ── 8. Print the public URL ───────────────────────────────────────────────────
-APP_FQDN="$(az containerapp show --name "$APP_NAME" --resource-group "$RESOURCE_GROUP" \
+# ── 5. Test-runner ACA Job (create or update) ─────────────────────────────────
+# Manual trigger; one ephemeral container per run, time/resource-bounded; retry 0 so a failure is
+# final and surfaces as 'aborted'. Referenced BY NAME (Article II). Egress lockdown (VNet/NSG) is a
+# deferred ops step (see deploy/aca/job-runner).
+echo "==> Test-runner Job $JOB_NAME"
+if exists az containerapp job show -n "$JOB_NAME" -g "$RESOURCE_GROUP"; then
+  az containerapp job update -n "$JOB_NAME" -g "$RESOURCE_GROUP" \
+    --image "$JOB_IMAGE" --replica-timeout "$JOB_RUN_TIMEOUT" --cpu 1.0 --memory 2.0Gi -o none
+else
+  az containerapp job create -n "$JOB_NAME" -g "$RESOURCE_GROUP" --environment "$ENVIRONMENT" \
+    --trigger-type Manual --replica-timeout "$JOB_RUN_TIMEOUT" --replica-retry-limit 0 \
+    --parallelism 1 --replica-completion-count 1 --image "$JOB_IMAGE" --cpu 1.0 --memory 2.0Gi \
+    --registry-server "$ACR_LOGIN_SERVER" --registry-username "$ACR_USER" --registry-password "$ACR_PASS" \
+    -o none
+fi
+
+# ── 6. Container App (create or update) ────────────────────────────────────────
+echo "==> Container App $APP_NAME"
+if exists az containerapp show -n "$APP_NAME" -g "$RESOURCE_GROUP"; then
+  az containerapp registry set -n "$APP_NAME" -g "$RESOURCE_GROUP" \
+    --server "$ACR_LOGIN_SERVER" --username "$ACR_USER" --password "$ACR_PASS" -o none
+  az containerapp update -n "$APP_NAME" -g "$RESOURCE_GROUP" --image "$APP_IMAGE" -o none
+else
+  # First-time only: translate team.env infra credentials into ACA secrets + env-var references.
+  declare -a SECRET_ARGS=()
+  declare -a ENVVAR_ARGS=()
+  if [ -f "$ENV_FILE" ]; then
+    while IFS='=' read -r raw_key raw_value; do
+      [[ -z "$raw_key" || "$raw_key" == \#* || -z "$raw_value" ]] && continue
+      secret_name="$(echo "$raw_key" | tr '[:upper:]_' '[:lower:]-')"
+      SECRET_ARGS+=("${secret_name}=${raw_value}")
+      ENVVAR_ARGS+=("${raw_key}=secretref:${secret_name}")
+    done < <(grep -E '^[A-Za-z_]+=' "$ENV_FILE")
+  fi
+  CREATE_ARGS=(-n "$APP_NAME" -g "$RESOURCE_GROUP" --environment "$ENVIRONMENT" --image "$APP_IMAGE"
+    --target-port "$TARGET_PORT" --ingress external --cpu 0.25 --memory 0.5Gi
+    --min-replicas 0 --max-replicas 1
+    --registry-server "$ACR_LOGIN_SERVER" --registry-username "$ACR_USER" --registry-password "$ACR_PASS")
+  [ ${#SECRET_ARGS[@]} -gt 0 ] && CREATE_ARGS+=(--secrets "${SECRET_ARGS[@]}")
+  [ ${#ENVVAR_ARGS[@]} -gt 0 ] && CREATE_ARGS+=(--env-vars "${ENVVAR_ARGS[@]}")
+  az containerapp create "${CREATE_ARGS[@]}" -o none
+fi
+
+# ── 7. Re-assert scale-to-zero (idempotent guard) ─────────────────────────────
+az containerapp update -n "$APP_NAME" -g "$RESOURCE_GROUP" --min-replicas 0 --max-replicas 1 -o none
+
+APP_FQDN="$(az containerapp show -n "$APP_NAME" -g "$RESOURCE_GROUP" \
   --query properties.configuration.ingress.fqdn -o tsv)"
+
+# ── 8. Wire the point-to-any-repo executor (mode-dependent) ───────────────────
+echo "==> Configuring repo-test executor (mode=$REPO_TEST_MODE)"
+if [ "$REPO_TEST_MODE" = "sim" ]; then
+  az containerapp update -n "$APP_NAME" -g "$RESOURCE_GROUP" \
+    --set-env-vars REPO_TEST_EXECUTOR=sim "APP_PUBLIC_URL=https://${APP_FQDN}" -o none
+else
+  # Real ACA-Job executor: the app starts a Job execution per run via its system-assigned managed
+  # identity (no secrets in the container). Assign the identity and grant it rights to start the job.
+  PRINCIPAL_ID="$(az containerapp identity assign -n "$APP_NAME" -g "$RESOURCE_GROUP" \
+    --system-assigned --query principalId -o tsv)"
+  JOB_ID="$(az containerapp job show -n "$JOB_NAME" -g "$RESOURCE_GROUP" --query id -o tsv)"
+  if az role assignment create --assignee "$PRINCIPAL_ID" --role "Contributor" --scope "$JOB_ID" -o none 2>/dev/null; then
+    echo "    granted Contributor on $JOB_NAME to the app's managed identity"
+  else
+    echo "    WARN: could not create the role assignment (needs Owner / User Access Administrator)."
+    echo "          Grant the app's managed identity ($PRINCIPAL_ID) rights to start the job manually:"
+    echo "          az role assignment create --assignee $PRINCIPAL_ID --role Contributor --scope $JOB_ID"
+  fi
+  az containerapp update -n "$APP_NAME" -g "$RESOURCE_GROUP" \
+    --set-env-vars \
+      REPO_TEST_JOB_NAME="$JOB_NAME" \
+      REPO_TEST_RESOURCE_GROUP="$RESOURCE_GROUP" \
+      AZURE_SUBSCRIPTION_ID="$(az account show --query id -o tsv)" \
+      "APP_PUBLIC_URL=https://${APP_FQDN}" -o none
+fi
+
 echo ""
-echo "Deployed. Open: https://${APP_FQDN}"
-echo "First hit after idle cold-starts in ~10-30s; it scales back to zero when unused."
-echo "Test-runner job '${JOB_NAME}' ready (started per member run via 'az containerapp job start')."
+echo "Deployed: https://${APP_FQDN}"
+echo "Test-runner job: ${JOB_NAME} (executor mode: ${REPO_TEST_MODE})"
+echo "First hit after idle cold-starts in ~10-30s; the app scales back to zero when unused."

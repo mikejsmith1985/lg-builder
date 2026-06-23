@@ -123,6 +123,51 @@ def test_simulated_outcome_is_deterministic_by_repo_name():
     assert simulated_outcome("notest-repo")[0] == "no_tests"
 
 
+# ── Managed-identity executor (real path, SDK behind an injectable seam) ──────────
+
+
+class _FakeJobControlClient:
+    def __init__(self, status="Running", raise_on_status=False):
+        self.started_env = None
+        self._status = status
+        self._raise_on_status = raise_on_status
+
+    def start_job_execution(self, env):
+        self.started_env = env
+        return "exec-abc"
+
+    def get_execution_status(self, execution_name):
+        if self._raise_on_status:
+            raise RuntimeError("transport blip")
+        return self._status
+
+
+def test_mi_executor_starts_with_per_run_env_including_token():
+    from repo_test_executor import ManagedIdentityJobExecutor, StartedExecution
+
+    client = _FakeJobControlClient()
+    executor = ManagedIdentityJobExecutor(client)
+    started = executor.start(
+        _target(), access_token="ghp_secret", callback_url="https://app/cb", callback_token="cb1", timeout_seconds=600
+    )
+    assert isinstance(started, StartedExecution) and started.execution_name == "exec-abc"
+    env = client.started_env
+    assert env["REPO_URL"] == "https://github.com/octocat/hello-world.git"
+    assert env["ACCESS_TOKEN"] == "ghp_secret"  # token reaches the job, only via this call
+    assert env["CALLBACK_URL"] == "https://app/cb" and env["CALLBACK_TOKEN"] == "cb1"
+
+
+def test_mi_executor_poll_maps_status():
+    from repo_test_executor import ManagedIdentityJobExecutor, StartedExecution
+
+    ex = StartedExecution("run1", "exec-abc")
+    assert ManagedIdentityJobExecutor(_FakeJobControlClient("Running")).poll_outcome(ex) is None
+    assert ManagedIdentityJobExecutor(_FakeJobControlClient("Succeeded")).poll_outcome(ex) is None  # callback owns success
+    assert ManagedIdentityJobExecutor(_FakeJobControlClient("Failed")).poll_outcome(ex) == RunOutcome.ABORTED.value
+    # A transport error doesn't resolve the run (retry next poll), so it never falsely aborts.
+    assert ManagedIdentityJobExecutor(_FakeJobControlClient(raise_on_status=True)).poll_outcome(ex) is None
+
+
 def test_sim_record_result_writes_outcome_and_frees_slot(tmp_path):
     import os
     from datetime import datetime, timedelta, timezone

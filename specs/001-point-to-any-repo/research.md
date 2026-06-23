@@ -68,6 +68,16 @@ All Technical Context unknowns are resolved below. Each entry: Decision · Ratio
 
 **Alternatives considered**: (A) `503` + client retry — simplest, strict FR-015, but not a server-side queue; fine at POC scale, kept as the fallback. (C) GitHub App / short-lived per-job credentials — the *scalable* answer (no durable member secret, enabling a durable shared queue at multi-replica scale), deferred as the B'+C hardening. The staged path is **A → B (now) → B'+C (scale)**; B's enqueue→drainer→executor interface is unchanged at scale — only the queue's backing store and the credential source change.
 
+## R9 — How the app starts the ACA Job (managed identity, not az CLI)
+
+**Problem found at deploy time**: the first executor (`AcaJobRepoTestExecutor`) shells out to `az containerapp job start`, but the app container has **no az CLI and no Azure identity** — so real runs would fail. (The subscription also blocks ACR Tasks, so images are built locally and pushed to ACR via `az acr login`.)
+
+**Decision**: Start Job executions from the app via its **system-assigned managed identity** using the Azure SDK (`azure-mgmt-appcontainers` + `azure-identity`), not the CLI. The SDK call is isolated behind a narrow `JobControlClient` seam (`start_job_execution(env)` / `get_execution_status(name)`), so `ManagedIdentityJobExecutor` is fully unit-tested with a fake and the real `AzureSdkJobControlClient` is a thin, lazily-imported adapter (the module loads fine without `azure` installed — tests and sim mode don't need it). Per-run inputs (incl. the token) are passed as a per-execution **env override** on `begin_start`; no secret ever lives in the container. `deploy.sh` (`REPO_TEST_MODE=aca`) assigns the identity, grants it rights to start the Job, and sets `REPO_TEST_JOB_NAME`/`REPO_TEST_RESOURCE_GROUP`/`AZURE_SUBSCRIPTION_ID`. The factory prefers this executor when a subscription id is present, falls back to the az-CLI executor when only job+rg are set (local dev with az), and to sim otherwise.
+
+**Verification caveat**: the per-execution override container `name` must match the Job's container name (configurable via `REPO_TEST_JOB_CONTAINER`); the first real execution should be confirmed and the name adjusted if needed. Until then, prod runs in **sim** mode (which needs no Azure identity).
+
+**Alternatives considered**: install az CLI in the app image (heavy, fragile, still needs an identity) — rejected in favor of the SDK + MI.
+
 ## Open questions
 
 None. All Technical Context unknowns resolved; spec has no remaining `[NEEDS CLARIFICATION]`.

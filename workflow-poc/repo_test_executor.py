@@ -283,3 +283,130 @@ class SimRepoTestExecutor(RepoTestExecutor):
     def poll_outcome(self, execution: StartedExecution) -> str | None:
         """Sim runs always report via record_result; nothing to resolve here."""
         return None
+
+
+# ── Real executor via the app's managed identity (no az CLI in the container) ────
+
+
+def build_job_env(
+    target: RepoRunTarget,
+    access_token: str,
+    callback_url: str,
+    callback_token: str,
+    timeout_seconds: int,
+) -> dict[str, str]:
+    """The per-run environment the test-runner container reads (see deploy/aca/job-runner)."""
+    return {
+        "REPO_URL": target.clone_url,
+        "REPO_BRANCH": target.branch,
+        "TEST_COMMAND": target.test_command,
+        "CALLBACK_URL": callback_url,
+        "RUN_TIMEOUT_SECONDS": str(timeout_seconds),
+        "ACCESS_TOKEN": access_token,
+        "CALLBACK_TOKEN": callback_token,
+    }
+
+
+class JobControlClient(ABC):
+    """The narrow seam over 'start a Job execution' / 'read its status', so the executor is testable
+    without Azure. The production implementation uses the Azure SDK + the app's managed identity."""
+
+    @abstractmethod
+    def start_job_execution(self, env: dict[str, str]) -> str:
+        """Start one execution with the given per-run env override; return its execution name."""
+
+    @abstractmethod
+    def get_execution_status(self, execution_name: str) -> str:
+        """Return the execution's running state (Running / Succeeded / Failed / ...)."""
+
+
+class ManagedIdentityJobExecutor(RepoTestExecutor):
+    """Real executor: starts an ephemeral ACA Job execution per run through an injected
+    ``JobControlClient`` (Azure SDK + managed identity in production — no az CLI, no secrets in the
+    container). The status poll is the fallback that resolves a crashed/failed job to ``aborted``;
+    success defers to the result callback. Fully unit-tested via a fake client.
+    """
+
+    def __init__(self, client: JobControlClient) -> None:
+        self._client = client
+
+    def start(
+        self,
+        target: RepoRunTarget,
+        access_token: str,
+        callback_url: str,
+        callback_token: str,
+        timeout_seconds: int,
+    ) -> StartedExecution:
+        """Start a Job execution with the per-run env (incl. the token, passed only to the job)."""
+        env = build_job_env(target, access_token, callback_url, callback_token, timeout_seconds)
+        execution_name = self._client.start_job_execution(env)
+        return StartedExecution(build_run_id=target.build_run_id, execution_name=execution_name)
+
+    def poll_outcome(self, execution: StartedExecution) -> str | None:
+        """Failure/crash → aborted; running or succeeded → None (success comes via the callback)."""
+        try:
+            status = self._client.get_execution_status(execution.execution_name)
+        except Exception as status_error:  # transport hiccup — don't resolve yet, retry next poll
+            logger.warning("Could not read execution status for %s: %s", execution.execution_name, status_error)
+            return None
+        if status not in _TERMINAL_STATUSES:
+            return None
+        return RunOutcome.ABORTED.value if status == EXECUTION_FAILED else None
+
+
+class AzureSdkJobControlClient(JobControlClient):
+    """Production ``JobControlClient`` — starts ACA Job executions with a per-run env override via
+    azure-mgmt-appcontainers, authenticated by the app's managed identity (DefaultAzureCredential).
+
+    ``azure`` is imported lazily so this module loads fine without the SDK (e.g. in tests / sim).
+    NOTE: the first real execution should be verified — the per-execution override container ``name``
+    must match the Job's container name (configurable via ``container_name``).
+    """
+
+    def __init__(
+        self,
+        subscription_id: str,
+        resource_group: str,
+        job_name: str,
+        container_name: str | None = None,
+        credential: object | None = None,
+    ) -> None:
+        self._subscription_id = subscription_id
+        self._resource_group = resource_group
+        self._job_name = job_name
+        self._container_name = container_name or job_name
+        self._credential = credential
+        self._sdk_client = None
+
+    def _client(self):
+        """Lazily build the ACA management client with the managed identity."""
+        if self._sdk_client is None:
+            from azure.identity import DefaultAzureCredential
+            from azure.mgmt.appcontainers import ContainerAppsAPIClient
+
+            credential = self._credential or DefaultAzureCredential()
+            self._sdk_client = ContainerAppsAPIClient(credential, self._subscription_id)
+        return self._sdk_client
+
+    def start_job_execution(self, env: dict[str, str]) -> str:
+        """Begin a Job execution overriding the container env for this run; return its name."""
+        template = {
+            "containers": [
+                {
+                    "name": self._container_name,
+                    "env": [{"name": key, "value": value} for key, value in env.items()],
+                }
+            ]
+        }
+        poller = self._client().jobs.begin_start(self._resource_group, self._job_name, template=template)
+        execution = poller.result()
+        return getattr(execution, "name", "") or f"{self._job_name}-exec"
+
+    def get_execution_status(self, execution_name: str) -> str:
+        """Find the execution by name among the job's executions and return its status."""
+        executions = self._client().jobs_executions.list(self._resource_group, self._job_name)
+        for execution in executions:
+            if getattr(execution, "name", None) == execution_name:
+                return getattr(execution, "status", None) or EXECUTION_RUNNING
+        return EXECUTION_RUNNING
