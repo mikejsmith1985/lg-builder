@@ -43,6 +43,7 @@ echo "==> Ensuring containerapp extension + providers"
 az extension add --name containerapp --upgrade --yes >/dev/null 2>&1 || true
 az provider register --namespace Microsoft.App --wait >/dev/null 2>&1 || true
 az provider register --namespace Microsoft.OperationalInsights --wait >/dev/null 2>&1 || true
+az provider register --namespace Microsoft.Storage --wait >/dev/null 2>&1 || true  # apps /apps volume
 
 # ── 2. Resource group + Container Apps environment (create if missing) ─────────
 echo "==> Resource group + Container Apps environment"
@@ -90,6 +91,16 @@ APPS_STORAGE_ACCOUNT="${APPS_STORAGE_ACCOUNT:-dbaipocappsvol}"
 APPS_SHARE="${APPS_SHARE:-apps}"
 APPS_ENV_STORAGE="${APPS_ENV_STORAGE:-appsvol}"
 APPS_MOUNT_PATH="/apps"
+# The runner runs as non-root (uid 10001); mount the share writable by that user, else build_app
+# can't write /apps/<name>. (Verified: without this, builds fail "could not create … on the volume".)
+APPS_MOUNT_OPTIONS="uid=10001,gid=10001,file_mode=0777,dir_mode=0777,mfsymlinks,nobrl"
+# Pick a Python that actually has PyYAML (the YAML patch below needs it; python3 may lack it).
+APPS_PY=""
+for _candidate in python3 python; do
+  if command -v "$_candidate" >/dev/null 2>&1 && "$_candidate" -c "import yaml" >/dev/null 2>&1; then
+    APPS_PY="$_candidate"; break
+  fi
+done
 
 echo "==> Apps volume (Azure Files share $APPS_SHARE)"
 exists az storage account show -n "$APPS_STORAGE_ACCOUNT" -g "$RESOURCE_GROUP" \
@@ -105,31 +116,42 @@ az containerapp env storage set -n "$ENVIRONMENT" -g "$RESOURCE_GROUP" \
 
 # Mount the share at /apps in the runner job. The CLI has no job --mount flag, so patch the job's
 # YAML (show → inject volume + volumeMount → update). Guarded: a failure leaves apps in sim, not broken.
-if az containerapp job show -n "$JOB_NAME" -g "$RESOURCE_GROUP" -o yaml > /tmp/dbai-job.yaml 2>/dev/null \
-   && APPS_ENV_STORAGE="$APPS_ENV_STORAGE" APPS_MOUNT_PATH="$APPS_MOUNT_PATH" python3 - <<'PY'
+JOB_YAML="${TMPDIR:-/tmp}/dbai-job.yaml"
+if [ -n "$APPS_PY" ] \
+   && az containerapp job show -n "$JOB_NAME" -g "$RESOURCE_GROUP" -o yaml > "$JOB_YAML" 2>/dev/null \
+   && APPS_ENV_STORAGE="$APPS_ENV_STORAGE" APPS_MOUNT_PATH="$APPS_MOUNT_PATH" \
+      APPS_MOUNT_OPTIONS="$APPS_MOUNT_OPTIONS" JOB_YAML="$JOB_YAML" "$APPS_PY" - <<'PY'
 import os, yaml
-storage_name, mount_path = os.environ["APPS_ENV_STORAGE"], os.environ["APPS_MOUNT_PATH"]
-with open("/tmp/dbai-job.yaml") as handle:
+storage_name = os.environ["APPS_ENV_STORAGE"]
+mount_path = os.environ["APPS_MOUNT_PATH"]
+mount_options = os.environ["APPS_MOUNT_OPTIONS"]
+job_yaml = os.environ["JOB_YAML"]
+with open(job_yaml) as handle:
     document = yaml.safe_load(handle)
 template = document.setdefault("properties", {}).setdefault("template", {})
 volumes = template.get("volumes") or []
-if not any(v.get("name") == "appsvol" for v in volumes):
-    volumes.append({"name": "appsvol", "storageType": "AzureFile", "storageName": storage_name})
+appsvol = next((v for v in volumes if v.get("name") == "appsvol"), None)
+if appsvol is None:
+    appsvol = {"name": "appsvol", "storageType": "AzureFile", "storageName": storage_name}
+    volumes.append(appsvol)
+appsvol["storageName"] = storage_name
+appsvol["mountOptions"] = mount_options  # writable by the non-root runner
 template["volumes"] = volumes
 for container in template.get("containers") or []:
     mounts = container.get("volumeMounts") or []
     if not any(m.get("mountPath") == mount_path for m in mounts):
         mounts.append({"volumeName": "appsvol", "mountPath": mount_path})
     container["volumeMounts"] = mounts
-with open("/tmp/dbai-job.yaml", "w") as handle:
+with open(job_yaml, "w") as handle:
     yaml.safe_dump(document, handle)
 PY
 then
-  az containerapp job update -n "$JOB_NAME" -g "$RESOURCE_GROUP" --yaml /tmp/dbai-job.yaml -o none \
-    && echo "    mounted $APPS_MOUNT_PATH into $JOB_NAME" \
+  az containerapp job update -n "$JOB_NAME" -g "$RESOURCE_GROUP" --yaml "$JOB_YAML" -o none \
+    && echo "    mounted $APPS_MOUNT_PATH into $JOB_NAME (writable by the runner)" \
     || echo "    WARN: job YAML update failed — registered apps run in sim until the volume mounts"
+  rm -f "$JOB_YAML"
 else
-  echo "    WARN: could not patch the job YAML (needs python3 + pyyaml) — apps run in sim for now"
+  echo "    WARN: could not patch the job YAML (need a Python with PyYAML) — apps run in sim for now"
 fi
 
 # ── 6. Container App (create or update) ────────────────────────────────────────
