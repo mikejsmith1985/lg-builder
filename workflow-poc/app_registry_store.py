@@ -48,6 +48,8 @@ class RegisteredApp:
     run_command: str = ""
     status: str = AppStatus.REGISTERED.value
     last_built_at: str | None = None
+    last_build_summary: str | None = None
+    last_build_logs: str | None = None
     last_run_at: str | None = None
     last_run_outcome: str | None = None  # "succeeded" / "failed"
     last_run_summary: str | None = None
@@ -92,10 +94,15 @@ class AppRegistryStore:
             )
             # Migration: a transient grant for the build/run result callback (kept off the dataclass
             # so it never leaves the API in a response).
-            try:
-                connection.execute("ALTER TABLE registered_apps ADD COLUMN callback_token TEXT")
-            except sqlite3.OperationalError:
-                pass  # column already exists
+            for column in (
+                "callback_token TEXT",
+                "last_build_summary TEXT",  # human summary of the last build (esp. failures)
+                "last_build_logs TEXT",  # captured build output for debugging a build_failed
+            ):
+                try:
+                    connection.execute(f"ALTER TABLE registered_apps ADD COLUMN {column}")
+                except sqlite3.OperationalError:
+                    pass  # column already exists
             connection.commit()
 
     @staticmethod
@@ -185,13 +192,15 @@ class AppRegistryStore:
         """Set just the lifecycle status (e.g. building / running)."""
         self._update(app_id, {"status": status})
 
-    def set_build_result(self, app_id: str, succeeded: bool) -> None:
-        """Record a build outcome: ready (+ last_built_at) or build_failed."""
+    def set_build_result(self, app_id: str, succeeded: bool, summary: str = "", logs: str = "") -> None:
+        """Record a build outcome: ready or build_failed, plus the build summary + logs (debugging)."""
         self._update(
             app_id,
             {
                 "status": (AppStatus.READY.value if succeeded else AppStatus.BUILD_FAILED.value),
                 "last_built_at": _utc_now(),
+                "last_build_summary": summary,
+                "last_build_logs": logs,
             },
         )
 
