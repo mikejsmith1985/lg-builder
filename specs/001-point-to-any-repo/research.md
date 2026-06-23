@@ -76,6 +76,8 @@ All Technical Context unknowns are resolved below. Each entry: Decision · Ratio
 
 **Verification caveat**: the per-execution override container `name` must match the Job's container name (configurable via `REPO_TEST_JOB_CONTAINER`); the first real execution should be confirmed and the name adjusted if needed. Until then, prod runs in **sim** mode (which needs no Azure identity).
 
+**First real-run findings (2026-06-23)**: (1) the Portal Contributor grant silently didn't save — created it via ARM REST instead (`az role assignment create/list` fails with `MissingSubscription` for a personal MSA, but `az rest` PUT to the roleAssignments API with the object-id works since the account has Owner). (2) `begin_start` rejected the env-override container with `ContainerAppImageRequired` — Azure does NOT inherit the Job's image; the override container must also carry an `image`. Fixed: the executor resolves the Job's own image (via `jobs.get`) and includes it in the template (`build_execution_template`), overridable via `REPO_TEST_JOB_IMAGE`.
+
 **Alternatives considered**: install az CLI in the app image (heavy, fragile, still needs an identity) — rejected in favor of the SDK + MI.
 
 ## Open questions
