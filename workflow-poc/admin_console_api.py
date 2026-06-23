@@ -4994,6 +4994,110 @@ async def delete_workflow_blueprint(blueprint_id: str) -> None:
     _console_store.upsert_full_config(updated_config)
 
 
+# ── Reusable apps registry ────────────────────────────────────────────────────
+# Register a repo once, build it into a shared volume, then run it on demand in an isolated,
+# scale-to-zero container (no 24x7 cost). Apps are updatable (rebuild) and removable.
+
+from admin_console_api_models import AppResponse, RebuildAppRequest, RegisterAppRequest
+from app_executor import AppExecutor, SimAppExecutor
+from app_registry_store import AppRegistryStore, AppStatus, RegisteredApp
+
+_app_executor: AppExecutor | None = None
+
+
+def _app_store() -> AppRegistryStore:
+    """Open the apps registry store (shares the admin-console database file)."""
+    return AppRegistryStore(database_path=resolve_default_database_path())
+
+
+def _get_app_executor() -> AppExecutor:
+    """Executor for building/running apps. The real ACA-Job + /apps-volume executor is selected once
+    wired; until then (and on a dev box) the in-process simulator keeps the flow working."""
+    global _app_executor
+    if _app_executor is None:
+        _app_executor = SimAppExecutor(database_path=resolve_default_database_path())
+    return _app_executor
+
+
+def set_app_executor(executor: AppExecutor | None) -> None:
+    """Inject the apps executor (tests / custom host wiring)."""
+    global _app_executor
+    _app_executor = executor
+
+
+def _app_to_response(app: RegisteredApp) -> AppResponse:
+    return AppResponse(**vars(app))
+
+
+@app.post("/api/apps", response_model=AppResponse, status_code=201)
+async def register_app(request: RegisterAppRequest) -> AppResponse:
+    """Register a reusable app and kick off its first build."""
+    try:
+        _host, owner, repo = normalize_repository(request.repository)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    store = _app_store()
+    try:
+        app = store.register(
+            name=request.name,
+            repo_url=f"https://github.com/{owner}/{repo}.git",
+            repo_ref=f"{owner}/{repo}",
+            branch=request.branch,
+            build_command=request.build_command,
+            run_command=request.run_command,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    _get_app_executor().build(app, request.access_token or None)
+    return _app_to_response(store.get(app.app_id) or app)
+
+
+@app.get("/api/apps", response_model=list[AppResponse])
+async def list_registered_apps() -> list[AppResponse]:
+    """All registered apps, newest first."""
+    return [_app_to_response(app) for app in _app_store().list_apps()]
+
+
+@app.get("/api/apps/{app_id}", response_model=AppResponse)
+async def get_registered_app(app_id: str) -> AppResponse:
+    """One app's current state (status, last build/run)."""
+    app = _app_store().get(app_id)
+    if app is None:
+        raise HTTPException(status_code=404, detail="App not found")
+    return _app_to_response(app)
+
+
+@app.post("/api/apps/{app_id}/run", response_model=AppResponse)
+async def run_registered_app(app_id: str) -> AppResponse:
+    """Run a built app on demand (isolated, scale-to-zero)."""
+    store = _app_store()
+    app = store.get(app_id)
+    if app is None:
+        raise HTTPException(status_code=404, detail="App not found")
+    if app.status != AppStatus.READY.value:
+        raise HTTPException(status_code=409, detail=f"App is not ready to run (status: {app.status}).")
+    _get_app_executor().run(app)
+    return _app_to_response(store.get(app_id) or app)
+
+
+@app.post("/api/apps/{app_id}/rebuild", response_model=AppResponse)
+async def rebuild_registered_app(app_id: str, request: RebuildAppRequest) -> AppResponse:
+    """Re-build an app from its repo (e.g. after the code changed)."""
+    store = _app_store()
+    app = store.get(app_id)
+    if app is None:
+        raise HTTPException(status_code=404, detail="App not found")
+    _get_app_executor().build(app, request.access_token or None)
+    return _app_to_response(store.get(app_id) or app)
+
+
+@app.delete("/api/apps/{app_id}", status_code=204)
+async def delete_registered_app(app_id: str) -> None:
+    """Remove an app from the registry (volume folder cleanup happens in the real executor)."""
+    if not _app_store().delete(app_id):
+        raise HTTPException(status_code=404, detail="App not found")
+
+
 # ── Static file mount — SDLC Diagram Viewer ───────────────────────────────────
 
 # Mounted last so it never shadows /api/* routes.

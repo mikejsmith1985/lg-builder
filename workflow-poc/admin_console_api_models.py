@@ -1676,3 +1676,43 @@ class WorkflowRunResponse(BaseModel):
     playbook_id: str
     completed: bool = Field(..., description="True when every step ran (no step skipped or errored).")
     steps: list[WorkflowStepRunResponse] = Field(default_factory=list)
+
+
+# ── Reusable apps registry ──────────────────────────────────────────────────────
+
+
+class RegisterAppRequest(BaseModel):
+    """Register a reusable app: a repo built once and runnable on demand."""
+
+    name: str = Field(..., min_length=1, description="Unique app name; also the volume folder key.")
+    repository: str = Field(..., min_length=1, description="Repo URL or owner/repo.")
+    branch: str = Field(default="", description="Empty → default branch.")
+    build_command: str = Field(default="", description="Empty → auto-detect (pip install / npm ci).")
+    run_command: str = Field(default="", description="Command to run the app on demand.")
+    access_token: str = Field(default="", description="Used only to clone a private repo; never stored.")
+
+
+class RebuildAppRequest(BaseModel):
+    """Re-build an existing app (e.g. after the repo changed)."""
+
+    access_token: str = Field(default="", description="Used only to clone; never stored.")
+
+
+class AppResponse(BaseModel):
+    """A registered app's current state for the console."""
+
+    app_id: str
+    name: str
+    repo_url: str
+    repo_ref: str
+    branch: str
+    build_command: str
+    run_command: str
+    status: str
+    last_built_at: str | None = None
+    last_run_at: str | None = None
+    last_run_outcome: str | None = None
+    last_run_summary: str | None = None
+    last_run_logs: str | None = None
+    created_at: str
+    updated_at: str
