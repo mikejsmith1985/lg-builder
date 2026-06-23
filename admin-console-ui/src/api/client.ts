@@ -5,6 +5,7 @@ import axios from 'axios';
 import type {
   RepoTestRun,
   StartRepoTestRunInput,
+  ExecutionLogEntry,
   FlowDefinition,
   StopEvent,
   StopEventPayload,
@@ -1815,4 +1816,29 @@ export async function listMyRepoTestRuns(ownerKey: string): Promise<RepoTestRun[
     `/build-runs?owner_key=${encodeURIComponent(ownerKey)}`,
   );
   return response.data.map(mapRepoTestRun);
+}
+
+/** Lists ALL member-targeted repo-test runs (every owner) — for the shared live session feed. */
+export async function listAllRepoTestRuns(): Promise<RepoTestRun[]> {
+  const response = await httpClient.get<Record<string, unknown>[]>('/build-runs');
+  return response.data.map(mapRepoTestRun).filter((run) => run.repoRef !== null);
+}
+
+/** Fetches recent workflow execution-log events (newest first) for the live session feed. */
+export async function getExecutionLog(limit = 50): Promise<ExecutionLogEntry[]> {
+  try {
+    const response = await httpClient.get<Record<string, unknown>[]>('/execution-log', { params: { limit } });
+    return response.data.map((raw) => ({
+      logId: String(raw['log_id'] ?? ''),
+      ticketId: String(raw['ticket_id'] ?? ''),
+      checkpointId: (raw['checkpoint_id'] as string | null) ?? null,
+      level: String(raw['level'] ?? 'info'),
+      eventType: String(raw['event_type'] ?? ''),
+      message: String(raw['message'] ?? ''),
+      actor: (raw['actor'] as string | null) ?? null,
+      createdAt: String(raw['created_at'] ?? ''),
+    }));
+  } catch {
+    return []; // execution log is best-effort context in the feed
+  }
 }
