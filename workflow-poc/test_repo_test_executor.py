@@ -157,6 +157,23 @@ def test_mi_executor_starts_with_per_run_env_including_token():
     assert env["CALLBACK_URL"] == "https://app/cb" and env["CALLBACK_TOKEN"] == "cb1"
 
 
+def test_build_execution_template_includes_image_and_env():
+    from repo_test_executor import build_execution_template
+
+    tmpl = build_execution_template("dbai-test-runner", "acr.io/runner:latest", {"REPO_URL": "x", "ACCESS_TOKEN": "t"})
+    container = tmpl["containers"][0]
+    assert container["name"] == "dbai-test-runner"
+    assert container["image"] == "acr.io/runner:latest"  # Azure requires image on the override container
+    assert {"name": "ACCESS_TOKEN", "value": "t"} in container["env"]
+
+
+def test_build_execution_template_omits_image_when_unknown():
+    from repo_test_executor import build_execution_template
+
+    container = build_execution_template("c", None, {"A": "1"})["containers"][0]
+    assert "image" not in container and container["env"] == [{"name": "A", "value": "1"}]
+
+
 def test_mi_executor_poll_maps_status():
     from repo_test_executor import ManagedIdentityJobExecutor, StartedExecution
 

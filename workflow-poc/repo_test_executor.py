@@ -21,7 +21,7 @@ import threading
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Callable
+from typing import Any, Callable
 
 from repo_run import RepoRunTarget, RunOutcome, TestRunResult
 
@@ -307,6 +307,22 @@ def build_job_env(
     }
 
 
+def build_execution_template(container_name: str, image: str | None, env: dict[str, str]) -> dict:
+    """Build the per-execution override passed to ACA ``jobs.begin_start``.
+
+    Azure requires each override container to carry BOTH a matching ``name`` AND an ``image`` — it
+    does not inherit the Job's image (omitting it fails with ContainerAppImageRequired). The image is
+    normally the Job's own configured image, resolved at runtime.
+    """
+    container: dict[str, Any] = {
+        "name": container_name,
+        "env": [{"name": key, "value": value} for key, value in env.items()],
+    }
+    if image:
+        container["image"] = image
+    return {"containers": [container]}
+
+
 class JobControlClient(ABC):
     """The narrow seam over 'start a Job execution' / 'read its status', so the executor is testable
     without Azure. The production implementation uses the Azure SDK + the app's managed identity."""
@@ -360,8 +376,9 @@ class AzureSdkJobControlClient(JobControlClient):
     azure-mgmt-appcontainers, authenticated by the app's managed identity (DefaultAzureCredential).
 
     ``azure`` is imported lazily so this module loads fine without the SDK (e.g. in tests / sim).
-    NOTE: the first real execution should be verified — the per-execution override container ``name``
-    must match the Job's container name (configurable via ``container_name``).
+    The per-execution override container ``name`` must match the Job's container name (configurable
+    via ``container_name``); the image defaults to the Job's own image (resolved at runtime) unless
+    pinned via ``image``.
     """
 
     def __init__(
@@ -370,12 +387,14 @@ class AzureSdkJobControlClient(JobControlClient):
         resource_group: str,
         job_name: str,
         container_name: str | None = None,
+        image: str | None = None,
         credential: object | None = None,
     ) -> None:
         self._subscription_id = subscription_id
         self._resource_group = resource_group
         self._job_name = job_name
         self._container_name = container_name or job_name
+        self._image = image  # optional pin; otherwise resolved from the Job at runtime
         self._credential = credential
         self._sdk_client = None
 
@@ -389,16 +408,24 @@ class AzureSdkJobControlClient(JobControlClient):
             self._sdk_client = ContainerAppsAPIClient(credential, self._subscription_id)
         return self._sdk_client
 
+    def _resolve_image(self) -> str | None:
+        """The image for the override container — an explicit pin, else the Job's own image."""
+        if self._image:
+            return self._image
+        try:
+            job = self._client().jobs.get(self._resource_group, self._job_name)
+            for container in getattr(job.template, "containers", None) or []:
+                image = getattr(container, "image", None)
+                if image:
+                    self._image = image  # cache so we only fetch once
+                    return image
+        except Exception as lookup_error:  # fall through; begin_start will surface a clear error
+            logger.warning("Could not resolve image for job %s: %s", self._job_name, lookup_error)
+        return None
+
     def start_job_execution(self, env: dict[str, str]) -> str:
-        """Begin a Job execution overriding the container env for this run; return its name."""
-        template = {
-            "containers": [
-                {
-                    "name": self._container_name,
-                    "env": [{"name": key, "value": value} for key, value in env.items()],
-                }
-            ]
-        }
+        """Begin a Job execution overriding the container env (and image) for this run; return its name."""
+        template = build_execution_template(self._container_name, self._resolve_image(), env)
         poller = self._client().jobs.begin_start(self._resource_group, self._job_name, template=template)
         execution = poller.result()
         return getattr(execution, "name", "") or f"{self._job_name}-exec"

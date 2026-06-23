@@ -3497,6 +3497,7 @@ def _get_repo_test_executor() -> RepoTestExecutor | None:
             resource_group,
             job_name,
             container_name=os.getenv("REPO_TEST_JOB_CONTAINER") or None,
+            image=os.getenv("REPO_TEST_JOB_IMAGE") or None,  # else resolved from the Job at runtime
         )
         _repo_test_executor = ManagedIdentityJobExecutor(client)
     elif job_name and resource_group:
