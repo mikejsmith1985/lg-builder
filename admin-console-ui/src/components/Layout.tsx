@@ -22,6 +22,7 @@ const NAV_LINKS = [
   { to: '/observability', label: 'Observability', icon: '⬟' },
   { to: '/agents', label: 'Agents', icon: '◇' },
   { to: '/test-repo', label: 'Test a Repo', icon: '◔' },
+  { to: '/apps', label: 'Apps', icon: '▦' },
   { to: '/live', label: 'Live Session', icon: '◉' },
   { to: '/workflows', label: 'Workflows', icon: '◆' },
   { to: '/guide', label: 'User Guide', icon: 'ⓘ' },

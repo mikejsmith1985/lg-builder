@@ -83,6 +83,55 @@ else
     -o none
 fi
 
+# ── 5b. Apps persistent volume (Azure Files) — durable home for built apps ─────
+# Registered apps are built once into /apps/<name> on this share and run on demand; the share is
+# mounted into the runner job so build_app/run_app modes share one durable, cheap artifact store.
+APPS_STORAGE_ACCOUNT="${APPS_STORAGE_ACCOUNT:-dbaipocappsvol}"
+APPS_SHARE="${APPS_SHARE:-apps}"
+APPS_ENV_STORAGE="${APPS_ENV_STORAGE:-appsvol}"
+APPS_MOUNT_PATH="/apps"
+
+echo "==> Apps volume (Azure Files share $APPS_SHARE)"
+exists az storage account show -n "$APPS_STORAGE_ACCOUNT" -g "$RESOURCE_GROUP" \
+  || az storage account create -n "$APPS_STORAGE_ACCOUNT" -g "$RESOURCE_GROUP" -l "$LOCATION" \
+       --sku Standard_LRS -o none
+APPS_SA_KEY="$(az storage account keys list -n "$APPS_STORAGE_ACCOUNT" -g "$RESOURCE_GROUP" --query '[0].value' -o tsv)"
+az storage share create --name "$APPS_SHARE" --account-name "$APPS_STORAGE_ACCOUNT" \
+  --account-key "$APPS_SA_KEY" -o none >/dev/null 2>&1 || true
+az containerapp env storage set -n "$ENVIRONMENT" -g "$RESOURCE_GROUP" \
+  --storage-name "$APPS_ENV_STORAGE" --azure-file-account-name "$APPS_STORAGE_ACCOUNT" \
+  --azure-file-account-key "$APPS_SA_KEY" --azure-file-share-name "$APPS_SHARE" \
+  --access-mode ReadWrite -o none
+
+# Mount the share at /apps in the runner job. The CLI has no job --mount flag, so patch the job's
+# YAML (show → inject volume + volumeMount → update). Guarded: a failure leaves apps in sim, not broken.
+if az containerapp job show -n "$JOB_NAME" -g "$RESOURCE_GROUP" -o yaml > /tmp/dbai-job.yaml 2>/dev/null \
+   && APPS_ENV_STORAGE="$APPS_ENV_STORAGE" APPS_MOUNT_PATH="$APPS_MOUNT_PATH" python3 - <<'PY'
+import os, yaml
+storage_name, mount_path = os.environ["APPS_ENV_STORAGE"], os.environ["APPS_MOUNT_PATH"]
+with open("/tmp/dbai-job.yaml") as handle:
+    document = yaml.safe_load(handle)
+template = document.setdefault("properties", {}).setdefault("template", {})
+volumes = template.get("volumes") or []
+if not any(v.get("name") == "appsvol" for v in volumes):
+    volumes.append({"name": "appsvol", "storageType": "AzureFile", "storageName": storage_name})
+template["volumes"] = volumes
+for container in template.get("containers") or []:
+    mounts = container.get("volumeMounts") or []
+    if not any(m.get("mountPath") == mount_path for m in mounts):
+        mounts.append({"volumeName": "appsvol", "mountPath": mount_path})
+    container["volumeMounts"] = mounts
+with open("/tmp/dbai-job.yaml", "w") as handle:
+    yaml.safe_dump(document, handle)
+PY
+then
+  az containerapp job update -n "$JOB_NAME" -g "$RESOURCE_GROUP" --yaml /tmp/dbai-job.yaml -o none \
+    && echo "    mounted $APPS_MOUNT_PATH into $JOB_NAME" \
+    || echo "    WARN: job YAML update failed — registered apps run in sim until the volume mounts"
+else
+  echo "    WARN: could not patch the job YAML (needs python3 + pyyaml) — apps run in sim for now"
+fi
+
 # ── 6. Container App (create or update) ────────────────────────────────────────
 echo "==> Container App $APP_NAME"
 if exists az containerapp show -n "$APP_NAME" -g "$RESOURCE_GROUP"; then

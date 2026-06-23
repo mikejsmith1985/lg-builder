@@ -4994,6 +4994,156 @@ async def delete_workflow_blueprint(blueprint_id: str) -> None:
     _console_store.upsert_full_config(updated_config)
 
 
+# ── Reusable apps registry ────────────────────────────────────────────────────
+# Register a repo once, build it into a shared volume, then run it on demand in an isolated,
+# scale-to-zero container (no 24x7 cost). Apps are updatable (rebuild) and removable.
+
+from admin_console_api_models import (
+    AppResponse,
+    AppResultCallbackRequest,
+    RebuildAppRequest,
+    RegisterAppRequest,
+)
+from app_executor import AppExecutor, SimAppExecutor
+from app_registry_store import AppRegistryStore, AppStatus, RegisteredApp
+
+_app_executor: AppExecutor | None = None
+
+
+def _app_store() -> AppRegistryStore:
+    """Open the apps registry store (shares the admin-console database file)."""
+    return AppRegistryStore(database_path=resolve_default_database_path())
+
+
+def _get_app_executor() -> AppExecutor:
+    """Executor for building/running apps. Real ACA-Job + /apps-volume executor (managed identity)
+    when configured; otherwise the in-process simulator so the flow works on a dev box / in demos."""
+    global _app_executor
+    if _app_executor is not None:
+        return _app_executor
+    mode = os.getenv("APP_EXECUTOR", "").strip().lower()
+    job_name = os.getenv("REPO_TEST_JOB_NAME", "")
+    resource_group = os.getenv("REPO_TEST_RESOURCE_GROUP", "")
+    subscription_id = os.getenv("AZURE_SUBSCRIPTION_ID", "")
+    callback_base_url = _repo_callback_base_url()
+    if mode != "sim" and job_name and resource_group and subscription_id and callback_base_url:
+        from app_executor import AcaAppExecutor
+        from repo_test_executor import AzureSdkJobControlClient
+
+        client = AzureSdkJobControlClient(
+            subscription_id,
+            resource_group,
+            job_name,
+            container_name=os.getenv("REPO_TEST_JOB_CONTAINER") or None,
+            image=os.getenv("REPO_TEST_JOB_IMAGE") or None,
+        )
+        _app_executor = AcaAppExecutor(
+            client, callback_base_url, database_path=resolve_default_database_path()
+        )
+    else:
+        _app_executor = SimAppExecutor(database_path=resolve_default_database_path())
+    return _app_executor
+
+
+def set_app_executor(executor: AppExecutor | None) -> None:
+    """Inject the apps executor (tests / custom host wiring)."""
+    global _app_executor
+    _app_executor = executor
+
+
+def _app_to_response(app: RegisteredApp) -> AppResponse:
+    return AppResponse(**vars(app))
+
+
+@app.post("/api/apps", response_model=AppResponse, status_code=201)
+async def register_app(request: RegisterAppRequest) -> AppResponse:
+    """Register a reusable app and kick off its first build."""
+    try:
+        _host, owner, repo = normalize_repository(request.repository)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    store = _app_store()
+    try:
+        app = store.register(
+            name=request.name,
+            repo_url=f"https://github.com/{owner}/{repo}.git",
+            repo_ref=f"{owner}/{repo}",
+            branch=request.branch,
+            build_command=request.build_command,
+            run_command=request.run_command,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    _get_app_executor().build(app, request.access_token or None)
+    return _app_to_response(store.get(app.app_id) or app)
+
+
+@app.get("/api/apps", response_model=list[AppResponse])
+async def list_registered_apps() -> list[AppResponse]:
+    """All registered apps, newest first."""
+    return [_app_to_response(app) for app in _app_store().list_apps()]
+
+
+@app.get("/api/apps/{app_id}", response_model=AppResponse)
+async def get_registered_app(app_id: str) -> AppResponse:
+    """One app's current state (status, last build/run)."""
+    app = _app_store().get(app_id)
+    if app is None:
+        raise HTTPException(status_code=404, detail="App not found")
+    return _app_to_response(app)
+
+
+@app.post("/api/apps/{app_id}/run", response_model=AppResponse)
+async def run_registered_app(app_id: str) -> AppResponse:
+    """Run a built app on demand (isolated, scale-to-zero)."""
+    store = _app_store()
+    app = store.get(app_id)
+    if app is None:
+        raise HTTPException(status_code=404, detail="App not found")
+    if app.status != AppStatus.READY.value:
+        raise HTTPException(status_code=409, detail=f"App is not ready to run (status: {app.status}).")
+    _get_app_executor().run(app)
+    return _app_to_response(store.get(app_id) or app)
+
+
+@app.post("/api/apps/{app_id}/rebuild", response_model=AppResponse)
+async def rebuild_registered_app(app_id: str, request: RebuildAppRequest) -> AppResponse:
+    """Re-build an app from its repo (e.g. after the code changed)."""
+    store = _app_store()
+    app = store.get(app_id)
+    if app is None:
+        raise HTTPException(status_code=404, detail="App not found")
+    _get_app_executor().build(app, request.access_token or None)
+    return _app_to_response(store.get(app_id) or app)
+
+
+@app.delete("/api/apps/{app_id}", status_code=204)
+async def delete_registered_app(app_id: str) -> None:
+    """Remove an app from the registry (volume folder cleanup happens in the real executor)."""
+    if not _app_store().delete(app_id):
+        raise HTTPException(status_code=404, detail="App not found")
+
+
+@app.post("/api/apps/{app_id}/result", status_code=204)
+async def app_result_callback(
+    app_id: str,
+    request: AppResultCallbackRequest,
+    x_callback_token: str = Header(...),
+) -> None:
+    """Receive a build/run outcome from the runner job and record it (single-use token)."""
+    store = _app_store()
+    if store.get(app_id) is None:
+        raise HTTPException(status_code=404, detail="App not found")
+    if not store.consume_callback(app_id, x_callback_token):
+        raise HTTPException(status_code=401, detail="Invalid or already-used callback token")
+    if request.phase == "build":
+        store.set_build_result(app_id, succeeded=(request.outcome == "succeeded"))
+    else:
+        store.set_run_result(
+            app_id, outcome=request.outcome, summary=request.summary, logs=request.detail
+        )
+
+
 # ── Static file mount — SDLC Diagram Viewer ───────────────────────────────────
 
 # Mounted last so it never shadows /api/* routes.

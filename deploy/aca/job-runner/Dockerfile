@@ -16,10 +16,13 @@ RUN apt-get update \
 RUN useradd --create-home --uid 10001 runner
 WORKDIR /home/runner
 
-COPY run_tests.sh /usr/local/bin/run_tests.sh
-RUN chmod +x /usr/local/bin/run_tests.sh && chown -R runner:runner /home/runner
+COPY run_tests.sh build_app.sh run_app.sh entrypoint.sh /usr/local/bin/
+RUN chmod +x /usr/local/bin/run_tests.sh /usr/local/bin/build_app.sh \
+        /usr/local/bin/run_app.sh /usr/local/bin/entrypoint.sh \
+    && chown -R runner:runner /home/runner
 
 USER runner
 
-# The container does one thing and exits — perfect for an ACA Job execution.
-ENTRYPOINT ["/usr/local/bin/run_tests.sh"]
+# The container does one thing (test | build_app | run_app, per RUNNER_MODE) and exits — perfect
+# for an ACA Job execution. The apps modes read/write the mounted /apps volume.
+ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]

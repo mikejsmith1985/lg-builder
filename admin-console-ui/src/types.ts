@@ -727,3 +727,31 @@ export interface ExecutionLogEntry {
   actor: string | null;
   createdAt: string;
 }
+
+/** A reusable app in the registry: a repo built once, runnable on demand. */
+export interface RegisteredApp {
+  appId: string;
+  name: string;
+  repoUrl: string;
+  repoRef: string;
+  branch: string;
+  buildCommand: string;
+  runCommand: string;
+  status: string; // registered | building | ready | build_failed | running
+  lastBuiltAt: string | null;
+  lastRunAt: string | null;
+  lastRunOutcome: string | null;
+  lastRunSummary: string | null;
+  lastRunLogs: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface RegisterAppInput {
+  name: string;
+  repository: string;
+  branch?: string;
+  buildCommand?: string;
+  runCommand?: string;
+  accessToken?: string;
+}

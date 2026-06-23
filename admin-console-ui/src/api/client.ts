@@ -6,6 +6,8 @@ import type {
   RepoTestRun,
   StartRepoTestRunInput,
   ExecutionLogEntry,
+  RegisteredApp,
+  RegisterAppInput,
   FlowDefinition,
   StopEvent,
   StopEventPayload,
@@ -1841,4 +1843,73 @@ export async function getExecutionLog(limit = 50): Promise<ExecutionLogEntry[]> 
   } catch {
     return []; // execution log is best-effort context in the feed
   }
+}
+
+// ── Reusable apps registry ──────────────────────────────────────────────────────
+
+function mapApp(raw: Record<string, unknown>): RegisteredApp {
+  return {
+    appId: String(raw['app_id'] ?? ''),
+    name: String(raw['name'] ?? ''),
+    repoUrl: String(raw['repo_url'] ?? ''),
+    repoRef: String(raw['repo_ref'] ?? ''),
+    branch: String(raw['branch'] ?? ''),
+    buildCommand: String(raw['build_command'] ?? ''),
+    runCommand: String(raw['run_command'] ?? ''),
+    status: String(raw['status'] ?? ''),
+    lastBuiltAt: (raw['last_built_at'] as string | null) ?? null,
+    lastRunAt: (raw['last_run_at'] as string | null) ?? null,
+    lastRunOutcome: (raw['last_run_outcome'] as string | null) ?? null,
+    lastRunSummary: (raw['last_run_summary'] as string | null) ?? null,
+    lastRunLogs: (raw['last_run_logs'] as string | null) ?? null,
+    createdAt: String(raw['created_at'] ?? ''),
+    updatedAt: String(raw['updated_at'] ?? ''),
+  };
+}
+
+/** List all registered apps (newest first). */
+export async function listApps(): Promise<RegisteredApp[]> {
+  const response = await httpClient.get<Record<string, unknown>[]>('/apps');
+  return response.data.map(mapApp);
+}
+
+/** Register a new app and kick off its first build. */
+export async function registerApp(input: RegisterAppInput): Promise<RegisteredApp> {
+  try {
+    const response = await httpClient.post<Record<string, unknown>>('/apps', {
+      name: input.name,
+      repository: input.repository,
+      branch: input.branch ?? '',
+      build_command: input.buildCommand ?? '',
+      run_command: input.runCommand ?? '',
+      access_token: input.accessToken ?? '',
+    });
+    return mapApp(response.data);
+  } catch (error) {
+    throw new Error(buildUserFriendlyErrorMessage(error));
+  }
+}
+
+/** Run a built app on demand. */
+export async function runApp(appId: string): Promise<RegisteredApp> {
+  try {
+    const response = await httpClient.post<Record<string, unknown>>(`/apps/${encodeURIComponent(appId)}/run`);
+    return mapApp(response.data);
+  } catch (error) {
+    throw new Error(buildUserFriendlyErrorMessage(error));
+  }
+}
+
+/** Rebuild an app from its repo. */
+export async function rebuildApp(appId: string, accessToken?: string): Promise<RegisteredApp> {
+  const response = await httpClient.post<Record<string, unknown>>(
+    `/apps/${encodeURIComponent(appId)}/rebuild`,
+    { access_token: accessToken ?? '' },
+  );
+  return mapApp(response.data);
+}
+
+/** Remove an app from the registry. */
+export async function deleteApp(appId: string): Promise<void> {
+  await httpClient.delete(`/apps/${encodeURIComponent(appId)}`);
 }

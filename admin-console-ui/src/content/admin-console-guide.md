@@ -466,6 +466,45 @@ Key behaviours an operator (or the assistant) should know:
   Azure Container Apps Job (`deploy/aca/job-runner` + `deploy.sh`) and the env vars
   `REPO_TEST_JOB_NAME`, `REPO_TEST_RESOURCE_GROUP`, `APP_PUBLIC_URL`.
 
+### Apps (`/apps`)
+
+**Register a repo once, build it, then run it on demand — with no 24×7 cost.** This is the
+reusable-app companion to *Test a Repo*: instead of a one-shot test run, you keep a built app around
+and launch it whenever you want.
+
+How it works:
+
+- **Register + build.** Give the app a **name** (unique; also its folder key), a **repository**
+  (`owner/repo` or URL), a **run command** (e.g. `python app.py`, `npm start`), optionally a **build
+  command** (else auto-detect: `pip install` / `npm ci`) and an **access token** (private repos only —
+  used once to clone, never stored). On register, the repo is cloned and **built once** into
+  `/apps/<name>` on a shared persistent volume.
+- **Run on demand.** Hit **Run** and the app executes its run command in its **own isolated,
+  scale-to-zero container** — you pay only for the seconds it runs. Reusing the cached build means no
+  rebuild each time. The result (succeeded / failed), summary, and **logs** are recorded on the card.
+- **Update / remove.** **Rebuild** re-pulls and rebuilds the app from its repo (after the code
+  changed); **Remove** deletes it from the registry. Full lifecycle, manageable per app.
+- **Status** flows **registered → building → ready → (running) → ready**, or **build_failed**. Only a
+  **ready** app can be run. The list auto-refreshes.
+
+Why this shape (so the assistant can explain it): the built artifact lives on a durable **Azure Files
+volume** (cheap storage), and execution happens in **on-demand containers that scale to zero** — so
+apps are reusable and cost ~nothing when idle, without an always-on server. This is deliberately
+**not** the full agentic SDLC pipeline — it's just build-once / run-on-demand.
+
+- **Local/demo mode.** With `APP_EXECUTOR=sim` (or before the Azure Files volume is wired) the page
+  works end-to-end with **no Azure** — build and run outcomes are synthesized so you can click
+  through register → build → run → logs. Real execution uses the test-runner Container Apps Job with
+  the `/apps` volume mounted (`deploy.sh`).
+
+### Live Session (`/live`)
+
+**A shared, real-time activity feed for paired testing.** One auto-refreshing (every 3s) stream that
+merges everything happening across the app so two people can watch together: every **repo-test run**
+(any user, with status), **workflow** execution-log events (intake → validation → HITL → build …),
+and pending **HITL checkpoints** — newest first, each tagged by kind and timestamped. Read-only;
+since there's no login, activity is attributed by repo / ticket / owner-hash, not named people.
+
 ### Workflows (`/workflow-routes`)
 
 Configure **named workflow blueprints** — each blueprint defines which pipeline
