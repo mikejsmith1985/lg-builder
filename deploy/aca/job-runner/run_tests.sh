@@ -19,8 +19,11 @@ RUN_TIMEOUT_SECONDS="${RUN_TIMEOUT_SECONDS:-600}"
 WORKDIR="$(mktemp -d)"
 DETAIL=""
 
-# Redact the token from any captured output before it leaves the container (FR-011).
-redact() { sed -e "s/${ACCESS_TOKEN//\//\\/}/***REDACTED***/g" 2>/dev/null || cat; }
+# Redact the token from any captured output before it leaves the container (FR-011). Only when a
+# token exists — an empty token makes sed's pattern empty and would swallow the whole output.
+redact() {
+  if [ -n "${ACCESS_TOKEN:-}" ]; then sed -e "s/${ACCESS_TOKEN//\//\\/}/***REDACTED***/g"; else cat; fi
+}
 
 post_result() {
   # $1=outcome $2=summary
