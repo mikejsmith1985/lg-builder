@@ -25,11 +25,16 @@ vi.mock('../api/client', () => {
     { ...base, agentId: 'worker_intake', name: 'Intake Normalizer', description: 'Normalize a ticket.', isBuiltin: true },
     { ...base, agentId: 'agent_new', name: 'Backlog Checker', description: 'Check whether a ticket is in the backlog.', isBuiltin: false },
   ];
+  // AgentConfigForm (rendered for the selected agent) loads its config schema on mount.
+  const schemaFor = (agentId: string) => ({ agentId, groups: [] });
   return {
     getAgents: vi.fn().mockResolvedValue(agents),
     updateAgent: vi.fn(),
     deleteAgent: vi.fn(),
     testAgent: vi.fn(),
+    getAgentConfigSchema: vi.fn((agentId: string) => Promise.resolve(schemaFor(agentId))),
+    saveAgentConfig: vi.fn((agentId: string) => Promise.resolve(schemaFor(agentId))),
+    resetAgentConfig: vi.fn((agentId: string) => Promise.resolve(schemaFor(agentId))),
   };
 });
 

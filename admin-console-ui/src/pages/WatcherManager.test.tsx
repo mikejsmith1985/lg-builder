@@ -199,7 +199,7 @@ describe('WatcherManager (System Configuration) page', () => {
     await screen.findByText('System Configuration');
 
     await userEvent.click(screen.getByRole('tab', { name: 'Runner Settings' }));
-    expect(await screen.findByLabelText(/Poll Interval/i)).toBeInTheDocument();
+    expect(await screen.findByLabelText(/Cycle Interval/i)).toBeInTheDocument();
   });
 
   // AI/LLM settings moved out of Config into the dedicated Configuration → AI view (FR-006),

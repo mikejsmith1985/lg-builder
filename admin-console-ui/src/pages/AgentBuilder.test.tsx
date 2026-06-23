@@ -35,12 +35,32 @@ vi.mock('../api/client', () => {
       createdAt: '2026-06-04T00:00:00Z',
     },
   ];
+  // AgentConfigForm (rendered for the selected agent) loads its config schema on mount, so the
+  // schema fetch/save/reset endpoints must be mocked or the page crashes before any assertion.
+  const schemaFor = (agentId: string) => ({
+    agentId,
+    groups: [
+      {
+        key: 'criteria',
+        label: 'Criteria',
+        fields: [
+          {
+            key: 'min_words', label: 'Minimum words', type: 'number',
+            value: 20, default: 20, source: 'default', editable: true, secret: false,
+          },
+        ],
+      },
+    ],
+  });
   return {
     getAgents: vi.fn().mockResolvedValue(agents),
     createAgent: vi.fn(),
     updateAgent: vi.fn(),
     deleteAgent: vi.fn(),
     testAgent: vi.fn(),
+    getAgentConfigSchema: vi.fn((agentId: string) => Promise.resolve(schemaFor(agentId))),
+    saveAgentConfig: vi.fn((agentId: string) => Promise.resolve(schemaFor(agentId))),
+    resetAgentConfig: vi.fn((agentId: string) => Promise.resolve(schemaFor(agentId))),
   };
 });
 
@@ -95,6 +115,6 @@ describe('AgentBuilder', () => {
     // Select the connector-backed agent so its card renders the deep-link.
     fireEvent.click(screen.getByText('ServiceNow Poller'));
     const link = await screen.findByRole('link', { name: /servicenow/i });
-    expect(link).toHaveAttribute('href', '/watchers?tab=servicenow');
+    expect(link).toHaveAttribute('href', '/configuration/integrations?tab=servicenow');
   });
 });

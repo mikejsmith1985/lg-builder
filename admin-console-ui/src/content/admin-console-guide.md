@@ -219,138 +219,28 @@ requires your explicit approval.
 
 ## 5. Page-by-page manual
 
-The left navigation (in order) maps to these pages (route in parentheses).
-**Pipeline** is the primary operational view — start here to track any work item.
+The sidebar is grouped into sections; each section's sub-views appear as a tab strip at the
+top of its page. This manual is organized the same way. **Monitor → Pipeline** is the primary
+operational view — start there to track any work item. (Old links still work via redirects, so
+existing bookmarks won't break.)
 
-### Dashboard (`/`)
+---
 
-The landing page. Shows overall system health: count of pending HITL approvals
-(amber badge if any), active notification channels, and configured validation
-rules. A **Recent Completions** section lists the last 10 fully resolved pipeline
+### Monitor
+
+"What is happening / what happened." One place for all activity, with four views.
+
+#### Monitor → Overview (`/monitor/overview`)
+
+The at-a-glance board (formerly the Dashboard, `/`). Shows overall system health: count of
+pending HITL approvals (amber badge if any), active notification channels, and configured
+validation rules. A **Recent Completions** section lists the last 10 fully resolved pipeline
 runs so completed work doesn't just disappear.
 
-Quick Actions at the bottom give one-click links to the most common tasks:
-Review Approvals, Configure Channels, Configure Runtime, and Configure Sources.
+Quick Actions give one-click links to the most common tasks: Review Approvals, Configure
+Channels, Configure Policy, and Configure Sources.
 
-### Runtime (`/runtime`)
-
-The AI + conversation control panel. Configure:
-
-- **AI runtime** — provider, model (populated live from the provider), system
-  prompt, temperature, and the credential (entered as a password, stored
-  obfuscated; never displayed back). You can also set your key here after
-  skipping the assistant onboarding. This is the **same panel** that appears on the
-  **Config → AI** tab — edit it from whichever page you're on; both read and
-  write the one stored setting, so they never conflict.
-- **Conversation policy** — the primary HITL channel platform, **response SLA**
-  and **escalation SLA** (minutes), auto-reject on timeout, reopen allowed, and
-  the multi-response policy (first-response-wins).
-- **SimHITL** — enable the simulated Product Owner mode and set the SimHITL
-  webhook for demos.
-- **Langfuse observability** — public key, secret key, host URL. Click
-  **Save & Verify** to save *and* immediately test connectivity — you see
-  "✓ Connected" or "✗ Invalid keys" rather than just a save confirmation.
-  Langfuse is enabled by default; disable it if you don't have an account.
-
-Saved via `PUT /api/config/runtime` and `PUT /api/config/langfuse`.
-
-### Config (`/watchers`)
-
-Integration configuration, organized into tabs:
-
-- **ServiceNow** — instance URL, credentials, the incident query filter, field
-  mappings (title, description, requester role fields), and writeback settings.
-  New incidents arrive by **push** (a ServiceNow Business Rule webhook), so there is
-  no new-ticket polling. **"Test connection" does an authenticated read** — a wrong
-  username/password fails the test (it no longer just pings the URL), so bad
-  credentials surface here instead of as a later 502 when creating an incident.
-  Every field has an ⓘ tooltip explaining it in plain English.
-- **Jira** — base URL, account email, API token, and **project key** (e.g.
-  `SBRO`). The Admin Console is the source of truth for the project key.
-- **AI** — the AI provider, model (loaded live), API key, integration mode,
-  system prompt, and temperature. This is the same editor as **Runtime → AI
-  runtime**; saving from either page updates the one shared setting.
-- **GitHub** — repository (`owner/repo`), Personal Access Token (stored masked),
-  and branch pattern (default: `{jira_id}`). Once saved, the build runner polls
-  GitHub every ~15 s and auto-advances the build when a matching PR is found. This
-  is the **read-only** PR-detection integration. **"Test connection"** does an
-  authenticated read of the repository with the token, so an invalid token or repo
-  fails the test. The separate App-authenticated **write** connector (for
-  Create/Writeback/Close → GitHub actions) is part of the stored Playbook #1
-  configuration, part of the stored Playbook #1 settings rather than a standalone form.
-
-### The SDLC workflow — "Playbook #1"
-
-> **What changed:** the step-by-step **Workflow Builder** page is gone. The built-in SDLC
-> flow runs as a single fixed flow called **Playbook #1**; the UI's job is to verify and
-> configure it, and to apply pre-built templates via the assistant.
-
-**Playbook #1** is the live SDLC flow, and it keeps running unchanged:
-
-**Intake → Validation → (Gap Analysis → HITL Pause, on the not-ready path) → Jira Create → ServiceNow Writeback.**
-
-What this means for you today:
-
-- **Templates (via the assistant)** — the built-in templates exist and the assistant can apply
-  them conversationally. Ask *"show me the available templates"* or *"apply the approval
-  workflow"*. The catalog includes **Software Feature Delivery**, **Customer Request**,
-  **Incident Response**, and a straight-through **BPA Approval**. Applying one swaps the
-  active Playbook #1 settings; your ServiceNow / Jira / GitHub credentials are always
-  preserved.
-- **Settings carried by Playbook #1** — the DoR/AI evaluation prompt, keyword hints, and
-  word/question limits (validation); the ServiceNow intake **field mappings** and
-  writeback; the **GitHub App write connector** (App ID / installation / PEM); and the
-  **ServiceNow close-on-production** settings are all part of the stored Playbook #1
-  configuration. The parametric pieces are edited on the **Config** tabs.
-- **What you can still edit now** lives on the **Config** page (ServiceNow, Jira, the AI
-  provider, and the read-only GitHub PR-detection connection) and the **Runtime** page (the
-  same AI provider panel, conversation policy, Langfuse). The AI settings are intentionally
-  reachable from both.
-
-The blueprint is still readable via `GET /api/config` (so monitoring views and the runtime
-share one picture); it is simply no longer edited from the console in this release.
-
-### Review Queue (`/approvals`)
-
-The Human-in-the-Loop work queue. Every paused workflow appears as a stop event
-showing the ticket, why it paused, and the questions asked. For each item:
-
-- **Approve** — let the workflow proceed.
-- **Reject** — stop the workflow; the source ticket is updated.
-- **Modify** — supply corrected/clarifying input and resume.
-- **Reopen** — re-open a previously resolved checkpoint.
-
-**Build PR review checkpoints** additionally show three structured buttons:
-- **Approve PR** — merge is approved, build continues to deployment.
-- **Reject — code issue** — implementation problem; developer should fix and
-  resubmit.
-- **Reject — requirements** — the requirements were unclear; route back to intake
-  for clarification.
-
-This is the console-side equivalent of replying in the Discord channel — both
-routes resolve the same checkpoint. Reply via Discord with keywords (`approve`,
-`reject_code`, `reject_requirements`, `verified`, `issue_found`) or as a plain
-natural-language message in the checkpoint channel.
-
-### Notification Routes (`/routes`)
-
-Configure where HITL checkpoints are delivered. Add channels (Discord, Teams,
-Slack, Webex) with their webhooks, choose which events notify each channel
-(`notify_on_stop`, `notify_on_complete`, `notify_on_error`, `notify_on_trigger_error`),
-and test delivery.
-
-The **primary channel** (`poc-chat`) carries all HITL checkpoint notifications.
-The **escalation channel** (`poc-escalation-chat`) receives SLA escalation alerts.
-Both are seeded automatically on cold start from `DISCORD_WEBHOOK_URL` and
-`DISCORD_ESCALATION_WEBHOOK_URL` environment variables.
-
-The **ops channel** (`poc-ops`) receives infrastructure alerts when a background
-trigger fails. It is seeded from `OPS_WEBHOOK_URL` with `notify_on_trigger_error=true`
-and all other events disabled — it fires only on the first error transition per run,
-not on every cycle. Discord webhooks support custom `username` per message so no new
-bot registration is needed.
-
-### Pipeline (`/pipeline`)
+#### Monitor → Pipeline (`/monitor/pipeline`)
 
 The unified work-item view — the primary way to track any request end-to-end.
 Every ServiceNow ticket that has entered the system appears here as a card,
@@ -390,78 +280,188 @@ Recently closed tickets collapse into a togglable section.
 | 🔧 Build | Developer assigned, AI plan, PR submitted (links to PR), PR reviewed, merged |
 | 🚀 Production | Deployed, verified, defect detected, bug-fix intake spawned |
 
-### Build Pipeline (`/build-pipeline`) — advanced / secondary
+The legacy **Build Pipeline** (`/build-pipeline`) and **Production Pipeline**
+(`/production-pipeline`) detail tables — for manual build/production intervention — now fold
+into this Pipeline view; those old links redirect here.
 
-Flat table of build runs for manual intervention — start a build run by hand,
-submit a PR URL directly, or review AI plan details. Not needed for normal
-operation; the intake runner and GitHub poller handle the build pipeline
-automatically.
+#### Monitor → Metrics (`/monitor/metrics`)
 
-### Production Pipeline (`/production-pipeline`) — advanced / secondary
-
-Flat table of production runs for monitoring configuration (simulated vs Azure
-App Insights backend, defect auto-spawn toggle) and manual verification decisions
-when the Discord reply bridge is not in use.
-
-### Observability (`/observability`)
-
-The execution-log timeline — a chronological record of every workflow event
-(validation, gap analysis, checkpoint created/resolved, Jira created, deploy,
-defect detected). Langfuse connection status is shown here; when Langfuse is
+Pipeline health and HITL metrics (formerly **Observability**, `/observability`): the
+execution-log timeline — a chronological record of every workflow event (validation, gap
+analysis, checkpoint created/resolved, Jira created, deploy, defect detected) — plus approval
+rate and median response time. Langfuse connection status is shown here; when Langfuse is
 active every LLM call is also traced in the Langfuse dashboard.
 
-### Playbooks (`/playbooks`)
+#### Monitor → Live (`/monitor/live`)
 
-The library of registered playbooks — the gated, deterministic flows the Supervisor routes
-work to. Each playbook shows its **trigger** ("run me when…"), a description, and its graph.
-**Playbook #1** (the live SDLC flow) shows the fixed spine (Intake → Validation →
-Definition-of-Ready gate) and its two branches (Ready → Jira; Not ready → gap questions →
-Product Owner pause).
+**A shared, real-time activity feed for paired testing** (formerly **Live Session**, `/live`).
+One auto-refreshing (every 3s) stream that merges everything happening across the app so two
+people can watch the **automation** together: every **repo-test run** (any user, with status),
+**workflow** execution-log events (intake → validation → HITL → build …), and pending **HITL
+checkpoints** — newest first, each tagged by kind and timestamped. Read-only. The only human
+action in the flow is a HITL approval, which is **attributed to the operator who took it** so a
+teammate can see who acted; everything else is automation. There are deliberately **no presence
+indicators or shared controls** — this is shared observation of automation, not a user-to-user
+collaboration surface.
 
-There is **no stored playbook→agent link**: at runtime the Supervisor routes to agents by
-their description, so playbooks and agents stay independent. Built-in playbooks (Playbook #1)
-are protected.
+---
 
-**Run a playbook** with **Run (offline)** to see it execute over the agent workforce: the
-console shows a per-step **trace** — which agents ran, were skipped, or errored, with each
-one's result. The analytical workers (Definition-of-Ready validation, gap questions) run
-right there with no credentials; connector-backed steps (ServiceNow intake, Jira create)
-are honestly marked *skipped* offline and run for real when the live connectors are wired in
-a credentialed deployment. This is how the Supervisor, the registry, and the playbooks come
-together — the same runner drives the offline trace here and the live flow in production.
+### Review Queue (`/review-queue`)
 
-### Agents (`/agents`)
+The Human-in-the-Loop work queue (formerly `/approvals`) — a first-class destination, since
+clearing it is the console's most time-sensitive task. Every paused workflow appears as a stop
+event showing the ticket, why it paused, and the questions asked. For each item:
 
-The workforce. Agents are the single-purpose units the Supervisor routes work to —
-**watchers** (always-on event sources like the production monitoring watcher that raises a
-ServiceNow incident on a detected defect) and **workers**
-(summoned on demand, like the Definition-of-Ready validator). This one screen serves both
-audiences: a business **card** view (name, what it does, connectors, inputs/outputs) and a
-**Raw** toggle showing the exact underlying record.
+- **Approve** — let the workflow proceed.
+- **Reject** — stop the workflow; the source ticket is updated.
+- **Modify** — supply corrected/clarifying input and resume.
+- **Reopen** — re-open a previously resolved checkpoint.
 
-**Full configuration & visibility.** Each agent now shows its **complete behavior-driving
+**Build PR review checkpoints** additionally show three structured buttons:
+- **Approve PR** — merge is approved, build continues to deployment.
+- **Reject — code issue** — implementation problem; developer should fix and resubmit.
+- **Reject — requirements** — the requirements were unclear; route back to intake for clarification.
+
+This is the console-side equivalent of replying in the Discord channel — both routes resolve the
+same checkpoint. Reply via Discord with keywords (`approve`, `reject_code`,
+`reject_requirements`, `verified`, `issue_found`) or as a plain natural-language message in the
+checkpoint channel.
+
+---
+
+### Automation
+
+Define and inspect the automation — workflows, the agents they route to, and the policy that
+governs how they run.
+
+#### Automation → Workflows (`/automation/workflows`)
+
+The registered workflows/playbooks — the gated, deterministic flows the Supervisor routes work
+to. Each shows its **trigger** ("run me when…"), a description, and its graph. **Playbook #1**
+(the live SDLC flow) shows the fixed spine (Intake → Validation → Definition-of-Ready gate) and
+its two branches (Ready → Jira; Not ready → gap questions → Product Owner pause). Run traces
+show per-step status (which agents ran, were skipped, or errored, with each one's result).
+
+There is **no stored playbook→agent link**: at runtime the Supervisor routes to agents by their
+description, so workflows and agents stay independent. Built-in workflows (Playbook #1) are
+protected.
+
+> **The SDLC flow — "Playbook #1".** The step-by-step Workflow Builder is gone; the built-in
+> SDLC flow runs as a single fixed flow whose job the UI verifies and configures. Built-in
+> **templates** (Software Feature Delivery, Customer Request, Incident Response, straight-through
+> BPA Approval) are applied conversationally via the assistant ("apply the approval workflow");
+> applying one swaps the active Playbook #1 settings while always preserving your ServiceNow /
+> Jira / GitHub credentials. The parametric pieces (validation prompt/keywords/limits, intake
+> field mappings, the GitHub App write connector, close-on-production settings) are edited on the
+> **Configuration** views; the blueprint stays readable via `GET /api/config`.
+
+#### Automation → Agents (`/automation/agents`)
+
+The workforce. Agents are the single-purpose units the Supervisor routes work to — **watchers**
+(always-on event sources like the production monitoring watcher that raises a ServiceNow incident
+on a detected defect) and **workers** (summoned on demand, like the Definition-of-Ready
+validator). This one screen serves both audiences: a business **card** view (name, what it does,
+connectors, inputs/outputs) and a **Raw** toggle showing the exact underlying record. A
+connector-backed agent's card links to its connector settings in **Configuration → Integrations**.
+
+**Full configuration & visibility.** Each agent shows its **complete behavior-driving
 configuration** — every setting that actually changes what it does at run time — as labeled,
-editable controls, not just model/connectors and not buried in raw JSON. For the Definition-of-Ready
-validator that means its **prompt, keyword lists, constraint rules, and thresholds**; for the
-gap-analysis questioner its **prompt, question templates, and limits**; and for every other agent
-its operational settings. The mechanism is schema-driven, so a new agent or a new setting appears
-automatically without per-agent UI work.
+editable controls, not just model/connectors and not buried in raw JSON. For the
+Definition-of-Ready validator that means its **prompt, keyword lists, constraint rules, and
+thresholds**; for the gap-analysis questioner its **prompt, question templates, and limits**; and
+for every other agent its operational settings. The mechanism is schema-driven, so a new agent or
+a new setting appears automatically without per-agent UI work.
 
 Each field shows whether it's the shipped **default** or has been **overridden**, with a
-**reset-to-default**, and edits **take effect on the next run** (no code change or redeploy). Edits
-are validated before saving (a bad value is rejected with a clear message, leaving the prior config
-intact). Pure **identity** (name, kind) is shown but read-only. Secret-bearing fields use the
-masked-sentinel convention and never reveal the stored value. You can also **Test** an agent on a
-sample input. Built-ins are protected from deletion — the Supervisor relies on them.
+**reset-to-default**, and edits **take effect on the next run** (no code change or redeploy).
+Edits are validated before saving (a bad value is rejected with a clear message, leaving the prior
+config intact). Pure **identity** (name, kind) is shown but read-only. Secret-bearing fields use
+the masked-sentinel convention and never reveal the stored value. You can also **Test** an agent
+on a sample input. Built-ins are protected from deletion — the Supervisor relies on them.
 
-**The assistant can do all of this too.** Ask the assistant (right-hand panel) to view or change any
-agent's configuration — e.g. "show the DoR validator's criteria" or "add 'compliance' to the
-validator's business-value keywords." It edits the **same** configuration you would by hand (one
-source of truth), and the change appears in the Agents tab immediately and identically to a manual
-edit. Changing an agent's **identity** (name/kind/persona) is done through the assistant's
+**The assistant can do all of this too.** Ask the assistant to view or change any agent's
+configuration — e.g. "show the DoR validator's criteria" or "add 'compliance' to the validator's
+business-value keywords." It edits the **same** configuration you would by hand (one source of
+truth), and the change appears in the Agents view immediately and identically to a manual edit.
+Changing an agent's **identity** (name/kind/persona) is done through the assistant's
 agent-authoring flow, not the config editor.
 
-### Test a Repo (`/test-repo`)
+#### Automation → Policy (`/automation/policy`)
+
+The conversation-policy and runtime-behavior controls (formerly the **Runtime** tab,
+`/runtime` — now redirects here). Configure:
+
+- **Conversation policy** — the primary HITL channel platform, **response SLA** and
+  **escalation SLA** (minutes), auto-reject on timeout, reopen allowed, and the multi-response
+  policy (first-response-wins).
+- **SimHITL** (Dev Mode only) — enable the simulated Product Owner mode and set the SimHITL
+  webhook for demos.
+- **Langfuse observability** — public key, secret key, host URL. Click **Save & Verify** to save
+  *and* immediately test connectivity — you see "✓ Connected" or "✗ Invalid keys" rather than
+  just a save confirmation. Langfuse is enabled by default; disable it if you don't have an
+  account.
+
+> **Note:** AI/LLM settings are **no longer on this page** — they moved to **Configuration → AI**,
+> their single home. Saved via `PUT /api/config/runtime` and `PUT /api/config/langfuse`.
+
+---
+
+### Configuration
+
+Connect and configure the system. Three views.
+
+#### Configuration → Integrations (`/configuration/integrations`)
+
+Integration configuration (formerly **Config**, `/watchers`), organized into tabs:
+
+- **ServiceNow** — instance URL, credentials, the incident query filter, field mappings (title,
+  description, requester role fields), and writeback settings. New incidents arrive by **push** (a
+  ServiceNow Business Rule webhook), so there is no new-ticket polling. **"Test connection" does an
+  authenticated read** — a wrong username/password fails the test (it no longer just pings the
+  URL), so bad credentials surface here instead of as a later 502 when creating an incident. Every
+  field has an ⓘ tooltip explaining it in plain English.
+- **Jira** — base URL, account email, API token, and **project key** (e.g. `SBRO`). The Admin
+  Console is the source of truth for the project key.
+- **GitHub** — repository (`owner/repo`), Personal Access Token (stored masked), and branch
+  pattern (default: `{jira_id}`). Once saved, the build runner polls GitHub every ~15 s and
+  auto-advances the build when a matching PR is found. This is the **read-only** PR-detection
+  integration; **"Test connection"** does an authenticated read of the repository with the token.
+  The separate App-authenticated **write** connector is part of the stored Playbook #1 settings.
+- **Runner Settings** — the runner's **Cycle Interval (seconds)** and related execution knobs.
+
+> The **AI** tab was removed from this page; AI/LLM settings now live in their own view (below).
+
+#### Configuration → AI (`/configuration/ai`)
+
+**The single home for AI/LLM settings.** Provider, model (populated live from the provider),
+system prompt, temperature, integration mode, and the credential (entered as a password, stored
+obfuscated; never displayed back — a stored key round-trips via a masked sentinel and is preserved
+if you save without retyping). You can also set your key here after skipping the assistant
+onboarding. Previously this panel appeared in two places (the Runtime tab and a Config → AI tab);
+both copies were removed so there is exactly one place to change AI settings.
+
+#### Configuration → Channels (`/configuration/channels`)
+
+Configure where HITL checkpoints are delivered (formerly **Notification Routes**, `/routes`). Add
+channels (Discord, Teams, Slack, Webex) with their webhooks, choose which events notify each
+channel (`notify_on_stop`, `notify_on_complete`, `notify_on_error`, `notify_on_trigger_error`),
+and test delivery.
+
+The **primary channel** (`poc-chat`) carries all HITL checkpoint notifications. The **escalation
+channel** (`poc-escalation-chat`) receives SLA escalation alerts. Both are seeded automatically on
+cold start from `DISCORD_WEBHOOK_URL` and `DISCORD_ESCALATION_WEBHOOK_URL`. The **ops channel**
+(`poc-ops`) receives infrastructure alerts when a background trigger fails — seeded from
+`OPS_WEBHOOK_URL` with `notify_on_trigger_error=true` and all other events disabled, firing only
+on the first error transition per run. Discord webhooks support a custom `username` per message so
+no new bot registration is needed.
+
+---
+
+### Repos & Apps
+
+Run external code on demand. Two views.
+
+#### Repos & Apps → Test a Repo (`/repos-apps/test-repo`)
 
 **Point the pipeline at any repository and run its tests** — self-service, no admin setup.
 Enter a **repository** (`owner/repo` or a full GitHub URL) and an **access token**, optionally a
@@ -487,7 +487,7 @@ Key behaviours an operator (or the assistant) should know:
   Azure Container Apps Job (`deploy/aca/job-runner` + `deploy.sh`) and the env vars
   `REPO_TEST_JOB_NAME`, `REPO_TEST_RESOURCE_GROUP`, `APP_PUBLIC_URL`.
 
-### Apps (`/apps`)
+#### Repos & Apps → Apps (`/repos-apps/apps`)
 
 **Register a repo once, build it, then run it on demand — with no 24×7 cost.** This is the
 reusable-app companion to *Test a Repo*: instead of a one-shot test run, you keep a built app around
@@ -518,54 +518,22 @@ apps are reusable and cost ~nothing when idle, without an always-on server. This
   through register → build → run → logs. Real execution uses the test-runner Container Apps Job with
   the `/apps` volume mounted (`deploy.sh`).
 
-### Live Session (`/live`)
+> **Advanced — blueprint routing (backend).** Tickets can be routed to different pipelines by
+> **named blueprints**: incoming ServiceNow tickets are evaluated top-to-bottom against the
+> non-default blueprints, the first whose *all* rules match wins (AND logic), and the **default**
+> blueprint catches the rest; if none are configured, every ticket takes the standard Playbook #1
+> pipeline. Rule operators are `equals` / `not_equals` / `contains` / `starts_with` (case-insensitive),
+> and fields may be **dot-separated paths** into nested SNow payloads (e.g. `category.value`). A
+> blueprint's **pipeline steps** control which steps run for matched tickets (skipped steps are
+> bypassed — e.g. drop `hitl_pause` for tickets needing no human review). This routing is part of the
+> stored configuration read via `GET /api/config`.
 
-**A shared, real-time activity feed for paired testing.** One auto-refreshing (every 3s) stream that
-merges everything happening across the app so two people can watch together: every **repo-test run**
-(any user, with status), **workflow** execution-log events (intake → validation → HITL → build …),
-and pending **HITL checkpoints** — newest first, each tagged by kind and timestamped. Read-only;
-since there's no login, activity is attributed by repo / ticket / owner-hash, not named people.
-
-### Workflows (`/workflow-routes`)
-
-Configure **named workflow blueprints** — each blueprint defines which pipeline
-steps run for tickets that match it and the routing rules that select it.
-
-**How routing works**
-
-Incoming ServiceNow tickets are evaluated top-to-bottom against the list of
-non-default blueprints. The first blueprint whose *all* rules match wins
-(AND logic within a blueprint). If no blueprint matches, the blueprint marked
-**default** is used. If no named blueprints are configured, every ticket takes
-the standard Playbook #1 pipeline.
-
-**Routing rule operators** (all case-insensitive string comparison):
-
-| Operator | Behaviour |
-|----------|-----------|
-| `equals` | Field value exactly matches the rule value |
-| `not_equals` | Field value does not match |
-| `contains` | Rule value appears anywhere in the field |
-| `starts_with` | Field value begins with the rule value |
-
-Fields can be **dot-separated paths** to walk nested SNow payloads, e.g.
-`category.value` to match against `{"category": {"value": "security"}}`.
-
-**Pipeline steps** on a blueprint control which steps run for matched tickets.
-Skipped steps are bypassed entirely — e.g. remove `hitl_pause` for tickets that
-need no human review.
-
-**Example — route security incidents to a hardened pipeline:**
-1. Click **+ New blueprint** and name it "Security Incidents".
-2. Add a routing rule: `category` → `equals` → `security`.
-3. Select only the steps you want (e.g. `intake`, `validation`, `jira_create`,
-   `servicenow_close`).
-4. Add a second blueprint named "All Others", check **Default**, and leave rules
-   empty — it will catch everything that doesn't match.
+---
 
 ### User Guide (`/guide`)
 
-This manual, rendered in-app. Always reflects the current deployed version.
+This manual, rendered in-app (a persistent Help entry, reachable from the sidebar but kept out of
+the primary work navigation). Always reflects the current deployed version.
 
 ---
 
@@ -624,8 +592,8 @@ merged PR to the Jira issue to allow close.
 
 ## 8. SimHITL demo mode (no human required)
 
-When `SIM_HITL_MODE=true` is set on the container (or toggled on the Runtime
-page), two Discord bots take over the HITL roles automatically:
+When `SIM_HITL_MODE=true` is set on the container (or toggled under **Automation →
+Policy**, Dev Mode), two Discord bots take over the HITL roles automatically:
 
 - **DBAI-TestBot** (primary channel) — acts as the developer / PO, answers
   intake clarification questions using a real LLM, and submits PR approvals.
@@ -636,7 +604,7 @@ The bots use the same AI provider as the rest of the system. They answer the
 conversation looks realistic.
 
 SimHITL is a POC-only feature. For real human testing, set `SIM_HITL_MODE=false`
-(or disable it on the Runtime page) and reply to Discord checkpoints yourself.
+(or disable it under **Automation → Policy**, Dev Mode) and reply to Discord checkpoints yourself.
 
 ---
 
@@ -670,7 +638,7 @@ SimHITL is a POC-only feature. For real human testing, set `SIM_HITL_MODE=false`
 Cold-start seeding: on every container start, `startup_configure.py` reads these
 variables and writes them into the SQLite DB so the console and runners are fully
 configured even after a scale-to-zero restart. The AI key entered through the assistant
-onboarding or the Runtime page is stored separately (obfuscated in SQLite) and
+onboarding or **Configuration → AI** is stored separately (obfuscated in SQLite) and
 bridged into the runners' environment automatically.
 
 ### Monitoring scan retry (production)
