@@ -4998,7 +4998,12 @@ async def delete_workflow_blueprint(blueprint_id: str) -> None:
 # Register a repo once, build it into a shared volume, then run it on demand in an isolated,
 # scale-to-zero container (no 24x7 cost). Apps are updatable (rebuild) and removable.
 
-from admin_console_api_models import AppResponse, RebuildAppRequest, RegisterAppRequest
+from admin_console_api_models import (
+    AppResponse,
+    AppResultCallbackRequest,
+    RebuildAppRequest,
+    RegisterAppRequest,
+)
 from app_executor import AppExecutor, SimAppExecutor
 from app_registry_store import AppRegistryStore, AppStatus, RegisteredApp
 
@@ -5011,10 +5016,31 @@ def _app_store() -> AppRegistryStore:
 
 
 def _get_app_executor() -> AppExecutor:
-    """Executor for building/running apps. The real ACA-Job + /apps-volume executor is selected once
-    wired; until then (and on a dev box) the in-process simulator keeps the flow working."""
+    """Executor for building/running apps. Real ACA-Job + /apps-volume executor (managed identity)
+    when configured; otherwise the in-process simulator so the flow works on a dev box / in demos."""
     global _app_executor
-    if _app_executor is None:
+    if _app_executor is not None:
+        return _app_executor
+    mode = os.getenv("APP_EXECUTOR", "").strip().lower()
+    job_name = os.getenv("REPO_TEST_JOB_NAME", "")
+    resource_group = os.getenv("REPO_TEST_RESOURCE_GROUP", "")
+    subscription_id = os.getenv("AZURE_SUBSCRIPTION_ID", "")
+    callback_base_url = _repo_callback_base_url()
+    if mode != "sim" and job_name and resource_group and subscription_id and callback_base_url:
+        from app_executor import AcaAppExecutor
+        from repo_test_executor import AzureSdkJobControlClient
+
+        client = AzureSdkJobControlClient(
+            subscription_id,
+            resource_group,
+            job_name,
+            container_name=os.getenv("REPO_TEST_JOB_CONTAINER") or None,
+            image=os.getenv("REPO_TEST_JOB_IMAGE") or None,
+        )
+        _app_executor = AcaAppExecutor(
+            client, callback_base_url, database_path=resolve_default_database_path()
+        )
+    else:
         _app_executor = SimAppExecutor(database_path=resolve_default_database_path())
     return _app_executor
 
@@ -5096,6 +5122,26 @@ async def delete_registered_app(app_id: str) -> None:
     """Remove an app from the registry (volume folder cleanup happens in the real executor)."""
     if not _app_store().delete(app_id):
         raise HTTPException(status_code=404, detail="App not found")
+
+
+@app.post("/api/apps/{app_id}/result", status_code=204)
+async def app_result_callback(
+    app_id: str,
+    request: AppResultCallbackRequest,
+    x_callback_token: str = Header(...),
+) -> None:
+    """Receive a build/run outcome from the runner job and record it (single-use token)."""
+    store = _app_store()
+    if store.get(app_id) is None:
+        raise HTTPException(status_code=404, detail="App not found")
+    if not store.consume_callback(app_id, x_callback_token):
+        raise HTTPException(status_code=401, detail="Invalid or already-used callback token")
+    if request.phase == "build":
+        store.set_build_result(app_id, succeeded=(request.outcome == "succeeded"))
+    else:
+        store.set_run_result(
+            app_id, outcome=request.outcome, summary=request.summary, logs=request.detail
+        )
 
 
 # ── Static file mount — SDLC Diagram Viewer ───────────────────────────────────

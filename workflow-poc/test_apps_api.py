@@ -79,3 +79,35 @@ def test_list_and_run_and_delete(client):
 
 def test_run_unknown_app_404(client):
     assert client.post("/api/apps/nope/run").status_code == 404
+
+
+def test_result_callback_records_outcome_with_valid_token(client):
+    app_id = _register(client, name="cb").json()["app_id"]
+    store = AppRegistryStore(database_path=os.environ["ADMIN_CONSOLE_DB_PATH"])
+    token = store.arm_callback(app_id)
+    resp = client.post(
+        f"/api/apps/{app_id}/result",
+        json={"phase": "run", "outcome": "succeeded", "summary": "exit 0", "detail": "hi\n"},
+        headers={"X-Callback-Token": token},
+    )
+    assert resp.status_code == 204
+    app = store.get(app_id)
+    assert app.last_run_outcome == "succeeded" and app.last_run_logs == "hi\n"
+    # token is single-use → a replay is rejected
+    replay = client.post(
+        f"/api/apps/{app_id}/result",
+        json={"phase": "run", "outcome": "failed", "summary": "x", "detail": ""},
+        headers={"X-Callback-Token": token},
+    )
+    assert replay.status_code == 401
+
+
+def test_result_callback_bad_token_rejected(client):
+    app_id = _register(client, name="cb2").json()["app_id"]
+    resp = client.post(
+        f"/api/apps/{app_id}/result",
+        json={"phase": "build", "outcome": "succeeded"},
+        headers={"X-Callback-Token": "wrong"},
+    )
+    assert resp.status_code == 401
+

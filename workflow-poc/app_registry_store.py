@@ -13,7 +13,7 @@ import os
 import sqlite3
 import uuid
 from contextlib import closing
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 from datetime import datetime, timezone
 from enum import Enum
 
@@ -90,12 +90,19 @@ class AppRegistryStore:
                 )
                 """
             )
+            # Migration: a transient grant for the build/run result callback (kept off the dataclass
+            # so it never leaves the API in a response).
+            try:
+                connection.execute("ALTER TABLE registered_apps ADD COLUMN callback_token TEXT")
+            except sqlite3.OperationalError:
+                pass  # column already exists
             connection.commit()
 
     @staticmethod
     def _row_to_app(row: sqlite3.Row) -> RegisteredApp:
-        """Map a database row to a RegisteredApp."""
-        return RegisteredApp(**{key: row[key] for key in row.keys()})
+        """Map a database row to a RegisteredApp (ignoring non-dataclass columns like callback_token)."""
+        app_field_names = {field.name for field in fields(RegisteredApp)}
+        return RegisteredApp(**{key: row[key] for key in row.keys() if key in app_field_names})
 
     def register(
         self,
@@ -200,6 +207,26 @@ class AppRegistryStore:
                 "last_run_logs": logs,
             },
         )
+
+    def arm_callback(self, app_id: str) -> str:
+        """Mint + store a fresh callback grant for a build/run, returning the token to hand the job."""
+        token = uuid.uuid4().hex
+        self._update(app_id, {"callback_token": token})
+        return token
+
+    def consume_callback(self, app_id: str, token: str) -> bool:
+        """Validate the callback token and clear it (single use). Returns True if it matched."""
+        with closing(sqlite3.connect(self.database_path)) as connection:
+            row = connection.execute(
+                "SELECT callback_token FROM registered_apps WHERE app_id = ?", (app_id,)
+            ).fetchone()
+            if row is None or not row[0] or row[0] != token:
+                return False
+            connection.execute(
+                "UPDATE registered_apps SET callback_token = NULL WHERE app_id = ?", (app_id,)
+            )
+            connection.commit()
+            return True
 
     def delete(self, app_id: str) -> bool:
         """Remove the registry row. Returns True if a row was deleted."""

@@ -1698,6 +1698,15 @@ class RebuildAppRequest(BaseModel):
     access_token: str = Field(default="", description="Used only to clone; never stored.")
 
 
+class AppResultCallbackRequest(BaseModel):
+    """Build/run outcome POSTed back by the app runner job."""
+
+    phase: Literal["build", "run"]
+    outcome: str = Field(..., description="succeeded | failed")
+    summary: str = ""
+    detail: str = ""
+
+
 class AppResponse(BaseModel):
     """A registered app's current state for the console."""
 
