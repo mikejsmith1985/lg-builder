@@ -1858,6 +1858,8 @@ function mapApp(raw: Record<string, unknown>): RegisteredApp {
     runCommand: String(raw['run_command'] ?? ''),
     status: String(raw['status'] ?? ''),
     lastBuiltAt: (raw['last_built_at'] as string | null) ?? null,
+    lastBuildSummary: (raw['last_build_summary'] as string | null) ?? null,
+    lastBuildLogs: (raw['last_build_logs'] as string | null) ?? null,
     lastRunAt: (raw['last_run_at'] as string | null) ?? null,
     lastRunOutcome: (raw['last_run_outcome'] as string | null) ?? null,
     lastRunSummary: (raw['last_run_summary'] as string | null) ?? null,

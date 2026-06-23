@@ -1719,6 +1719,8 @@ class AppResponse(BaseModel):
     run_command: str
     status: str
     last_built_at: str | None = None
+    last_build_summary: str | None = None
+    last_build_logs: str | None = None
     last_run_at: str | None = None
     last_run_outcome: str | None = None
     last_run_summary: str | None = None

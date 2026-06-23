@@ -5137,7 +5137,12 @@ async def app_result_callback(
     if not store.consume_callback(app_id, x_callback_token):
         raise HTTPException(status_code=401, detail="Invalid or already-used callback token")
     if request.phase == "build":
-        store.set_build_result(app_id, succeeded=(request.outcome == "succeeded"))
+        store.set_build_result(
+            app_id,
+            succeeded=(request.outcome == "succeeded"),
+            summary=request.summary,
+            logs=request.detail,
+        )
     else:
         store.set_run_result(
             app_id, outcome=request.outcome, summary=request.summary, logs=request.detail

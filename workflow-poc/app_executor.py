@@ -54,7 +54,9 @@ class SimAppExecutor(AppExecutor):
         threading.Timer(self._delay_seconds, self._finish_build, args=(app.app_id,)).start()
 
     def _finish_build(self, app_id: str) -> None:
-        self._store().set_build_result(app_id, succeeded=True)
+        self._store().set_build_result(
+            app_id, succeeded=True, summary="Build complete (simulated).", logs="[sim] build ok\n"
+        )
 
     def run(self, app: RegisteredApp) -> None:
         """Mark running, then (after a delay) record a synthesized successful run."""
@@ -114,7 +116,9 @@ class AcaAppExecutor(AppExecutor):
             self._client.start_job_execution(env)
         except Exception as start_error:  # never leave it stuck "building"
             logger.warning("Failed to start build for app %s: %s", app.name, start_error)
-            store.set_build_result(app.app_id, succeeded=False)
+            store.set_build_result(
+                app.app_id, succeeded=False, summary="Could not start the build job.", logs=str(start_error)
+            )
 
     def run(self, app: RegisteredApp) -> None:
         """Start a run_app job: execute the run command against the built /apps/<name> artifact."""

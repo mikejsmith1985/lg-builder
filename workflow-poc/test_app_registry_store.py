@@ -45,8 +45,10 @@ def test_build_result_transitions_status(tmp_path):
     store.set_build_result(app.app_id, succeeded=True)
     built = store.get(app.app_id)
     assert built.status == AppStatus.READY.value and built.last_built_at
-    store.set_build_result(app.app_id, succeeded=False)
-    assert store.get(app.app_id).status == AppStatus.BUILD_FAILED.value
+    store.set_build_result(app.app_id, succeeded=False, summary="clone failed", logs="fatal: not found\n")
+    failed = store.get(app.app_id)
+    assert failed.status == AppStatus.BUILD_FAILED.value
+    assert failed.last_build_summary == "clone failed" and failed.last_build_logs == "fatal: not found\n"
 
 
 def test_run_result_records_outcome_and_returns_ready(tmp_path):

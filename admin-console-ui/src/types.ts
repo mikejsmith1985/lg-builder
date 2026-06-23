@@ -739,6 +739,8 @@ export interface RegisteredApp {
   runCommand: string;
   status: string; // registered | building | ready | build_failed | running
   lastBuiltAt: string | null;
+  lastBuildSummary: string | null;
+  lastBuildLogs: string | null;
   lastRunAt: string | null;
   lastRunOutcome: string | null;
   lastRunSummary: string | null;

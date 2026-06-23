@@ -102,6 +102,26 @@ def test_result_callback_records_outcome_with_valid_token(client):
     assert replay.status_code == 401
 
 
+def test_build_failure_callback_stores_logs(client):
+    app_id = _register(client, name="bf").json()["app_id"]
+    store = AppRegistryStore(database_path=os.environ["ADMIN_CONSOLE_DB_PATH"])
+    token = store.arm_callback(app_id)
+    resp = client.post(
+        f"/api/apps/{app_id}/result",
+        json={"phase": "build", "outcome": "failed", "summary": "Build failed (exit 1).",
+              "detail": "ERROR: missing dependency foo\n"},
+        headers={"X-Callback-Token": token},
+    )
+    assert resp.status_code == 204
+    app = store.get(app_id)
+    assert app.status == AppStatus.BUILD_FAILED.value
+    assert app.last_build_summary == "Build failed (exit 1)."
+    assert app.last_build_logs == "ERROR: missing dependency foo\n"
+    # the API surfaces the build logs too
+    api_app = client.get(f"/api/apps/{app_id}").json()
+    assert api_app["last_build_logs"] == "ERROR: missing dependency foo\n"
+
+
 def test_result_callback_bad_token_rejected(client):
     app_id = _register(client, name="cb2").json()["app_id"]
     resp = client.post(

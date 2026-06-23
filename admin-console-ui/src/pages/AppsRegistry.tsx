@@ -155,19 +155,33 @@ export default function AppsRegistry() {
                   </div>
                 </div>
                 <div className="text-xs text-gray-500 font-mono">$ {app.runCommand || '(auto)'}</div>
+                {app.status === 'build_failed' && (
+                  <div className="text-xs text-rose-400">
+                    build failed{app.lastBuildSummary ? ` — ${app.lastBuildSummary}` : ''}
+                    {app.lastBuildLogs && (
+                      <button
+                        onClick={() => setExpanded(expanded === `build-${app.appId}` ? null : `build-${app.appId}`)}
+                        className="ml-2 text-cyan-400 hover:underline"
+                      >{expanded === `build-${app.appId}` ? 'hide build logs' : 'build logs'}</button>
+                    )}
+                  </div>
+                )}
+                {expanded === `build-${app.appId}` && app.lastBuildLogs && (
+                  <pre className="text-[11px] text-rose-200/90 bg-black/40 rounded-lg p-3 overflow-x-auto whitespace-pre-wrap">{app.lastBuildLogs}</pre>
+                )}
                 {app.lastRunOutcome && (
                   <div className="text-xs text-gray-400">
                     last run: <span className={app.lastRunOutcome === 'succeeded' ? 'text-emerald-400' : 'text-rose-400'}>{app.lastRunOutcome}</span>
                     {app.lastRunSummary ? ` — ${app.lastRunSummary}` : ''}
                     {app.lastRunLogs && (
                       <button
-                        onClick={() => setExpanded(expanded === app.appId ? null : app.appId)}
+                        onClick={() => setExpanded(expanded === `run-${app.appId}` ? null : `run-${app.appId}`)}
                         className="ml-2 text-cyan-400 hover:underline"
-                      >{expanded === app.appId ? 'hide logs' : 'logs'}</button>
+                      >{expanded === `run-${app.appId}` ? 'hide logs' : 'logs'}</button>
                     )}
                   </div>
                 )}
-                {expanded === app.appId && app.lastRunLogs && (
+                {expanded === `run-${app.appId}` && app.lastRunLogs && (
                   <pre className="text-[11px] text-gray-300 bg-black/40 rounded-lg p-3 overflow-x-auto whitespace-pre-wrap">{app.lastRunLogs}</pre>
                 )}
               </div>
