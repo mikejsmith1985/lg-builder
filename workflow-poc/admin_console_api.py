@@ -3486,7 +3486,21 @@ def _get_repo_test_executor() -> RepoTestExecutor | None:
         return _repo_test_executor
     job_name = os.getenv("REPO_TEST_JOB_NAME", "")
     resource_group = os.getenv("REPO_TEST_RESOURCE_GROUP", "")
-    if job_name and resource_group:
+    subscription_id = os.getenv("AZURE_SUBSCRIPTION_ID", "")
+    if job_name and resource_group and subscription_id:
+        # Production: start ACA Job executions via the app's managed identity (Azure SDK), so no az
+        # CLI or secrets live in the container. This is what REPO_TEST_MODE=aca in deploy.sh wires.
+        from repo_test_executor import AzureSdkJobControlClient, ManagedIdentityJobExecutor
+
+        client = AzureSdkJobControlClient(
+            subscription_id,
+            resource_group,
+            job_name,
+            container_name=os.getenv("REPO_TEST_JOB_CONTAINER") or None,
+        )
+        _repo_test_executor = ManagedIdentityJobExecutor(client)
+    elif job_name and resource_group:
+        # Fallback for environments that have the az CLI available in-process (e.g. local dev).
         from repo_test_executor import AcaJobRepoTestExecutor
 
         _repo_test_executor = AcaJobRepoTestExecutor(job_name, resource_group, max_concurrency=10_000)
