@@ -715,3 +715,15 @@ export interface StartRepoTestRunInput {
   branch?: string;
   testCommand?: string;
 }
+
+/** One workflow execution-log event (intake → validation → HITL → build → …) for the live feed. */
+export interface ExecutionLogEntry {
+  logId: string;
+  ticketId: string;
+  checkpointId: string | null;
+  level: string;
+  eventType: string;
+  message: string;
+  actor: string | null;
+  createdAt: string;
+}

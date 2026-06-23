@@ -16,6 +16,7 @@ import Observability from './pages/Observability';
 import WorkflowViewer from './pages/WorkflowViewer';
 import AgentBuilder from './pages/AgentBuilder';
 import RepoTestRunner from './pages/RepoTestRunner';
+import LiveSession from './pages/LiveSession';
 import UserGuide from './pages/UserGuide';
 import { ChatProvider } from './contexts/ChatContext';
 import { FontSizeProvider } from './contexts/FontSizeContext';
@@ -46,6 +47,7 @@ export default function App() {
             <Route path="/workflows" element={<WorkflowViewer />} />
             <Route path="/agents" element={<AgentBuilder />} />
             <Route path="/test-repo" element={<RepoTestRunner />} />
+            <Route path="/live" element={<LiveSession />} />
             <Route path="/guide" element={<UserGuide />} />
           </Routes>
         </Layout>
