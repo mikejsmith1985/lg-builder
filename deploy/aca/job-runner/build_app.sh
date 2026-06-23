@@ -19,7 +19,11 @@ APPS_ROOT="/apps"
 APP_DIR="${APPS_ROOT}/${APP_NAME}"
 DETAIL=""
 
-redact() { sed -e "s/${ACCESS_TOKEN//\//\\/}/***REDACTED***/g" 2>/dev/null || cat; }
+# Redact the clone token from captured output — but only when a token exists; an empty token would
+# make sed's pattern empty and swallow the whole output.
+redact() {
+  if [ -n "${ACCESS_TOKEN:-}" ]; then sed -e "s/${ACCESS_TOKEN//\//\\/}/***REDACTED***/g"; else cat; fi
+}
 
 post_result() {
   local outcome="$1" summary="$2" detail
