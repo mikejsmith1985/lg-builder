@@ -1,4 +1,6 @@
-// Runtime page — PO-friendly controls for conversation policy and AI runtime behavior.
+// Automation → Policy page — PO-friendly controls for conversation policy and runtime behavior
+// (response/escalation SLAs, auto-reject, multi-response, SimHITL, and Langfuse observability).
+// Extracted from the dissolved Runtime page; AI/LLM settings now live solely in Configuration → AI.
 // Focuses on plain language so business users can configure and verify end-to-end workflow behavior.
 
 import React, { useEffect, useState } from 'react';
@@ -20,7 +22,6 @@ import type {
   LangfuseConfig,
 } from '../types';
 import { InfoTip } from '../components/Tooltip';
-import AiSettingsPanel from '../components/config/AiSettingsPanel';
 import { useDevModeEnabled } from '../contexts/DevModeContext';
 
 const SUPPORTED_PLATFORM_OPTIONS: NotificationPlatform[] = ['discord', 'teams', 'slack', 'webex'];
@@ -192,7 +193,7 @@ function TimelineCard({ stopEvent }: TimelineCardProps) {
 
 // ── Main Page ────────────────────────────────────────────────────────────────
 
-export default function Runtime() {
+export default function AutomationPolicy() {
   const devModeEnabled = useDevModeEnabled();
   const [runtimeConfig, setRuntimeConfig] = useState<RuntimeExperienceConfig>(DEFAULT_RUNTIME_CONFIG);
   const [runtimeStatus, setRuntimeStatus] = useState<RuntimeStatus | null>(null);
@@ -352,9 +353,10 @@ export default function Runtime() {
   return (
     <div className="space-y-6">
       <div>
-        <h1 className="text-2xl font-semibold text-gray-50">Runtime</h1>
+        <h1 className="text-2xl font-semibold text-gray-50">Policy</h1>
         <p className="text-sm text-gray-400 mt-1">
-          Configure how the workflow asks clarifying questions and verifies runtime readiness.
+          Configure how the workflow asks clarifying questions, when it escalates, and how it
+          verifies runtime readiness. (AI/LLM settings live in Configuration → AI.)
         </p>
       </div>
 
@@ -611,10 +613,6 @@ export default function Runtime() {
           </button>
         </div>
       </form>
-
-      {/* AI runtime settings — shared editor, also surfaced on the Config page. It loads and saves
-          itself (read-modify-write), so it sits outside the conversation-policy form above. */}
-      <AiSettingsPanel />
 
       {/* ── Langfuse Observability ── */}
       <div className="bg-gray-50 dark:bg-gray-800/30 border border-gray-200 dark:border-gray-800 rounded-xl p-5 space-y-5">

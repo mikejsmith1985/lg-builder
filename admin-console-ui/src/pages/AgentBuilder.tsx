@@ -64,7 +64,7 @@ function AgentCardView({ agent }: { agent: AgentRecord }) {
                       {index > 0 && ', '}
                       {configTab ? (
                         <Link
-                          to={`/watchers?tab=${configTab}`}
+                          to={`/configuration/integrations?tab=${configTab}`}
                           className="text-cyan-400 hover:underline"
                           title={`Configure ${connector} fields in Config`}
                         >
