@@ -36,7 +36,7 @@ The end goal is faster delivery, higher code consistency, fewer production issue
 ## Getting Started
 
 ### Research Phase
-See [`AI-WORKFLOW.md`](./AI-WORKFLOW.md) for detailed comparison of AI agent frameworks (CrewAI, LangChain, LlamaIndex, AutoGen).
+See [`AI-WORKFLOW.md`](./AI-WORKFLOW.md) for the AI agent framework selection and the LangGraph orchestration approach.
 
 ### Running the stack
 The working implementation lives in `/workflow-poc` (LangGraph workflow runner +

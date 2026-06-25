@@ -1,8 +1,8 @@
 """
-Interactive HITL demo - Shows pause/resume workflow WITHOUT needing CrewAI.
+Interactive HITL demo - Shows the pause/resume workflow in isolation.
 
 This is a simplified demo that shows the HITL system in action with mocked AI agents.
-Great for understanding the pause/resume/checkpoint flow without dependencies.
+Great for understanding the pause/resume/checkpoint flow without an orchestration layer.
 """
 from hitl_coordinator import HITLCoordinator
 import time

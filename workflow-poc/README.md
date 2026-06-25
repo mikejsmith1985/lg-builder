@@ -5,8 +5,7 @@ powers the admin console. The runner polls ServiceNow for intake tickets, valida
 against a Definition of Ready, pauses for human input when clarification is needed
 (Human-in-the-Loop), and creates Jira issues for ready work.
 
-> The original CrewAI multi-agent code-generation proof of concept has been removed.
-> Orchestration now runs entirely on LangGraph (`langgraph_orchestrator.py`).
+> Orchestration runs entirely on LangGraph (`langgraph_orchestrator.py`).
 
 ## Running the stack (Docker)
 

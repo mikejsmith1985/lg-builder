@@ -236,7 +236,6 @@ These are alternatives your architect may ask about:
 |---|---|---|
 | **Microsoft Semantic Kernel** | LangChain | .NET/C# first; enterprise Microsoft stack |
 | **AutoGen** | LangGraph (multi-agent) | Microsoft research; conversation-centric agents |
-| **CrewAI** | LangGraph (multi-agent) | Higher-level abstraction; role-based crews |
 | **LlamaIndex** | LangChain (RAG focus) | Superior RAG primitives; knowledge graph support |
 | **LangFuse** | LangSmith | Open-source, self-hostable observability |
 | **Flowise** | LangFlow | Alternative visual builder; similar positioning |
