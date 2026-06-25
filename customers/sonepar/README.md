@@ -26,7 +26,7 @@ Visual depictions of how AI-augmented development flows through the SDLC, from i
 ## Repository Structure
 
 - [`/diagrams`](../../diagrams/) - Architecture diagrams (Mermaid)
-- [`/workflow-poc`](../../workflow-poc/) - Proof of concept implementation (CrewAI)
+- [`/workflow-poc`](../../workflow-poc/) - Workflow runner + admin console backend (LangGraph orchestration)
 - [`VISION.md`](../../VISION.md) - Full vision document
 - [`GOVERNANCE.md`](./GOVERNANCE.md) - Governance and security policies
 - [`IMPLEMENTATION.md`](./IMPLEMENTATION.md) - Phased rollout plan
@@ -37,18 +37,16 @@ Visual depictions of how AI-augmented development flows through the SDLC, from i
 ## Getting Started
 
 ### Research Phase
-See [`AI-WORKFLOW.md`](../../AI-WORKFLOW.md) for detailed comparison of AI agent frameworks (CrewAI, LangChain, LlamaIndex, AutoGen).
+See [`AI-WORKFLOW.md`](../../AI-WORKFLOW.md) for the AI agent framework selection and the LangGraph orchestration approach.
 
-### Proof of Concept
-Try the working POC in `/workflow-poc` directory:
+### Running the stack
+The working implementation lives in `/workflow-poc` (LangGraph workflow runner +
+admin console backend) with a React admin console in `/admin-console-ui`. Bring up
+the full stack — API, UI, and runner — with Docker from the repository root:
 ```bash
-cd workflow-poc
-pip install -r requirements.txt
-cp .env.example .env
-# Add your API key to .env
-python main.py
+docker compose up -d --build
 ```
 
-See [`POC-SETUP.md`](../../POC-SETUP.md) for detailed setup instructions.
+See [`workflow-poc/README.md`](../../workflow-poc/README.md) for module details and local-development instructions.
 
 This is a living document. All diagrams are built with Mermaid for easy collaboration and version control.

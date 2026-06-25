@@ -3,8 +3,8 @@
 | Description                     | Link                                                      |
 |---------------------------------|-----------------------------------------------------------|
 | Research Paper with comparisons | https://www.zenml.io/blog/langgraph-alternatives          |
+| LangGraph                       | https://www.langchain.com/langgraph                       |
 | LangChain                       | https://www.langchain.com                                 |
-| crewai                          | https://crewai.com/                                       |
 | llamaindex                      | https://www.llamaindex.ai/                                |
 | microsoft autogen               | https://www.microsoft.com/en-us/research/project/autogen/ |
 
@@ -12,34 +12,35 @@
 
 ## Framework Comparison Matrix
 
-| Criteria | CrewAI | LangChain | LlamaIndex | Microsoft AutoGen |
-|----------|---------|-----------|------------|-------------------|
+| Criteria | LangGraph | LangChain | LlamaIndex | Microsoft AutoGen |
+|----------|-----------|-----------|------------|-------------------|
 | **License** | MIT (Open Source) | MIT (Open Source) | MIT (Open Source) | Apache 2.0 (Open Source) |
-| **Primary Focus** | Multi-agent collaboration | General LLM apps | RAG & data retrieval | Autonomous agent systems |
-| **Learning Curve** | ⭐ Easy | ⭐⭐⭐ Moderate | ⭐⭐ Easy-Moderate | ⭐⭐⭐⭐ Advanced |
-| **Community Size** | Growing | Largest | Large | Growing |
-| **Documentation** | Excellent | Extensive | Good | Good |
-| **Setup Complexity** | Simple | Moderate | Simple | Complex |
+| **Primary Focus** | Stateful multi-agent graphs | General LLM apps | RAG & data retrieval | Autonomous agent systems |
+| **Learning Curve** | ⭐⭐⭐ Moderate | ⭐⭐⭐ Moderate | ⭐⭐ Easy-Moderate | ⭐⭐⭐⭐ Advanced |
+| **Community Size** | Growing fast | Largest | Large | Growing |
+| **Documentation** | Good | Extensive | Good | Good |
+| **Setup Complexity** | Moderate | Moderate | Simple | Complex |
 | **Agent Orchestration** | ⭐⭐⭐⭐⭐ Excellent | ⭐⭐⭐ Good | ⭐⭐ Limited | ⭐⭐⭐⭐⭐ Excellent |
-| **Code Execution** | Limited | Via tools | Limited | ⭐⭐⭐⭐⭐ Native |
-| **RAG Capabilities** | Basic | ⭐⭐⭐ Good | ⭐⭐⭐⭐⭐ Excellent | ⭐⭐⭐ Good |
-| **Integrations** | Growing | ⭐⭐⭐⭐⭐ Extensive | ⭐⭐⭐⭐ Many | ⭐⭐⭐ Moderate |
+| **State Management** | ⭐⭐⭐⭐⭐ Explicit, checkpointed | ⭐⭐⭐ Good | ⭐⭐ Limited | ⭐⭐⭐ Good |
+| **Human-in-the-Loop** | ⭐⭐⭐⭐⭐ Native interrupt/resume | ⭐⭐⭐ Via custom code | ⭐⭐ Limited | ⭐⭐⭐ Good |
+| **RAG Capabilities** | Via LangChain | ⭐⭐⭐ Good | ⭐⭐⭐⭐⭐ Excellent | ⭐⭐⭐ Good |
+| **Integrations** | ⭐⭐⭐⭐⭐ Inherits LangChain | ⭐⭐⭐⭐⭐ Extensive | ⭐⭐⭐⭐ Many | ⭐⭐⭐ Moderate |
 | **Best For Our Vision** | ⭐⭐⭐⭐⭐ Perfect fit | ⭐⭐⭐⭐ Complementary | ⭐⭐⭐ Support tool | ⭐⭐⭐⭐ Advanced use |
 
 ## Key Strengths by Framework
 
-### CrewAI
-- **Built for role-based agent teams** (Architect, Developer, Tester, Reviewer)
-- Simple agent definition with roles, goals, and backstories
-- Natural task delegation between agents
-- Sequential and hierarchical workflows
+### LangGraph
+- **Explicit, checkpointed state machine** — the workflow is a `StateGraph` whose every transition is persisted, so a restart resumes the same checkpoint instead of starting over
+- **Native Human-in-the-Loop** — first-class `interrupt`/`resume` for pause-for-human-input gates (Definition of Ready clarification, PR review approval)
+- **Deterministic control flow** — explicit nodes and edges instead of an opaque agent loop, which is essential for an auditable SDLC pipeline
+- Inherits the full LangChain integration and tool ecosystem
 - **Best match for our transformation vision**
 
 ### LangChain
 - Most mature ecosystem with 500+ integrations
 - Flexible chains for complex workflows
 - Strong memory and state management
-- Great for custom integrations (GitHub, Jira, monitoring)
+- Great for custom integrations (GitHub, Jira, monitoring) and the unified LLM client layer
 - Industry standard with proven production use
 
 ### LlamaIndex
@@ -60,10 +61,10 @@
 
 ```
 ┌─────────────────────────────────────────────────┐
-│          Orchestration Layer (CrewAI)           │
+│         Orchestration Layer (LangGraph)         │
 │  ┌──────────┐  ┌──────────┐  ┌──────────┐       │
-│  │Architect │  │Developer │  │ Reviewer │       │
-│  │  Agent   │→ │  Agent   │→ │  Agent   │       │
+│  │  Intake  │  │ Validate │  │   HITL   │       │
+│  │   Node   │→ │   Node   │→ │  Pause   │       │
 │  └──────────┘  └──────────┘  └──────────┘       │
 └─────────────────────────────────────────────────┘
                      ↓
@@ -82,20 +83,21 @@
 └─────────────────────────────────────────────────┘
 ```
 
-## Phase 1 Recommendation
+## Framework Decision
 
-**Start with CrewAI** for proof-of-concept:
-1. Simple to set up and demonstrate value quickly
-2. Perfect for our multi-agent vision
-3. Free and open source
-4. Can add LangChain/LlamaIndex later as needed
+**LangGraph is the orchestration framework.** The workflow runner (`workflow-poc/langgraph_orchestrator.py`)
+is a LangGraph `StateGraph` driving deterministic agent services: intake → Definition-of-Ready
+validation → (ready path → Jira/ServiceNow writeback) or (not-ready path → gap analysis → HITL pause).
+
+Why LangGraph over a higher-level, loop-based agent framework:
+1. **Explicit state and checkpointing** — every transition is persisted; a restart resumes the same checkpoint
+2. **Native interrupt/resume** — the Human-in-the-Loop gates map directly onto LangGraph's primitives
+3. **Auditable, deterministic control flow** — required for a governed SDLC pipeline, not an opaque agent loop
+4. **No lock-in beyond LangChain** — it inherits the LangChain integration and LLM-client ecosystem we already use
 
 ## Next Steps
 
-1. Create POC with CrewAI - basic 3-agent workflow
-2. Validate concept with pilot team
-3. Add LangChain for production integrations
-4. Consider AutoGen for advanced Phase 3+ capabilities
-
-
-
+1. Extend the LangGraph workflow with the production-issue-response path
+2. Validate the end-to-end pipeline with the pilot team
+3. Add LlamaIndex for codebase/context retrieval as the knowledge layer matures
+4. Consider AutoGen for advanced Phase 3+ autonomous capabilities

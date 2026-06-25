@@ -1,6 +1,7 @@
 """
 Standalone tests for HITL coordinator - tests core checkpoint functionality
-without CrewAI dependency. These tests verify the HITL system works independently.
+in isolation. These tests verify the HITL system works independently of any
+orchestration layer.
 """
 import os
 import json
@@ -10,7 +11,7 @@ from hitl_coordinator import HITLCoordinator, WorkflowCheckpoint, HITLRequest
 
 
 class TestHITLCoordinatorStandalone(unittest.TestCase):
-    """Tests for HITL checkpoint and approval system - no CrewAI required"""
+    """Tests for HITL checkpoint and approval system - no orchestrator required"""
 
     def setUp(self):
         """Create temporary checkpoint directory for each test"""
